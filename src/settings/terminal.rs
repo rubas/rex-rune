@@ -329,6 +329,10 @@ pub struct TerminalConfig {
     /// Text selected with the pointer also becomes the desktop's primary selection, and a
     /// middle-click pastes that selection unless the program is tracking the mouse.
     pub primary_selection: bool,
+    /// Shift+middle-click pastes the primary selection even while the program tracks the
+    /// mouse. Used only while [`Self::primary_selection`] is on.
+    #[serde(skip_serializing_if = "is_default")]
+    pub shift_middle_click_paste: bool,
     pub selection_foreground: SelectionColor,
     pub selection_background: SelectionColor,
     pub selection_rounded: bool,
@@ -435,6 +439,7 @@ impl Default for TerminalConfig {
             show_recent_paths: true,
             copy_on_selection: false,
             primary_selection: false,
+            shift_middle_click_paste: false,
             selection_foreground: SelectionColor::default(),
             selection_background: SelectionColor::default(),
             selection_rounded: false,
@@ -540,6 +545,7 @@ mod tests {
                     show_recent_paths: false,
                     copy_on_selection: true,
                     primary_selection: true,
+                    shift_middle_click_paste: true,
                     selection_foreground: color,
                     selection_background: color,
                     selection_rounded: false,
@@ -666,6 +672,23 @@ mod tests {
                 .unwrap()
                 .terminal
                 .keep_program_background
+        );
+    }
+
+    #[test]
+    fn shift_middle_click_paste_is_off_and_omitted_until_chosen() {
+        let old: Settings =
+            serde_json::from_str(r#"{"terminal": {"primary_selection": true}}"#).unwrap();
+        assert!(!old.terminal.shift_middle_click_paste);
+        let mut saved = serde_json::to_value(&old).unwrap();
+        assert!(saved["terminal"].get("shift_middle_click_paste").is_none());
+
+        saved["terminal"]["shift_middle_click_paste"] = true.into();
+        let on: Settings = serde_json::from_value(saved).unwrap();
+        assert!(on.terminal.shift_middle_click_paste);
+        assert_eq!(
+            serde_json::to_value(&on).unwrap()["terminal"]["shift_middle_click_paste"],
+            true
         );
     }
 

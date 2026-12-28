@@ -811,14 +811,14 @@ fn pane_card(
                     }
                     let primary = super::platform::keys::primary(tx.mods());
                     let options = s.link_options(k2.0, primary);
+                    let shift_pastes = s.shift_middle_click_paste();
                     let Some(t) = s.terminals.get_mut(&k2) else {
                         return;
                     };
                     let mods = tx.mods();
                     let at = t.cell_at(d.x, d.y, cell);
                     if d.phase == Phase::Down {
-                        t.primary_press =
-                            (button == "middle" && !t.tracking()).then_some((d.x, d.y));
+                        t.press_primary(button, mods.shift && shift_pastes, (d.x, d.y));
                         // Ctrl+click opens a link, even over a program that tracks the mouse.
                         t.pressed_link = None;
                         if button == "left"
@@ -871,16 +871,8 @@ fn pane_card(
                         return;
                     }
                     if button != "left" {
-                        if let Some((x, y)) = t.primary_press
-                            && (d.x - x).hypot(d.y - y) > 3.
-                        {
-                            t.primary_press = None;
-                        }
-                        if d.phase == Phase::Up {
-                            let paste = t.primary_press.take().is_some() && !t.tracking();
-                            if paste {
-                                s.paste_primary(&k2.1);
-                            }
+                        if let Some(over_tracking) = t.release_primary(&d) {
+                            s.paste_primary(&k2.1, over_tracking);
                         }
                         return;
                     }
@@ -941,6 +933,7 @@ fn pane_card(
                         || tx.mods().shift
                         || !focused
                         || t.mouse.is_some()
+                        || t.primary_press.is_some()
                         || !t.tracking()
                         || !t.status().live
                     {

@@ -1,12 +1,18 @@
-//! Box-drawing (U+2500–U+257F), block element (U+2580–U+259F) and Powerline
-//! (U+E0B0–U+E0BF) characters, drawn as shapes in whole device pixels, as Ghostty's sprites
-//! are, rather than from the font. Font glyphs rarely fill a cell exactly, so their lines,
-//! blocks and Powerline separators leave seams, gaps, vertical steps or overlaps between
-//! neighbouring cells; these meet their neighbours' edges whatever the font or line height.
+//! Box-drawing (U+2500–U+257F), block element (U+2580–U+259F), Powerline
+//! (U+E0B0–U+E0BF) and Git branch drawing (U+F5D0–U+F60D) characters, drawn as shapes in
+//! whole device pixels, as Ghostty's sprites are, rather than from the font. Font glyphs
+//! rarely fill a cell exactly, so their lines, blocks, Powerline separators and branch
+//! connectors leave seams, gaps, vertical steps or overlaps between neighbouring cells;
+//! these meet their neighbours' edges whatever the font or line height.
+//! The branch drawing range follows Kitty's specification (kovidgoyal/kitty#7681 and
+//! kovidgoyal/kitty#7805).
 use rune::{Color, El, LineCap, Path, Shape, canvas, el};
 
+/// Quarter-circle cubic Bézier handle factor: `4/3 * (sqrt(2) - 1)`.
+const ARC_K: f32 = 0.552_284_8;
+
 /// How heavy a box-drawing line from a cell's edge to its centre is.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
     None,
     Light,
@@ -29,7 +35,7 @@ ddd. l.ld d.dl d.dd .dld .ldl .ddd ld.d dl.l dd.d ldld dldl dddd .... .... .... 
 
 /// The gap Ghostty leaves between dashes, at most: four pixels (but no less than a light
 /// line), or one light or heavy line.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DashGap {
     Four,
     Light,
@@ -37,7 +43,7 @@ pub enum DashGap {
 }
 
 /// A character drawn as a sprite.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sprite {
     /// Box-drawing lines: up, right, down and left.
     Lines([Weight; 4]),
@@ -61,12 +67,45 @@ pub enum Sprite {
     Block(char),
     /// A Powerline separator (U+E0B0–U+E0BE; diagonal dividers reuse `Diagonal`).
     Powerline(char),
+    /// A Git branch drawing symbol (U+F5D2–U+F5D5, U+F5DA–U+F60D; plain lines and single
+    /// corners reuse `Lines` and `Arc`).
+    Branch(char),
 }
+
+/// Arm flags `(up, right, down, left)` for each filled/hollow commit pair in U+F5EE–U+F60D.
+const COMMIT_ARMS: [(bool, bool, bool, bool); 16] = [
+    (false, false, false, false), // U+F5EE / U+F5EF
+    (false, true, false, false),  // U+F5F0 / U+F5F1
+    (false, false, false, true),  // U+F5F2 / U+F5F3
+    (false, true, false, true),   // U+F5F4 / U+F5F5
+    (false, false, true, false),  // U+F5F6 / U+F5F7
+    (true, false, false, false),  // U+F5F8 / U+F5F9
+    (true, false, true, false),   // U+F5FA / U+F5FB
+    (false, true, true, false),   // U+F5FC / U+F5FD
+    (false, false, true, true),   // U+F5FE / U+F5FF
+    (true, true, false, false),   // U+F600 / U+F601
+    (true, false, false, true),   // U+F602 / U+F603
+    (true, true, true, false),    // U+F604 / U+F605
+    (true, false, true, true),    // U+F606 / U+F607
+    (false, true, true, true),    // U+F608 / U+F609
+    (true, true, false, true),    // U+F60A / U+F60B
+    (true, true, true, true),     // U+F60C / U+F60D
+];
 
 impl Sprite {
     pub fn of(glyph: char) -> Option<Self> {
         if ('\u{2580}'..='\u{259f}').contains(&glyph) {
             return Some(Self::Block(glyph));
+        }
+        match glyph {
+            '\u{f5d0}' => return Self::of('─'),
+            '\u{f5d1}' => return Self::of('│'),
+            '\u{f5d6}' => return Some(Self::Arc { dx: 1., dy: 1. }),
+            '\u{f5d7}' => return Some(Self::Arc { dx: -1., dy: 1. }),
+            '\u{f5d8}' => return Some(Self::Arc { dx: 1., dy: -1. }),
+            '\u{f5d9}' => return Some(Self::Arc { dx: -1., dy: -1. }),
+            '\u{f5d2}'..='\u{f5d5}' | '\u{f5da}'..='\u{f60d}' => return Some(Self::Branch(glyph)),
+            _ => {}
         }
         match glyph {
             '\u{e0b9}' | '\u{e0bf}' => {
@@ -161,6 +200,7 @@ impl Sprite {
             Self::Diagonal { rising, falling } => cell.diagonal(row, rising, falling),
             Self::Block(glyph) => cell.block(row, glyph),
             Self::Powerline(glyph) => cell.powerline(row, glyph),
+            Self::Branch(glyph) => cell.branch(row, glyph),
         }
     }
 }
@@ -406,39 +446,8 @@ impl SpriteCell {
     /// Ghostty's rounded corner: a curve from the middle of one edge to the middle of the
     /// other. Its straight ends are drawn again as whole-pixel lines over the curve, so they
     /// meet the neighbouring cells' lines exactly.
-    fn arc(&self, mut row: El, dx: f32, dy: f32) -> El {
-        let (w, h, light, px) = (self.w, self.h, self.light, self.px);
-        let left = Self::middle(w, light);
-        let top = Self::middle(h, light);
-        let (cx, cy) = (left + light / 2., top + light / 2.);
-        let r = (w.min(h) / 2.)
-            .min(if dx > 0. { w - cx } else { cx })
-            .min(if dy > 0. { h - cy } else { cy });
-        // How far the inner control points sit from the corner, as a share of `r`.
-        let s = 0.25;
-        let at = |x: f32, y: f32| [x / px, y / px];
-        let path = Path::new().move_to(at(cx, cy + dy * r)).cubic_to(
-            at(cx, cy + dy * s * r),
-            at(cx + dx * s * r, cy),
-            at(cx + dx * r, cy),
-        );
-        row = row.child(
-            canvas(Shape::new().stroke_path(&path, light / px, LineCap::Butt, self.color))
-                .absolute(self.x, 0.)
-                .size(w / px, h / px),
-        );
-        // Within a fifth of `r` of its ends the curve is less than 1% of `r` off straight.
-        let (x, y) = ((cx + dx * 0.8 * r).round(), (cy + dy * 0.8 * r).round());
-        row = if dy > 0. {
-            self.rect(row, left, y, left + light, h)
-        } else {
-            self.rect(row, left, 0., left + light, y)
-        };
-        if dx > 0. {
-            self.rect(row, x, top, w, top + light)
-        } else {
-            self.rect(row, 0., top, x, top + light)
-        }
+    fn arc(&self, row: El, dx: f32, dy: f32) -> El {
+        self.junction(row, false, false, &[(dx, dy)])
     }
 
     /// Corner-to-corner lines that overshoot the cell slightly along their own slope, so
@@ -519,13 +528,193 @@ impl SpriteCell {
         }
     }
 
+    /// Kitty's fading branch line: a centred light line that fades out towards one cell
+    /// edge, solid where it meets the neighbour behind it.
+    fn fade(&self, row: El, glyph: char) -> El {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let (w, h, light, px) = (self.w, self.h, self.light, self.px);
+        let clear = self.color.alpha(0.);
+        let (x0, y0, x1, y1, angle, solid_at_start) = match glyph {
+            '\u{f5d2}' | '\u{f5d3}' => {
+                let top = Self::middle(h, light);
+                (0., top, w, top + light, FRAC_PI_2, glyph == '\u{f5d2}')
+            }
+            _ => {
+                let left = Self::middle(w, light);
+                (left, 0., left + light, h, PI, glyph == '\u{f5d4}')
+            }
+        };
+        let stops = if solid_at_start {
+            [(0., self.color), (1., clear)]
+        } else {
+            [(0., clear), (1., self.color)]
+        };
+        row.child(
+            el().absolute(self.x + x0 / px, y0 / px)
+                .size((x1 - x0) / px, (y1 - y0) / px)
+                .linear_gradient(angle, stops),
+        )
+    }
+
+    /// Rounded corners and optional centred lines drawn together on one canvas. Straight
+    /// ends are drawn as whole-pixel lines over the curves so neighbours meet cleanly, and
+    /// axes already covered by `horizontal` or `vertical` are drawn once.
+    fn junction(&self, mut row: El, horizontal: bool, vertical: bool, arcs: &[(f32, f32)]) -> El {
+        let (w, h, light, px) = (self.w, self.h, self.light, self.px);
+        let left = Self::middle(w, light);
+        let top = Self::middle(h, light);
+        let (cx, cy) = (left + light / 2., top + light / 2.);
+        // How far the inner control points sit from the corner, as a share of `r`.
+        let s = 0.25;
+        let at = |x: f32, y: f32| [x / px, y / px];
+        let mut shape = Shape::new();
+        let (mut left_end, mut right_start) = (None::<f32>, None::<f32>);
+        let (mut up_end, mut down_start) = (None::<f32>, None::<f32>);
+        for &(dx, dy) in arcs {
+            let r = (w.min(h) / 2.)
+                .min(if dx > 0. { w - cx } else { cx })
+                .min(if dy > 0. { h - cy } else { cy });
+            let path = Path::new().move_to(at(cx, cy + dy * r)).cubic_to(
+                at(cx, cy + dy * s * r),
+                at(cx + dx * s * r, cy),
+                at(cx + dx * r, cy),
+            );
+            shape = shape.stroke_path(&path, light / px, LineCap::Butt, self.color);
+            // Within a fifth of `r` of its ends the curve is less than 1% of `r` off straight.
+            let (x, y) = ((cx + dx * 0.8 * r).round(), (cy + dy * 0.8 * r).round());
+            if dx > 0. {
+                right_start = Some(right_start.map_or(x, |cur| cur.min(x)));
+            } else {
+                left_end = Some(left_end.map_or(x, |cur| cur.max(x)));
+            }
+            if dy > 0. {
+                down_start = Some(down_start.map_or(y, |cur| cur.min(y)));
+            } else {
+                up_end = Some(up_end.map_or(y, |cur| cur.max(y)));
+            }
+        }
+        row = row.child(canvas(shape).absolute(self.x, 0.).size(w / px, h / px));
+        if vertical {
+            row = self.rect(row, left, 0., left + light, h);
+        } else {
+            if let Some(y) = up_end {
+                row = self.rect(row, left, 0., left + light, y);
+            }
+            if let Some(y) = down_start {
+                row = self.rect(row, left, y, left + light, h);
+            }
+        }
+        if horizontal {
+            row = self.rect(row, 0., top, w, top + light);
+        } else {
+            if let Some(x) = left_end {
+                row = self.rect(row, 0., top, x, top + light);
+            }
+            if let Some(x) = right_start {
+                row = self.rect(row, x, top, w, top + light);
+            }
+        }
+        row
+    }
+
+    /// A branch commit node: a circle centred on the cell's lines with arms to the named
+    /// edges. Arms end at the nearest whole device pixel to the ring's centre line, so
+    /// with a light stroke at least one device pixel wide they meet the ring without an
+    /// outer gap and never reach into a hollow node's interior. The circle is 0.9 of the
+    /// cell's shortest half dimension, as in Kitty's specification, so an arm is visible
+    /// beside the circle.
+    fn commit(
+        &self,
+        mut row: El,
+        (up, right_arm, down, left_arm): (bool, bool, bool, bool),
+        filled: bool,
+    ) -> El {
+        let (w, h, light, px) = (self.w, self.h, self.light, self.px);
+        let left = Self::middle(w, light);
+        let right = left + light;
+        let top = Self::middle(h, light);
+        let bottom = top + light;
+        let cx = left + light / 2.;
+        let cy = top + light / 2.;
+        let radius = 0.9 * cx.min(w - cx).min(cy).min(h - cy);
+        if up {
+            row = self.rect(row, left, 0., right, (cy - radius + light / 2.).round());
+        }
+        if right_arm {
+            row = self.rect(row, (cx + radius - light / 2.).round(), top, w, bottom);
+        }
+        if down {
+            row = self.rect(row, left, (cy + radius - light / 2.).round(), right, h);
+        }
+        if left_arm {
+            row = self.rect(row, 0., top, (cx - radius + light / 2.).round(), bottom);
+        }
+        if radius <= 0. {
+            return row;
+        }
+        let circle = |r: f32| {
+            let k = r * ARC_K;
+            let at = |x: f32, y: f32| [(cx + x) / px, (cy + y) / px];
+            Path::new()
+                .move_to(at(r, 0.))
+                .cubic_to(at(r, k), at(k, r), at(0., r))
+                .cubic_to(at(-k, r), at(-r, k), at(-r, 0.))
+                .cubic_to(at(-r, -k), at(-k, -r), at(0., -r))
+                .cubic_to(at(k, -r), at(r, -k), at(r, 0.))
+                .close()
+        };
+        let inner = radius - light / 2.;
+        let shape = if filled || inner <= 0. {
+            Shape::new().fill_path(&circle(radius), self.color)
+        } else {
+            Shape::new().stroke_path(&circle(inner), light / px, LineCap::Butt, self.color)
+        };
+        row.child(canvas(shape).absolute(self.x, 0.).size(w / px, h / px))
+    }
+
+    /// Kitty's Git branch drawing characters (kovidgoyal/kitty#7681 and #7805): fading
+    /// lines, curved junctions and commit nodes. A cell with no room draws nothing and
+    /// cannot make a zero-sized path.
+    fn branch(&self, row: El, glyph: char) -> El {
+        if self.w <= 0. || self.h <= 0. {
+            return row;
+        }
+        match glyph {
+            '\u{f5d2}'..='\u{f5d5}' => self.fade(row, glyph),
+            '\u{f5da}' => self.junction(row, false, true, &[(1., -1.)]),
+            '\u{f5db}' => self.junction(row, false, true, &[(1., 1.)]),
+            '\u{f5dc}' => self.junction(row, false, false, &[(1., -1.), (1., 1.)]),
+            '\u{f5dd}' => self.junction(row, false, true, &[(-1., -1.)]),
+            '\u{f5de}' => self.junction(row, false, true, &[(-1., 1.)]),
+            '\u{f5df}' => self.junction(row, false, false, &[(-1., -1.), (-1., 1.)]),
+            '\u{f5e0}' => self.junction(row, true, false, &[(-1., 1.)]),
+            '\u{f5e1}' => self.junction(row, true, false, &[(1., 1.)]),
+            '\u{f5e2}' => self.junction(row, false, false, &[(1., 1.), (-1., 1.)]),
+            '\u{f5e3}' => self.junction(row, true, false, &[(-1., -1.)]),
+            '\u{f5e4}' => self.junction(row, true, false, &[(1., -1.)]),
+            '\u{f5e5}' => self.junction(row, false, false, &[(1., -1.), (-1., -1.)]),
+            '\u{f5e6}' => self.junction(row, false, true, &[(-1., -1.), (1., -1.)]),
+            '\u{f5e7}' => self.junction(row, false, true, &[(1., 1.), (-1., 1.)]),
+            '\u{f5e8}' => self.junction(row, true, false, &[(-1., 1.), (-1., -1.)]),
+            '\u{f5e9}' => self.junction(row, true, false, &[(1., -1.), (1., 1.)]),
+            '\u{f5ea}' => self.junction(row, false, true, &[(-1., -1.), (1., 1.)]),
+            '\u{f5eb}' => self.junction(row, false, true, &[(1., -1.), (-1., 1.)]),
+            '\u{f5ec}' => self.junction(row, true, false, &[(-1., -1.), (1., 1.)]),
+            '\u{f5ed}' => self.junction(row, true, false, &[(1., -1.), (-1., 1.)]),
+            '\u{f5ee}'..='\u{f60d}' => {
+                let offset = glyph as u32 - 0xf5ee;
+                let arms = COMMIT_ARMS[(offset / 2) as usize];
+                self.commit(row, arms, offset.is_multiple_of(2))
+            }
+            _ => unreachable!("branch glyph outside U+F5D2..=U+F5D5, U+F5DA..=U+F60D"),
+        }
+    }
+
     /// Ghostty's Powerline separators (U+E0B0–U+E0BE, with diagonal dividers routed to
     /// `diagonal`): solid triangles, thin chevrons and rounded half-pills stretched via
     /// `view_box` to the cell's exact snapped pixel edges so adjacent backgrounds align
     /// flush at any font, line height or display scale.
     fn powerline(&self, row: El, glyph: char) -> El {
-        // Quarter-circle cubic Bézier handle factor: 4/3 * (sqrt(2) - 1).
-        const ARC_K: f32 = 0.552_284_8;
         let (w, h, px, light) = (self.w, self.h, self.px, self.light);
         // A cell given no room has nothing to draw, and `view_box` cannot scale it.
         if w <= 0. || h <= 0. {

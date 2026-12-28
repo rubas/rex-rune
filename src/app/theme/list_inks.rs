@@ -329,6 +329,7 @@ mod tests {
             &rex_rune::terminal_theme::ThemeDirs {
                 user: None,
                 system: vec![],
+                desktop: vec![],
             },
         );
         let list = |id: &str| {

@@ -286,7 +286,13 @@ fn activity_view(s: &Workspace) -> El {
 fn terminal_swatch(s: &Workspace, choice: &rex_rune::settings::TerminalThemeChoice) -> El {
     use rex_rune::settings::TerminalThemeChoice::*;
     match choice {
-        FollowChrome => swatch(&s.chrome.active_theme(&s.settings).palette),
+        FollowChrome => {
+            let slot = match s.panel.as_ref().map(|panel| &panel.kind) {
+                Some(PanelKind::Themes(slot)) => *slot,
+                _ => s.current_terminal_slot(),
+            };
+            swatch(&s.chrome_under(slot).palette)
+        }
         Named(id) => {
             if let Some(builtin) = rex_rune::terminal_theme::builtin(id) {
                 swatch(&builtin.palette)
@@ -328,7 +334,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         .map(|target| s.program_resume_coverage(target));
     let inspector = ports.is_some() || resume.is_some();
     // The values of one setting: a short list with the current one checked.
-    let themes = matches!(panel.kind, PanelKind::Chromes(_) | PanelKind::Themes);
+    let themes = matches!(panel.kind, PanelKind::Chromes(_) | PanelKind::Themes(_));
     let values = themes || matches!(panel.kind, PanelKind::Choice(_));
     // Lists that mark the current value keep the check's column on every row, so names align.
     let checks = values || matches!(panel.kind, PanelKind::SshAgents);
@@ -524,7 +530,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         PanelKind::Hosts(_) => "hosts",
         PanelKind::SwitchHost => "switch-host",
         PanelKind::MovePane => "move-pane",
-        PanelKind::Themes => "themes",
+        PanelKind::Themes(_) => "themes",
         PanelKind::Chromes(_) => "chromes",
         PanelKind::SshAgents => "ssh-agents",
         PanelKind::Choice(_) => "choice",
@@ -768,6 +774,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                     icon: host.map(|i| s.host_icon(i)),
                     leading: match &entry.action {
                         Intent::Theme(choice) => Some(terminal_swatch(s, choice)),
+                        // Two themes have no one swatch. Reserve the same column.
+                        Intent::ThemeMatchSystem => Some(el().size(24., 14.)),
                         Intent::CreateOn(..) | Intent::AddHostManually if entry.footer => {
                             Some(glyph(&PLUS, 14., rgb(muted_on_popover())))
                         }
@@ -973,7 +981,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 .error
                 .clone()
                 .unwrap_or_else(|| "Reading folder…".into()),
-            PanelKind::Themes | PanelKind::Chromes(_) => "No matching themes.".to_owned(),
+            PanelKind::Themes(_) | PanelKind::Chromes(_) => "No matching themes.".to_owned(),
             PanelKind::Discover => s.discovery_empty_message(),
             _ => "No matches. Try another name or create a session.".to_owned(),
         };

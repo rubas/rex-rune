@@ -22,8 +22,11 @@ impl Gpu {
         let backend = info.backend;
         #[cfg(not(target_arch = "wasm32"))]
         let vendor = info.vendor;
+        // Comparing frames costs a discrete GPU more CPU time than drawing them whole.
         #[cfg(not(target_arch = "wasm32"))]
-        let whole_frames_reason = rune_gpu::present_policy::whole_frames_reason(&info);
+        let whole_frames_reason = rune_gpu::present_policy::whole_frames_reason(&info).or_else(|| {
+            (info.device_type == wgpu::DeviceType::DiscreteGpu).then_some("discrete gpu")
+        });
         let outline_gliding = rune_gpu::present_policy::outline_gliding_for_adapter(&info);
         crate::render::gpu_events::record_ready(draws_surfaces, backend);
         crate::render::ensure_host_services();

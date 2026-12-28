@@ -27,6 +27,7 @@ mod focus_history;
 mod font_page;
 mod font_picker;
 mod font_size;
+mod font_smoothing;
 mod fonts;
 mod help;
 mod home;
@@ -118,7 +119,8 @@ mod voice_level;
 mod voice_note;
 
 use rex_rune::{
-    connection::Options, settings::Settings, topic_search::TopicSearch, usage_log::UsageLog,
+    connection::Options, settings::Settings, terminal_theme::ThemeDirs, topic_search::TopicSearch,
+    usage_log::UsageLog,
 };
 use rune::{AppSpec, Cx, El, ResizeEdge, Tx, col, el, row};
 use std::time::Duration;
@@ -432,7 +434,8 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
 }
 
 fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
-    let appearance_changed = s.system_appearance(tx) | s.theme_files_changed(tx);
+    let appearance_changed = s.system_appearance(tx);
+    let theme_changed = s.poll_theme_file(clock, tx);
     let now = std::time::Instant::now();
     s.sync_option_layout();
     if s.option_choice && s.panel.is_none() && tx.focused().is_none() {
@@ -482,7 +485,8 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         || activity_changed
         || terminals_changed
         || server_changed
-        || appearance_changed;
+        || appearance_changed
+        || theme_changed;
     changed |= snoozes_changed;
     // After the navigation, whose arrival opens a matching line's find bar.
     changed |= s.poll_pending_find(now, tx);
@@ -656,6 +660,7 @@ pub fn run(
         settings.match_system_appearance = false;
         settings.rebase(&["match_system_appearance"])?;
     }
+    appearance::start_with_desktop_theme(&mut settings, &ThemeDirs::from_env());
     let size = options.startup_size(&settings);
     let transparent = workspace::transparent_window(&settings, options.background_opacity);
     let (family, fallbacks) = options.fonts(&settings);
@@ -667,6 +672,8 @@ pub fn run(
     }
     Workspace::clean_up_download_leftovers();
     let rune_args = std::mem::take(&mut options.rune);
+    let smoothing = settings.interface.font_smoothing;
+    let smoothing_flag = font_smoothing::flagged(&rune_args);
     let app = rune::App::new(AppSpec {
         min_size: Some((640., 480.)),
         fonts: fonts.files,
@@ -719,7 +726,7 @@ pub fn run(
         restart_request.clone(),
         restart,
     );
-    let mut app = app
+    let app = app
         .init(move || {
             let mut workspace = Workspace::new(options, settings, path, handle, terminal);
             workspace.fonts.drawn_in(&fonts);
@@ -736,6 +743,7 @@ pub fn run(
                 });
             workspace.usage_log.note("rex_rune.start", []);
             workspace.clean_up_remote_files();
+            workspace.launch_font_smoothing = smoothing_flag;
             workspace.sync_presence();
             workspace.font_catalog();
             workspace.check_compositing();
@@ -765,6 +773,8 @@ pub fn run(
         .on_modifiers(terminal_list::modifiers)
         .on_ime(input::on_ime)
         .srgb_blend(true);
+    // The saved Font smoothing; Rune's `--font-smoothing` among `rune_args` replaces it.
+    let mut app = font_smoothing::at_launch(app, smoothing);
     if let Some(titlebar) = platform::chrome::TITLEBAR {
         app = app.titlebar(titlebar);
     }

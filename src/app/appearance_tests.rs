@@ -56,6 +56,7 @@ fn chrome_picker_refreshes_both_file_sources_and_follows_their_terminal_colours(
     ws.theme_dirs = ThemeDirs {
         user: Some(ghostty.clone()),
         system: vec![],
+        desktop: vec![],
     };
     ws.settings.terminal_theme = TerminalThemeChoice::FollowChrome;
     ws.term_theme = Some(TerminalTheme::midnight());
@@ -244,6 +245,7 @@ fn system_appearance_switches_palette_and_pair_in_the_same_frame() {
     ws.theme_dirs = ThemeDirs {
         user: None,
         system: vec![],
+        desktop: vec![],
     };
     let rx = capture_host(&mut ws, 0);
     ws.set_chrome(
@@ -361,6 +363,7 @@ fn chrome_appearance_draws_at_normal_and_minimum_size() {
         ws.theme_dirs = ThemeDirs {
             user: Some(ghostty),
             system: vec![],
+            desktop: vec![],
         };
         ws.chrome.library = rex_rune::chrome_theme::ThemeLibrary::scan(&dir, &ws.theme_dirs);
         ws.settings.chrome_theme = ChromeTheme::from_id("custom:quiet");
@@ -402,6 +405,7 @@ fn following(desktop: crate::app::platform::appearance::Desktop) -> Runtime<Work
     ws.theme_dirs = ThemeDirs {
         user: None,
         system: vec![],
+        desktop: vec![],
     };
     ws.settings.match_system_appearance = true;
     ws.chrome.desktop = desktop;
@@ -456,4 +460,433 @@ fn a_desktop_with_no_preference_is_drawn_light_while_following_the_system() {
     assert!(!rt.state.settings.match_system_appearance);
     assert_eq!(rt.state.current_chrome_slot(), ChromeSlot::Manual);
     assert!(palette().dark, "the manual default theme is dark");
+}
+
+const DESKTOP_DARK: &str = "background = #0c1119\nforeground = #e6ebf2\npalette = 4=#60a5fa\n";
+const DESKTOP_LIGHT: &str = "background = #f2efe8\nforeground = #233047\npalette = 4=#3456a3\n";
+
+/// A window with two hosts, drawn in the theme of a desktop that keeps it in a file in the
+/// window's own folder, with the terminals following the chrome. The file is not written.
+fn following_desktop_theme() -> (
+    Runtime<Workspace>,
+    [flume::Receiver<HostCommand>; 2],
+    std::path::PathBuf,
+) {
+    let mut ws = workspace_hosts(2);
+    let file = ws.settings_path.with_file_name("ghostty.conf");
+    ws.theme_dirs = ThemeDirs {
+        user: None,
+        system: vec![],
+        desktop: vec![("Omarchy", file.clone())],
+    };
+    ws.settings.chrome_theme = ChromeTheme::from_id("desktop:Omarchy");
+    ws.settings.terminal_theme = TerminalThemeChoice::FollowChrome;
+    let hosts = [capture_host(&mut ws, 0), capture_host(&mut ws, 1)];
+    let mut rt = polled_runtime_at(ws, (640., 480.));
+    // The fixture's first layout schedules a window-size save on the real clock.
+    rt.update(|s, _| s.resized = None);
+    (rt, hosts, file)
+}
+
+/// What each host was told to declare since the last look.
+fn declared(hosts: &[flume::Receiver<HostCommand>; 2]) -> [Vec<Value>; 2] {
+    [theme_messages(&hosts[0]), theme_messages(&hosts[1])]
+}
+
+#[test]
+fn a_desktops_theme_change_reaches_the_chrome_and_every_host_without_a_restart() {
+    // The window opens before the desktop has written a theme: Midnight, and the choice stays.
+    let (mut rt, hosts, file) = following_desktop_theme();
+    assert_eq!(rt.state.chrome.palette.ground, 0x001528);
+    assert!(rt.state.follows_theme_file());
+    let midnight = json!({"background":"#001528","scheme":"dark"});
+    assert_eq!(declared(&hosts), [vec![midnight.clone()], vec![midnight]]);
+
+    // The file appears, and the next read a second later takes it.
+    fs::write(&file, DESKTOP_DARK).unwrap();
+    rt.frame(0.5);
+    assert_eq!(rt.state.chrome.palette.ground, 0x001528, "not due yet");
+    rt.frame(0.6);
+    assert_eq!(rt.state.chrome.palette.ground, 0x0c1119);
+    assert_eq!(palette().ground, 0x0c1119);
+    assert_eq!(palette().kit().c.page, crate::app::theme::rgb(0x0c1119));
+    let dark = json!({"background":"#0c1119","foreground":"#e6ebf2","palette":["4=#60a5fa"]});
+    assert_eq!(declared(&hosts), [vec![dark.clone()], vec![dark.clone()]]);
+
+    // A file that stays the same is read, and nothing is declared again.
+    for _ in 0..3 {
+        rt.frame(1.1);
+        assert!(rt.state.follows_theme_file());
+        assert!(rt.next_wake().is_some_and(|wake| wake.as_secs_f64() <= 1.));
+    }
+    assert!(declared(&hosts).iter().all(Vec::is_empty));
+
+    // The desktop switches to a light theme.
+    fs::write(&file, DESKTOP_LIGHT).unwrap();
+    rt.frame(1.1);
+    assert_eq!(rt.state.chrome.palette.ground, 0xf2efe8);
+    assert!(!palette().dark);
+    let light = json!({"background":"#f2efe8","foreground":"#233047","palette":["4=#3456a3"]});
+    assert_eq!(declared(&hosts), [vec![light.clone()], vec![light]]);
+
+    // While the desktop swaps its theme folder the file is gone, and what is written there
+    // meanwhile may be no theme at all: the colours it had stay, on screen and on the hosts.
+    fs::remove_file(&file).unwrap();
+    for _ in 0..3 {
+        rt.frame(1.1);
+        assert_eq!(rt.state.chrome.palette.ground, 0xf2efe8, "while missing");
+    }
+    for (what, bytes) in [
+        ("empty", b"".as_slice()),
+        ("no colours", b"font-size = 13\n"),
+        ("half written", b"background = #"),
+        ("not text", &[0xff, 0xfe, 0x00, 0x80]),
+    ] {
+        fs::write(&file, bytes).unwrap();
+        rt.frame(1.1);
+        assert_eq!(rt.state.chrome.palette.ground, 0xf2efe8, "{what}");
+        assert_eq!(palette().ground, 0xf2efe8, "{what}");
+    }
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    rt.frame(1.1);
+    assert_eq!(rt.state.chrome.palette.ground, 0xf2efe8, "a folder");
+    fs::remove_dir(&file).unwrap();
+    assert!(declared(&hosts).iter().all(Vec::is_empty));
+
+    // The new theme arrives.
+    fs::write(&file, DESKTOP_DARK).unwrap();
+    rt.frame(1.1);
+    assert_eq!(rt.state.chrome.palette.ground, 0x0c1119);
+    assert!(palette().dark);
+    assert_eq!(declared(&hosts), [vec![dark.clone()], vec![dark]]);
+
+    // Following a file is no choice: nothing was saved, and the choice is what it was.
+    assert_eq!(rt.state.settings.chrome_theme.id(), "desktop:Omarchy");
+    assert!(!rt.state.settings_path.exists());
+}
+
+#[test]
+fn a_theme_file_only_recolours_the_terminals_that_follow_the_chrome() {
+    let (mut rt, hosts, file) = following_desktop_theme();
+    declared(&hosts);
+    rt.update(|s, _| {
+        s.settings.terminal_theme = TerminalThemeChoice::FollowServer;
+        s.term_theme = None;
+    });
+    fs::write(&file, DESKTOP_DARK).unwrap();
+    rt.frame(1.1);
+    assert_eq!(
+        rt.state.chrome.palette.ground, 0x0c1119,
+        "the chrome follows"
+    );
+    fs::write(&file, DESKTOP_LIGHT).unwrap();
+    rt.frame(1.1);
+    assert_eq!(rt.state.chrome.palette.ground, 0xf2efe8);
+    assert_eq!(rt.state.term_theme, None);
+    assert!(
+        declared(&hosts).iter().all(Vec::is_empty),
+        "Follow server declares nothing"
+    );
+}
+
+#[test]
+fn editing_a_custom_theme_file_shows_without_reopening_the_picker() {
+    let mut ws = workspace();
+    let dir = themes_dir_for(&ws.settings_path);
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("quiet.toml");
+    fs::write(&file, "ground = '#182433'\nink = '#efefef'\n").unwrap();
+    ws.theme_dirs = ThemeDirs {
+        user: None,
+        system: vec![],
+        desktop: vec![],
+    };
+    ws.settings.chrome_theme = ChromeTheme::from_id("custom:quiet");
+    ws.settings.terminal_theme = TerminalThemeChoice::FollowChrome;
+    let rx = capture_host(&mut ws, 0);
+    let mut rt = polled_runtime_at(ws, (640., 480.));
+    assert_eq!(rt.state.chrome.palette.ground, 0x182433);
+    assert_eq!(theme_messages(&rx).len(), 1);
+
+    fs::write(&file, "ground = '#20304a'\nink = '#efefef'\n").unwrap();
+    rt.frame(1.1);
+    assert_eq!(rt.state.chrome.palette.ground, 0x20304a);
+    assert_eq!(palette().ground, 0x20304a);
+    let sent = theme_messages(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["background"], "#20304a");
+
+    // A save caught half way keeps the colours of the last whole file.
+    fs::write(&file, "ground = '#20").unwrap();
+    rt.frame(1.1);
+    assert_eq!(rt.state.chrome.palette.ground, 0x20304a);
+    assert!(theme_messages(&rx).is_empty());
+}
+
+#[test]
+fn a_builtin_theme_and_a_window_out_of_sight_read_no_file_and_ask_for_no_wake() {
+    let (mut rt, hosts, file) = following_desktop_theme();
+    fs::write(&file, DESKTOP_DARK).unwrap();
+    rt.frame(2.);
+    assert_eq!(rt.state.chrome.palette.ground, 0x0c1119);
+    assert!(rt.state.follows_theme_file());
+    assert!(rt.next_wake().is_some_and(|wake| wake.as_secs_f64() <= 1.));
+
+    // Out of sight: the file is left alone, however long, and no timer runs.
+    rt.set_live_visible(false);
+    rt.frame(0.001);
+    assert!(!rt.state.follows_theme_file());
+    assert_eq!(rt.wake_deadline(), None);
+    fs::write(&file, DESKTOP_LIGHT).unwrap();
+    for _ in 0..3 {
+        rt.frame(1.1);
+        assert_eq!(rt.state.chrome.palette.ground, 0x0c1119);
+        assert_eq!(rt.wake_deadline(), None);
+    }
+    // Back on screen: read at once, not a second later.
+    rt.set_live_visible(true);
+    rt.frame(0.001);
+    assert_eq!(rt.state.chrome.palette.ground, 0xf2efe8);
+    assert!(rt.state.follows_theme_file());
+    declared(&hosts);
+
+    // A built-in theme has no file to follow. The other slots' themes are not read either.
+    rt.update(|s, tx| {
+        s.settings.dark_chrome_theme = ChromeTheme::from_id("desktop:Omarchy");
+        s.settings.light_chrome_theme = ChromeTheme::from_id("desktop:Omarchy");
+        s.set_chrome(ChromeTheme::Midnight, tx);
+    });
+    rt.frame(0.001);
+    assert_eq!(rt.state.chrome.palette.ground, 0x001528);
+    assert!(!rt.state.follows_theme_file());
+    assert_eq!(rt.wake_deadline(), None);
+    declared(&hosts);
+    fs::write(&file, DESKTOP_DARK).unwrap();
+    for _ in 0..3 {
+        rt.frame(1.1);
+        assert_eq!(rt.state.chrome.palette.ground, 0x001528);
+        assert!(!rt.state.follows_theme_file());
+        assert_eq!(rt.wake_deadline(), None);
+    }
+    assert!(declared(&hosts).iter().all(Vec::is_empty));
+
+    // A desktop's theme saved on another computer has no file here, and never will.
+    rt.update(|s, tx| s.set_chrome(ChromeTheme::from_id("desktop:Elsewhere"), tx));
+    for _ in 0..3 {
+        rt.frame(1.1);
+        assert_eq!(rt.state.chrome.palette.ground, 0x001528, "Midnight");
+        assert!(!rt.state.follows_theme_file());
+        assert_eq!(rt.wake_deadline(), None);
+    }
+    assert_eq!(rt.state.settings.chrome_theme.id(), "desktop:Elsewhere");
+
+    // Choosing the desktop's theme again follows its file from the next frame.
+    rt.update(|s, tx| s.set_chrome(ChromeTheme::from_id("desktop:Omarchy"), tx));
+    rt.frame(0.001);
+    assert_eq!(rt.state.chrome.palette.ground, 0x0c1119);
+    assert!(rt.state.follows_theme_file());
+}
+
+#[test]
+fn a_new_install_starts_with_the_desktops_theme_and_existing_settings_keep_theirs() {
+    use crate::app::appearance::start_with_desktop_theme;
+    let folder = crate::app::scratch::Folder::new("desktop-theme-install");
+    let file = folder.join("ghostty.conf");
+    let path = folder.join("workspace.json");
+    let dirs = ThemeDirs {
+        user: None,
+        system: vec![],
+        desktop: vec![
+            ("Elsewhere", folder.join("not-installed.conf")),
+            ("Omarchy", file.clone()),
+        ],
+    };
+    let themes = |s: &Settings| {
+        (
+            s.chrome_theme.id().to_owned(),
+            s.dark_chrome_theme.id().to_owned(),
+            s.light_chrome_theme.id().to_owned(),
+            s.terminal_theme.clone(),
+        )
+    };
+    let defaults = themes(&Settings::default());
+
+    // A new install on a desktop without a theme file, or with one that is no theme, starts
+    // as it always did.
+    let mut fresh = Settings::load(&path).unwrap();
+    assert!(fresh.fresh_install);
+    start_with_desktop_theme(&mut fresh, &dirs);
+    assert_eq!(themes(&fresh), defaults);
+    fs::write(&file, "font-size = 13\n").unwrap();
+    start_with_desktop_theme(&mut fresh, &dirs);
+    assert_eq!(themes(&fresh), defaults);
+
+    // With one, every slot takes it and the terminals follow the chrome.
+    fs::write(&file, DESKTOP_DARK).unwrap();
+    start_with_desktop_theme(&mut fresh, &dirs);
+    let desktop = "desktop:Omarchy".to_owned();
+    assert_eq!(
+        themes(&fresh),
+        (
+            desktop.clone(),
+            desktop.clone(),
+            desktop.clone(),
+            TerminalThemeChoice::FollowChrome
+        )
+    );
+    assert!(fresh.match_system_appearance && !fresh.terminal_theme_chosen);
+    assert!(!path.exists(), "a launch writes no settings file");
+
+    // The first save writes it like any other choice, and the next launch reads it back.
+    fresh.save_merged(&path).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for key in ["chrome_theme", "dark_chrome_theme", "light_chrome_theme"] {
+        assert_eq!(saved[key], "desktop:Omarchy", "{key}");
+    }
+    assert_eq!(saved["terminal_theme"], "follow_chrome");
+    assert_eq!(saved["match_system_appearance"], true);
+    let mut again = Settings::load(&path).unwrap();
+    assert!(!again.fresh_install);
+    assert_eq!(themes(&again), themes(&fresh));
+
+    // Settings that exist are never changed, whatever they hold.
+    again.chrome_theme = ChromeTheme::Midnight;
+    again.dark_chrome_theme = ChromeTheme::from_id("s2-dark");
+    again.light_chrome_theme = ChromeTheme::light_default();
+    again.terminal_theme = TerminalThemeChoice::FollowServer;
+    let before = themes(&again);
+    start_with_desktop_theme(&mut again, &dirs);
+    assert_eq!(themes(&again), before);
+    let mut existing: Settings = serde_json::from_value(json!({})).unwrap();
+    start_with_desktop_theme(&mut existing, &dirs);
+    assert_eq!(themes(&existing), defaults);
+}
+
+/// A new install's window: no settings file, a desktop that keeps its theme in a file in the
+/// window's own folder, and the launch's host captured.
+fn new_install_on_a_desktop() -> (Workspace, usize, flume::Receiver<HostCommand>) {
+    let scratch = crate::app::scratch::Folder::new("new-install");
+    let path = scratch.join("workspace.json");
+    let file = scratch.join("ghostty.conf");
+    fs::write(&file, DESKTOP_DARK).unwrap();
+    let dirs = || ThemeDirs {
+        user: None,
+        system: vec![],
+        desktop: vec![("Omarchy", file.clone())],
+    };
+    let mut settings = Settings::load(&path).unwrap();
+    assert!(settings.fresh_install);
+    crate::app::appearance::start_with_desktop_theme(&mut settings, &dirs());
+    let endpoint = "unix:///nonexistent/rex-test.sock";
+    let options = Options::parse_from(["rex-rune", "--endpoint", endpoint]);
+    let handle = rune::App::new(AppSpec::new("Rex", (1024., 700.), placeholder, view)).handle();
+    let mut ws = Workspace::new(options, settings, path, handle, None);
+    ws.test_folder = Some(scratch);
+    ws.window_focused = true;
+    // A test's window is built with no desktop listed; the app's has read the file by now.
+    ws.theme_dirs = dirs();
+    ws.chrome.library = rex_rune::chrome_theme::ThemeLibrary::scan(
+        &themes_dir_for(&ws.settings_path),
+        &ws.theme_dirs,
+    );
+    let index = ws.active;
+    let host = capture_host(&mut ws, index);
+    (ws, index, host)
+}
+
+/// The launch declares the desktop theme's terminal colours, and the server takes them, as
+/// the host worker reports once `set_theme` is answered.
+fn launch_and_let_the_server_take_the_theme(
+    ws: Workspace,
+    index: usize,
+    host: &flume::Receiver<HostCommand>,
+) -> Runtime<Workspace> {
+    let mut rt = polled_runtime_at(ws, (640., 480.));
+    rt.set_system_dark(true);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.chrome.palette.ground, 0x0c1119);
+    assert_eq!(
+        theme_messages(host),
+        [json!({"background":"#0c1119","foreground":"#e6ebf2","palette":["4=#60a5fa"]})],
+        "Follow chrome declares the desktop theme's terminal colours"
+    );
+    assert!(!rt.state.settings.terminal_theme_declared);
+    let model = rt.state.hosts[index].connection.model.clone();
+    model.lock().unwrap().theme_declared = true;
+    rt.update(move |s, tx| s.sync(index, tx));
+    for _ in 0..3 {
+        rt.frame(1.1);
+    }
+    rt
+}
+
+#[test]
+fn a_server_that_takes_a_new_installs_theme_does_not_create_the_settings_file() {
+    let on_disk = |path: &std::path::Path| -> Value {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    };
+    let reset = || json!({});
+
+    let (ws, index, host) = new_install_on_a_desktop();
+    let mut rt = launch_and_let_the_server_take_the_theme(ws, index, &host);
+    assert!(
+        rt.state.settings.terminal_theme_declared,
+        "this window remembers the declaration"
+    );
+    assert!(
+        !rt.state.settings_path.exists(),
+        "a launch that connected chose nothing, and writes no settings file"
+    );
+    assert!(theme_messages(&host).is_empty(), "declared once");
+    // Neither does a new tab, whose layout carries the theme.
+    rt.update(move |s, _| {
+        s.new_terminal(index);
+    });
+    assert!(!rt.state.settings_path.exists());
+
+    // The first thing a person chooses is saved, and the declaration with it.
+    rt.update(|s, _| {
+        s.settings.interface.tab_numbers = true;
+        assert!(s.save());
+    });
+    let saved = on_disk(&rt.state.settings_path);
+    assert_eq!(saved["terminal_theme_declared"], true);
+    assert_eq!(saved["terminal_theme"], "follow_chrome");
+    assert_eq!(saved["chrome_theme"], "desktop:Omarchy");
+    // So Follow server resets what was declared, now and on every later launch.
+    rt.update(|s, _| s.apply_theme(TerminalThemeChoice::FollowServer).unwrap());
+    assert_eq!(theme_messages(&host), [reset()]);
+    assert_eq!(
+        relaunch(&rt.state).declared_theme(),
+        Some(rexrs::api::terminal::SetTheme::new())
+    );
+    drop(rt);
+
+    // Choosing a terminal theme is itself such a choice: Follow server straight after the
+    // launch is saved with the declaration, and resets at once.
+    let (ws, index, host) = new_install_on_a_desktop();
+    let mut rt = launch_and_let_the_server_take_the_theme(ws, index, &host);
+    assert!(!rt.state.settings_path.exists());
+    rt.update(|s, _| s.apply_theme(TerminalThemeChoice::FollowServer).unwrap());
+    let saved = on_disk(&rt.state.settings_path);
+    assert_eq!(saved["terminal_theme_declared"], true);
+    assert_eq!(saved["terminal_theme"], "follow_server");
+    assert_eq!(saved["terminal_theme_chosen"], true);
+    assert_eq!(theme_messages(&host), [reset()]);
+    let again = relaunch(&rt.state);
+    assert_eq!(
+        again.declared_theme(),
+        Some(rexrs::api::terminal::SetTheme::new())
+    );
+    drop(rt);
+
+    // Once a settings file is there, the first declaration is saved at once, as it was.
+    let (ws, index, host) = new_install_on_a_desktop();
+    fs::write(&ws.settings_path, "{}").unwrap();
+    let rt = launch_and_let_the_server_take_the_theme(ws, index, &host);
+    assert_eq!(
+        on_disk(&rt.state.settings_path)["terminal_theme_declared"],
+        true
+    );
 }

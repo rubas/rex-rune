@@ -4,12 +4,13 @@ use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Marks the custom themes folder changed and wakes the window, whose poll then reads the
-/// chosen themes again. Without the folder at launch, nothing is watched.
+/// theme in use again. Without the folder at launch nothing is watched, and the poll reads the
+/// file once a second instead.
 #[derive(Default)]
 pub struct ThemeWatch {
     changed: Arc<AtomicBool>,
     // Dropping it ends the watch.
-    _watcher: Option<RecommendedWatcher>,
+    watcher: Option<RecommendedWatcher>,
 }
 
 impl ThemeWatch {
@@ -35,16 +36,13 @@ impl ThemeWatch {
         .inspect_err(|error| {
             if dir.is_dir() {
                 eprintln!(
-                    "Could not watch {} ({error}); theme files apply on the next launch.",
+                    "Could not watch {} ({error}); reading the theme in use once a second.",
                     dir.display()
                 );
             }
         })
         .ok();
-        Self {
-            changed,
-            _watcher: watcher,
-        }
+        Self { changed, watcher }
     }
 
     /// Whether the folder changed since the last call. Taken before the files are read, so a
@@ -53,24 +51,13 @@ impl ThemeWatch {
         self.changed.swap(false, Ordering::AcqRel)
     }
 
+    /// Whether a change in the folder is reported.
+    pub fn active(&self) -> bool {
+        self.watcher.is_some()
+    }
+
     #[cfg(test)]
     pub fn mark(&self) {
         self.changed.store(true, Ordering::Release);
-    }
-}
-
-impl Workspace {
-    /// Called from the poll hook: once the custom themes folder changed, read the chosen
-    /// themes again and apply the active one, chrome and terminal declaration together.
-    pub fn theme_files_changed(&mut self, tx: &mut Tx) -> bool {
-        if !self.chrome.watch.take() {
-            return false;
-        }
-        self.chrome.library.reread(
-            &themes_dir_for(&self.settings_path),
-            &self.theme_dirs,
-            &chosen(&self.settings),
-        );
-        self.sync_chrome(tx)
     }
 }

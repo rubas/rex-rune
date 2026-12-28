@@ -65,6 +65,17 @@ pub enum ScrollTarget {
     Local,
 }
 
+/// A middle press this client keeps for a paste of the primary selection.
+#[derive(Clone, Copy)]
+pub struct PrimaryPress {
+    pub at: (f32, f32),
+    /// Shift was held, with the setting that lets it paste over a program tracking the mouse.
+    pub over_tracking: bool,
+    /// The pointer moved too far for a click. The press is still held, so the program hears no
+    /// motion until the button is up.
+    pub dragged: bool,
+}
+
 pub struct Term {
     pub connection: Connection,
     pub frame: Option<Arc<Frame>>,
@@ -91,8 +102,8 @@ pub struct Term {
     last_selection_input: Option<rex_rune::terminal::selection::Input>,
     copy_wanted: Option<u64>,
     cursor_style: CursorShape,
-    /// Local middle click origin; movement cancels primary paste.
-    pub primary_press: Option<(f32, f32)>,
+    /// The middle press that may paste the primary selection, until its button is up.
+    pub primary_press: Option<PrimaryPress>,
     restore_generation: u64,
     pub preedit: String,
     pub notice: Option<String>,
@@ -1409,6 +1420,32 @@ impl Term {
             self.send(Command::Selection(input));
         }
         self.selecting = false;
+    }
+
+    /// A button goes down: a middle press the program doesn't get may paste the primary
+    /// selection. `over_tracking` keeps it from a program that tracks the mouse.
+    pub fn press_primary(&mut self, button: &str, over_tracking: bool, at: (f32, f32)) {
+        self.primary_press =
+            (button == "middle" && (!self.tracking() || over_tracking)).then_some(PrimaryPress {
+                at,
+                over_tracking,
+                dragged: false,
+            });
+    }
+
+    /// Follow the middle press. Once it is let go as a click, says whether it was
+    /// `over_tracking`. Escape and a lost focus end it with a cancelled Up, which pastes nothing.
+    pub fn release_primary(&mut self, d: &rune::Drag) -> Option<bool> {
+        if let Some(press) = &mut self.primary_press
+            && (d.x - press.at.0).hypot(d.y - press.at.1) > 3.
+        {
+            press.dragged = true;
+        }
+        if d.phase != rune::Phase::Up {
+            return None;
+        }
+        let press = self.primary_press.take()?;
+        (!press.dragged && !d.cancelled()).then_some(press.over_tracking)
     }
 
     pub fn clear_selection(&mut self) {

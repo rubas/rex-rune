@@ -149,7 +149,8 @@ releases too, so **Update now** replaces our build with upstream's.
   and `.itermcolors` themes, and optional **Match system appearance** with
   separate light and dark choices. A new install matches the system appearance
   from its first launch; on Linux a desktop that states no light or dark
-  preference gets the light theme. Optional terminal themes are declared to the server.
+  preference gets the light theme. Optional terminal themes are declared to the server,
+  and can be a light and a dark theme that follow the system apart from the interface.
   Installed fonts have a picker and ordered fallbacks, alongside
   bundled IBM Plex Mono and Symbols Nerd Font, font size and live metrics.
   **Font weight** lists the weights the terminal font has, **Italic** is a

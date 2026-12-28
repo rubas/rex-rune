@@ -1212,6 +1212,34 @@ fn copy_and_paste_work_inside_live_overlay_terminal_on_non_active_host() {
 }
 
 #[test]
+fn a_middle_click_pastes_the_selection_in_an_overlay_terminal_on_non_active_host() {
+    let (mut ws, _rx, term_rx, _tx) = overlay_fixture();
+    ws.settings.terminal.primary_selection = true;
+    crate::app::select_copy::memory::set("approve yes".into());
+    let mut rt = polled_runtime_at(ws, (1440., 1040.));
+    settle(&mut rt);
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    settle(&mut rt);
+    rt.update(|s, tx| s.answer_stack_step(1, tx));
+    look(&mut rt);
+    let _ = term_rx.try_iter().count();
+
+    rt.update(|s, _| s.paste_primary("block:wait2", false));
+    let pasted: Vec<_> = term_rx
+        .try_iter()
+        .filter_map(|cmd| match cmd {
+            HostCommand::Terminal {
+                block,
+                command: Command::Paste(text),
+                ..
+            } => Some((block, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pasted, vec![("block:wait2".into(), "approve yes".into())]);
+}
+
+#[test]
 fn overlay_schedules_60s_elapsed_age_redraw_while_open() {
     let (mut ws, _rx, _term_rx, _tx) = overlay_fixture();
     let mut tx = rune::Tx::default();

@@ -89,10 +89,15 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   (`terminal_theme`: `"follow_server"`,
   `"builtin_default"` for Rex's own colours, `"follow_chrome"`, or
   `"named:rex/<id>"` for a paired terminal theme, or `"named:<name>"` for a
-  Ghostty theme's file name), whether you have picked a
+  Ghostty theme's file name), the optional light and dark pair that follows the
+  system (`match_system_terminal_theme`, written as `true` only when on, with
+  `light_terminal_theme` and `dark_terminal_theme`, each one of the same values
+  and written only once chosen; see [Themes](#themes)), whether you have picked a
   terminal theme yourself (`terminal_theme_chosen`) and whether this client has
   ever declared one (`terminal_theme_declared`);
-- interface zoom (`ui_scale`), the animation style (`interface.animation`:
+- interface zoom (`ui_scale`), font smoothing (`interface.font_smoothing`:
+  `"hinted"`, omitted at the default; see below), the
+  animation style (`interface.animation`:
   `"snappy"`, `"natural"` or `"off"`, omitted at the default `"snappy"`), the
   background opacity (`interface.background_opacity`, 0.0 to 1.0, omitted at the
   default 1.0, and `interface.background_opacity_cells`, written as `true` only
@@ -153,7 +158,7 @@ these pages:
   connected, confirmed **Stop server…**, credential-free address copy and **Pair**
   beside an available Tailscale HTTPS address; [scope and
   evidence](parity-2026-11/M3.3-server-settings.md).
-- **Interface**: chrome theme, zoom, rounded window corners, background
+- **Interface**: chrome theme, zoom, font smoothing, rounded window corners, background
   opacity, background blur, app icon, toolbar visibility, pane density, pane headers, active-pane outline, header fading, animation style, sidebar, tab position, tab icon
   count, tab fill, close confirmation, download folder and notice corner.
 - **Terminal**: font picker, style, size, Advanced font settings and ordered
@@ -334,6 +339,35 @@ Commands or your shortcuts to run the same actions. This applies whenever the
 toolbar is visible, including on hover and in the macOS title row. The switch
 is off by default and is saved locally as `interface.hide_toolbar_buttons: true`
 only when on.
+
+**Settings → Interface → Appearance → Font smoothing** chooses how the window's
+text is drawn, in the chrome and in every terminal:
+
+- **Default** is Rune's own rendering for the platform.
+- **Hinted** fits the heights of each letter to whole pixels and places letters
+  on whole pixels, as Chromium draws text on Linux. Fonts drawn with hinting in
+  mind (Input, for one) keep sharp stems this way, at fractional display scales
+  such as 150% above all.
+
+A change is drawn at once in the open window, with no restart. Only how glyphs
+are drawn changes: the terminal grid, its sizes and what a server is told stay
+as they were. Another open window keeps its rendering until it is reopened. Rex
+saves `interface.font_smoothing: "hinted"` locally only for Hinted; a missing
+value, or one this version does not know, is Default.
+
+Rune's own `--font-smoothing <mode>` flag (after `--`, for example
+`rex-rune -- --font-smoothing hinted`) still takes precedence at launch without
+replacing the saved choice, until Font smoothing is chosen in Settings, which
+is then what the window draws; the row says so while the flag applies. A launch
+with any of Rune's flags takes no `rex://` session links from later launches,
+so prefer the setting to the flag.
+
+On macOS, Default follows the system's font smoothing preference
+(`AppleFontSmoothing`), also after a switch to Hinted and back. A launch with
+`--font-smoothing` is the exception: Rune stops reading that preference for the
+whole run, so Default chosen in Settings during it draws smoothed text even
+where the preference turns smoothing off. Launch again without the flag to have
+the preference followed.
 
 On Linux, **Settings → Interface → Appearance → Rounded window corners**
 uses a continuous 12 pt curve on all four corners of a floating window, so
@@ -706,7 +740,7 @@ limits](parity-2026-11/M2.8-tab-fill.md).
 Settings → Interface → Appearance offers **35 dark and 15 light** built-in chrome palettes:
 **S2Code Dark** (`s2-dark`), the four classics (Midnight, Rosé Pine, Rosé Pine Moon
 and Gruvbox Dark), all four Catppuccin flavours and 41 Rex macOS palettes. Search
-by name, ID, appearance (`dark` or `light`), or source (`custom` or `ghostty`).
+by name, ID, appearance (`dark` or `light`), or source (`desktop`, `custom` or `ghostty`).
 The swatches show the canvas and accent. The
 [built-in catalogue](../src/chrome_theme/catalog.rs) lists each chrome ID,
 terminal ID and display name in that order. Midnight is the default.
@@ -726,14 +760,11 @@ Turning the switch off returns to your manual **Theme** without forgetting eithe
 **Custom themes.** Put files in `themes/` beside your `workspace.json`, usually
 `~/.config/rex-rune/themes/` on Linux. `REX_CONFIG_DIR` changes the default
 configuration folder; `--config <path>` uses the `themes/` folder beside that
-specific settings file. When the file of a theme you chose changes, the open
-window takes it at once, and so do terminals on **Follow chrome**. A change
-that leaves the file unreadable keeps the theme the file gave last. This needs
-`themes/` to exist when the app starts. An edit to the target of a file that
-links elsewhere applies when you reopen the picker. The picker also lists the
-files you added, custom files first and installed Ghostty themes last. Ghostty
-files listed in the **Ghostty** group do not need to be copied to the custom
-folder.
+specific settings file. Reopen the picker after adding files; an edit to the
+theme in use shows by itself (see **Live reload** below). The picker shows a
+desktop theme first where there is one, then custom files, and installed Ghostty
+themes last. Ghostty files listed in the **Ghostty** group do not need to be
+copied to the custom folder.
 
 For example, save `after-hours.toml`:
 
@@ -778,6 +809,39 @@ files and files over 256 KiB are skipped; symlinks to readable regular files
 are allowed. A direct Ghostty choice is saved as `ghostty:<filename>`.
 Missing imports fall back to Midnight without erasing the saved ID.
 
+**Live reload.** While a custom, Ghostty or desktop theme is the one being drawn, an
+edit to its file shows in the window without a restart or reopening the picker. A
+change in `themes/` shows at once if the folder existed when the app started. Any
+other theme file is read again once a second. An edit to the target of a file in
+`themes/` that links elsewhere applies when you reopen the picker. With **Follow chrome**, the new terminal colours are declared
+to every connected server in the same step. If the file is missing, unreadable, too
+large or holds no colours, as it can be for a moment while it is being replaced, the
+window keeps the colours it had and takes the new ones when a readable file is back.
+Nothing is read while a built-in theme is drawn, and only a change in `themes/` is
+read while the window is not on screen (hidden, minimised, or fully covered where the
+system reports it); any other file is read as soon as the window shows again. The
+themes of the other appearance slots are read once they are drawn. A file that is new
+still needs the picker reopened to be listed. A Ghostty file named directly as the terminal theme (`named:<filename>`)
+is read when it is chosen and at launch, not live.
+
+**Desktop theme.** On Linux, where the desktop keeps its current colours in a Ghostty
+file, the picker lists it first under **Desktop**. It is saved as `desktop:<name>`
+(`desktop:Omarchy`), and Rex Rune follows the desktop's theme changes through the
+live reload above. Omarchy is the only desktop known so far, at
+`~/.local/state/omarchy/current/theme/ghostty.conf`. The chrome is derived from the
+file's terminal colours like any Ghostty theme, so its accent comes from the theme's
+blue and can differ from the desktop's own accent.
+
+A new install (no settings file yet) on such a desktop starts with the desktop theme
+in the manual, light and dark slots and with **Follow chrome** for terminals, so its
+colours are declared to servers as they are after choosing a palette in the picker.
+None of that is a choice, so it creates no settings file, and neither does a server
+taking the colours: the first thing you change in Settings saves it all, with the note
+that a theme was declared, which is what lets **Follow server** reset terminals later.
+Settings that already exist are never changed; choose the theme under **Desktop** to
+follow it. On another computer, or once the file is gone, a saved `desktop:<name>`
+draws Midnight and stays saved.
+
 Terminal themes (Settings → Terminal → Theme). **Follow server**, the default,
 declares nothing and shows whatever colours the server has, as long as this client
 has never declared a theme. **Rex default colours**, **Follow chrome** (the chrome
@@ -801,7 +865,59 @@ so once this client has declared any theme (remembered as
 empty `set_theme`, Rex's own colours, to each pane this client owns or nobody owns:
 once per pane per connection, when its stream starts, when this client takes it,
 and again after a reconnect. A server without `set_theme` is reported once and the
-choice is kept for other hosts. Under the same **Colours** card, **Keep program
+choice is kept for other hosts.
+
+**Light and dark terminal themes.** To switch terminal themes with the system
+apart from the interface, choose **Match system appearance** in the Theme list
+(under **System**). The card then shows a **Light theme** and a **Dark theme**,
+each chosen from the same list: **Follow server**, **Rex default colours**,
+**Follow chrome**, a built-in or a Ghostty theme file. When the operating system
+changes appearance, the theme of the new appearance is declared to every
+connected server, once, whether or not the interface matches the system and
+whatever palette it draws. A theme chosen for the appearance in effect is
+declared at once; one chosen for the other appearance is saved and declared when
+the system switches to it. Until you choose a slot it uses the theme you had, so
+turning the pair on changes no colours. Choosing any other Theme goes back to one
+theme and keeps both slots for the next time.
+
+A slot set to **Follow chrome** declares the pair of the palette drawn in that
+appearance, and follows a palette you choose and the [live reload](#themes) of a
+custom, Ghostty or desktop theme file while it is the slot in effect; a slot
+that names a theme is not changed by either. A slot set to **Follow server**
+resets panes to Rex's colours under the rule above. A named Ghostty file is read
+when it is chosen, at launch and each time the system switches to its slot. If
+the file cannot be read then, a notice says so, terminals show the server's
+colours, and the slot keeps its choice. At launch nothing is declared until the
+system has reported its appearance, so terminals never flash the other
+appearance's theme; a desktop that states no preference uses the light slot, as
+the interface does. On Linux that report is the desktop's own answer (the
+Settings portal's, or what stands in for a desktop without one): the window may
+draw before a slow portal has answered, and terminals then keep the server's
+colours for that moment instead of being declared a dark theme first. The same
+holds for **Follow chrome** while Interface → **Match system appearance** is on.
+
+In `workspace.json` the pair is `match_system_terminal_theme` (`true` when on,
+omitted otherwise) with `light_terminal_theme` and `dark_terminal_theme`, which
+take the values of `terminal_theme` and are written only once chosen:
+
+```json
+{
+  "terminal_theme": "named:rex/midnight",
+  "match_system_terminal_theme": true,
+  "light_terminal_theme": "named:rex/merino-light",
+  "dark_terminal_theme": "named:Catppuccin Mocha"
+}
+```
+
+`terminal_theme` stays the one theme used while the pair is off, and what a slot
+without a key declares, so a file from before the pair existed behaves as it did
+and an older Rex Rune reading a newer file uses `terminal_theme`. A slot holding
+a value this version does not know, or anything that is not text, reads as not
+chosen, and `match_system_terminal_theme` holding anything but `true` reads as
+off; neither stops the file from loading, and a save that does not change that
+key leaves it as it was.
+
+Under the same **Colours** card, **Keep program
 backgrounds** (`terminal.keep_program_background`, off by default) keeps a
 pane's own OSC 11 default background instead of substituting the chrome or
 declared theme's background.
@@ -842,7 +958,11 @@ or in Commands (`pane.full_width`) lifts the limit for that pane until the app c
 
 **Copy on
 selection** and **Primary selection** work as described in [Terminal, search,
-selection and clipboard](terminal.md#selection-and-local-history); both default off. Selection
+selection and clipboard](terminal.md#selection-and-local-history); both default off.
+**Shift+middle-click paste** (`terminal.shift_middle_click_paste`, off by default and
+saved only when on) appears under Primary selection while that is on, and lets
+Shift+middle-click paste the primary selection into a program that tracks the
+mouse. Turning Primary selection off disables it but keeps the choice. Selection
 foreground/background each offer Theme, Cell foreground and Cell background; equal
 cell-derived colours use the cell's other colour for legibility. Rounded corners
 are opt-in, preserving existing square selections. **Show key sequence hints**

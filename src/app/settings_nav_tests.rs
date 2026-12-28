@@ -908,17 +908,24 @@ fn terminal_palette_fits_beside_follow_chrome() {
         settle(&mut rt);
         assert_eq!(rect(&rt, "menu-surface")[2], 288.);
         let elements = rt.elements();
-        let row = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some("entry:2"))
-            .unwrap();
-        for word in ["Follow chrome", name] {
-            assert!(
-                elements.iter().any(|e| e.path.starts_with(&row.path)
-                    && e.text.as_deref() == Some(word)
-                    && !e.text_cut),
-                "{word} with {name}"
-            );
+        // The pair that follows the system (#514) sits before it: a name that fills its row
+        // alone, so it has no detail.
+        for (key, words) in [
+            ("entry:2", vec!["Match system appearance"]),
+            ("entry:3", vec!["Follow chrome", name]),
+        ] {
+            let row = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap();
+            for word in words {
+                assert!(
+                    elements.iter().any(|e| e.path.starts_with(&row.path)
+                        && e.text.as_deref() == Some(word)
+                        && !e.text_cut),
+                    "{word} with {name}"
+                );
+            }
         }
     }
 }
@@ -935,6 +942,7 @@ fn initial_picker_reveal_chrome_and_terminal() {
         ws.theme_dirs = ThemeDirs {
             user: None,
             system: vec![],
+            desktop: vec![],
         };
         ws.settings.chrome_theme = last.chrome.clone();
         ws.settings.terminal_theme =

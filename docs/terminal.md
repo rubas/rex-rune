@@ -21,10 +21,11 @@ options are [not built yet](parity-rules.md#soften).
   content animates.
 - **Underline styles** (single, double, curly, dotted and dashed) and colours that
   programs set with SGR 4:x and 58, and overlines (SGR 53).
-- **Box-drawing and block elements** (U+2500–U+259F) are drawn as shapes on whole
-  device pixels, as Ghostty draws them, rather than from the font, so borders,
-  tables and block graphics meet their neighbours without seams or overlaps at any
-  font or display scale.
+- **Box-drawing and block elements** (U+2500–U+259F), Powerline separators
+  (U+E0B0–U+E0BF) and Git branch drawing symbols (U+F5D0–U+F60D) are drawn as
+  shapes on whole device pixels, as Ghostty draws them, rather than from the font,
+  so borders, tables, block graphics, prompts and commit graphs meet their
+  neighbours without seams or overlaps at any font or display scale.
 - **Inline Kitty graphics** (RGB, RGBA and PNG), including image-bearing snapshots
   on reattach. Ghostty resolves placement, crop and paint order; the client caches
   decoded pixels and textures. Image storage is capped at 64 MiB per terminal.
@@ -97,6 +98,12 @@ live and tracks the mouse. This is separate from Shift+drag for local selection.
 it on a middle click, never during a drag or over a mouse-reporting program. Both
 copy options default off. X11 clipboard acceptance is verified; Wayland PRIMARY
 depends on compositor support and is not yet validated.
+
+With **Primary selection** on, **Shift+middle-click paste** (also off by default)
+lets Shift+middle-click paste PRIMARY into a program that tracks the mouse. It
+pastes once, on release, and not after a drag. The program gets no mouse event
+from that click and the clipboard is left alone. A middle click without Shift
+still goes to the program.
 
 ## Clipboard (OSC 52)
 

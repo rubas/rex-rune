@@ -136,6 +136,29 @@ pub fn legacy_bases() -> Vec<PathBuf> {
     }
 }
 
+/// Ghostty files in which a desktop keeps its current theme, by the desktop's name. One that
+/// is not there is not offered, so another desktop only needs its own line here. Empty off
+/// Linux, where none of these desktops run, and without a home folder.
+///
+/// Omarchy writes under `~/.local/state` whatever `XDG_STATE_HOME` says, so that is where
+/// its file is looked for.
+pub fn desktop_themes() -> Vec<(&'static str, PathBuf)> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    desktop_themes_in(&home())
+}
+
+fn desktop_themes_in(home: &std::path::Path) -> Vec<(&'static str, PathBuf)> {
+    if !home.is_absolute() {
+        return Vec::new();
+    }
+    vec![(
+        "Omarchy",
+        home.join(".local/state/omarchy/current/theme/ghostty.conf"),
+    )]
+}
+
 /// Ghostty's own themes where they are not under a data folder: on macOS, inside the app.
 /// Empty elsewhere, and when Ghostty is not installed there.
 pub fn ghostty_app_themes() -> Option<PathBuf> {
@@ -194,6 +217,31 @@ pub fn xdg_runtime() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktops_theme_file_is_looked_for_under_an_absolute_home_only() {
+        // Absolute on every platform, and never created.
+        let home = std::env::current_dir().unwrap().join("no-such-home");
+        assert!(home.is_absolute());
+        assert_eq!(
+            desktop_themes_in(&home),
+            [(
+                "Omarchy",
+                home.join(".local/state/omarchy/current/theme/ghostty.conf")
+            )]
+        );
+        // No home, or a relative one, would be read from the working directory.
+        assert!(desktop_themes_in(std::path::Path::new("")).is_empty());
+        assert!(desktop_themes_in(std::path::Path::new("relative/home")).is_empty());
+        // No desktop that keeps such a file runs anywhere but Linux.
+        if !cfg!(target_os = "linux") {
+            assert!(desktop_themes().is_empty());
+        }
+        for (name, path) in desktop_themes() {
+            assert!(path.is_absolute(), "{name}");
+            assert!(crate::terminal_theme::valid_name(name), "{name}");
+        }
+    }
 
     #[test]
     fn settings_and_state_are_named_for_the_client_under_the_platforms_folder() {

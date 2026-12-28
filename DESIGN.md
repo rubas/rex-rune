@@ -2,7 +2,7 @@
 
 Rex Rune draws quiet chrome around server-owned terminals. Settings → Interface → Appearance offers 50 built-in palettes: 35 dark and 15 light. Midnight remains the default. S2Code Dark, the four classic Rex Rune palettes (listed below), four Catppuccin flavours and 41 Rex macOS palettes share one catalogue in `src/chrome_theme/catalog.rs`. Each built-in pairs with a terminal theme on the same ground. Users can put TOML, JSON, Ghostty or `.itermcolors` files in `themes/` beside their settings file, or choose directly from installed Ghostty themes. Missing chrome roles derive in OKLab from the supplied colours with contrast floors for text, controls and state marks; the paired terminal retains its own supplied colours. See [formats and a sample](docs/configuration.md#themes).
 
-The native window follows the chosen chrome unless **Match system appearance** is on. Then Rune supplies the live system appearance and the matching saved slot updates chrome and the Follow chrome declaration together, without a crossfade or a timer.
+The native window follows the chosen chrome unless **Match system appearance** is on. Then Rune supplies the live system appearance and the matching saved slot updates chrome and the Follow chrome declaration together, without a crossfade or a timer. Terminals have a pair of their own: with **Match system appearance** as the terminal Theme (Settings → Terminal → Colours), a **Light theme** and a **Dark theme** are declared with the same signal, whether or not the chrome follows it. The pair is a choice in the Theme list, not a switch, so the page gains its two rows only once it is chosen.
 
 ## Principles
 

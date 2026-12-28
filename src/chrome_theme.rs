@@ -7,7 +7,6 @@ use std::{borrow::Cow, path::Path, sync::LazyLock};
 mod catalog;
 mod custom;
 pub mod derive;
-mod reread;
 #[cfg(test)]
 mod tests;
 pub use catalog::BUILTINS;
@@ -32,7 +31,7 @@ impl ChromeTheme {
         &self.0
     }
     pub fn from_id(id: &str) -> Self {
-        if ["custom:", "ghostty:"]
+        if ["custom:", "desktop:", "ghostty:"]
             .iter()
             .any(|prefix| id.strip_prefix(prefix).is_some_and(valid_name))
         {
@@ -134,21 +133,48 @@ static RESOLVED_BUILTINS: LazyLock<Vec<ResolvedTheme>> = LazyLock::new(|| {
 });
 
 /// Snapshot of imported themes. At startup only configured choices are read; opening the
-/// picker replaces the snapshot, and a change in the custom folder reads the choices again.
-/// Switching a system slot never requires file I/O.
+/// picker replaces the snapshot, and `reload` reads the one in use again. Switching a system
+/// slot never requires file I/O.
 #[derive(Default)]
 pub struct ThemeLibrary(Vec<(ChromeTheme, ResolvedTheme)>);
 
 impl ThemeLibrary {
     pub fn selected(dir: &Path, ghostty: &ThemeDirs, ids: &[&ChromeTheme]) -> Self {
         let mut themes = Self::default();
-        themes.reread(dir, ghostty, ids);
+        for &id in ids {
+            if themes.0.iter().any(|(existing, _)| existing == id) {
+                continue;
+            }
+            let imported = if let Some(stem) = id.id().strip_prefix("custom:") {
+                custom::scan(dir, Some(stem)).next().map(|(_, theme)| theme)
+            } else if let Some(name) = id.id().strip_prefix("desktop:") {
+                ghostty
+                    .load_desktop(name)
+                    .map(|term| ghostty_theme(name, term))
+            } else if let Some(name) = id.id().strip_prefix("ghostty:") {
+                ghostty
+                    .load(name)
+                    .ok()
+                    .map(|term| ghostty_theme(name, term))
+            } else {
+                None
+            };
+            if let Some(theme) = imported {
+                themes.0.push((id.clone(), theme));
+            }
+        }
         themes
     }
 
     pub fn scan(dir: &Path, ghostty: &ThemeDirs) -> Self {
         let mut custom: Vec<_> = custom::scan(dir, None).collect();
         custom.sort_by_cached_key(|(id, theme)| (theme.name.to_lowercase(), id.id().to_owned()));
+        custom.extend(ghostty.desktop.iter().filter_map(|(name, _)| {
+            Some((
+                ChromeTheme::from_id(&format!("desktop:{name}")),
+                ghostty_theme(name, ghostty.load_desktop(name)?),
+            ))
+        }));
         custom.extend(ghostty.read_all().into_iter().map(|(info, term)| {
             (
                 ChromeTheme::from_id(&format!("ghostty:{}", info.name)),
@@ -156,6 +182,28 @@ impl ThemeLibrary {
             )
         }));
         Self(custom)
+    }
+
+    /// Whether `id` names a file that could be read here, now or later: any import, except a
+    /// desktop this computer does not list (a choice saved on another one), which never can.
+    pub fn has_file(ghostty: &ThemeDirs, id: &ChromeTheme) -> bool {
+        match id.id().strip_prefix("desktop:") {
+            Some(name) => ghostty.desktop.iter().any(|(known, _)| *known == name),
+            None => id.builtin_preset().is_none(),
+        }
+    }
+
+    /// Read `id`'s file again. One that is gone, unreadable or holds no colours, as while a
+    /// desktop swaps its theme, keeps the colours it had; a theme not read before is added.
+    /// A built-in theme has no file, and nothing is read for it.
+    pub fn reload(&mut self, dir: &Path, ghostty: &ThemeDirs, id: &ChromeTheme) {
+        let Some(read) = Self::selected(dir, ghostty, &[id]).0.pop() else {
+            return;
+        };
+        match self.0.iter_mut().find(|(known, _)| known == id) {
+            Some(known) => *known = read,
+            None => self.0.push(read),
+        }
     }
 
     /// Missing imports use Midnight without writing over the saved choice.
@@ -175,8 +223,14 @@ impl ThemeLibrary {
     pub fn entries(&self) -> impl Iterator<Item = (&'static str, &ChromeTheme, &ResolvedTheme)> {
         self.0
             .iter()
-            .filter(|(id, _)| id.id().starts_with("custom:"))
-            .map(|(id, theme)| ("Custom", id, theme))
+            .filter(|(id, _)| id.id().starts_with("desktop:"))
+            .map(|(id, theme)| ("Desktop", id, theme))
+            .chain(
+                self.0
+                    .iter()
+                    .filter(|(id, _)| id.id().starts_with("custom:"))
+                    .map(|(id, theme)| ("Custom", id, theme)),
+            )
             .chain(
                 BUILTINS
                     .iter()

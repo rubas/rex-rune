@@ -21,6 +21,35 @@ impl AnimationStyle {
     }
 }
 
+/// How the window's text is rasterised and placed, in chrome and terminals alike (#513). A
+/// missing value, and one this version doesn't know, keeps the platform's own rendering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontSmoothing {
+    /// Letters fitted to whole pixels: light autohinting on whole-pixel positions, as
+    /// Chromium draws text on Linux. Sharper stems in fonts drawn with hinting in mind, at
+    /// fractional display scales above all.
+    Hinted,
+    /// What the platform draws by default.
+    #[default]
+    #[serde(other)]
+    Default,
+}
+
+impl FontSmoothing {
+    /// In the order the control lists them.
+    pub const ALL: [FontSmoothing; 2] = [FontSmoothing::Default, FontSmoothing::Hinted];
+    pub fn name(self) -> &'static str {
+        match self {
+            FontSmoothing::Default => "Default",
+            FontSmoothing::Hinted => "Hinted",
+        }
+    }
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Unknown future modes safely keep the toolbar visible.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -145,6 +174,12 @@ pub struct InterfaceConfig {
     pub toolbar: ToolbarBehavior,
     #[serde(skip_serializing_if = "AnimationStyle::is_default")]
     pub animation: AnimationStyle,
+    /// How the window's text is rasterised; a change is drawn at once.
+    #[serde(
+        skip_serializing_if = "FontSmoothing::is_default",
+        deserialize_with = "lenient_font_smoothing"
+    )]
+    pub font_smoothing: FontSmoothing,
     /// Round the corners of a floating window where Rex draws its own frame (Linux).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rounded_window_corners: bool,
@@ -250,8 +285,21 @@ pub struct InterfaceConfig {
     pub focus_follows_mouse: bool,
 }
 
-fn lenient_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+pub(super) fn lenient_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
+}
+
+/// Anything but a name this version knows reads as the default, a value of another type
+/// included, so no file fails to load over this key. Only a string is a name: the enum's own
+/// decoder also takes an object keyed by a variant (`{"hinted": null}`), which is no choice
+/// anyone saved.
+fn lenient_font_smoothing<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<FontSmoothing, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        name @ serde_json::Value::String(_) => serde_json::from_value(name).unwrap_or_default(),
+        _ => FontSmoothing::Default,
+    })
 }
 
 fn default_background_opacity() -> f32 {
@@ -312,6 +360,7 @@ impl Default for InterfaceConfig {
             app_icon: AppIcon::default(),
             toolbar: ToolbarBehavior::default(),
             animation: AnimationStyle::default(),
+            font_smoothing: FontSmoothing::default(),
             rounded_window_corners: false,
             hide_toolbar_buttons: false,
             sidebar_mode: SidebarMode::default(),
@@ -440,6 +489,95 @@ mod tests {
         let disk: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(disk["interface"].get("animation").is_none());
+    }
+
+    #[test]
+    fn font_smoothing_defaults_to_the_platforms_and_only_saves_a_choice() {
+        for value in [
+            json!({}),
+            json!({"font_smoothing": "default"}),
+            json!({"font_smoothing": "future"}),
+            json!({"font_smoothing": "Hinted"}),
+            json!({"font_smoothing": ""}),
+            json!({"font_smoothing": null}),
+            json!({"font_smoothing": true}),
+            json!({"font_smoothing": 4}),
+            json!({"font_smoothing": ["hinted"]}),
+            json!({"font_smoothing": {"mode": "hinted"}}),
+            // Serde's own spelling of a unit variant, which the file never holds.
+            json!({"font_smoothing": {"hinted": null}}),
+            json!({"font_smoothing": {"hinted": {}}}),
+            json!({"font_smoothing": {"default": null}}),
+        ] {
+            let config: InterfaceConfig = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(config.font_smoothing, FontSmoothing::Default, "{value}");
+            assert!(
+                serde_json::to_value(config)
+                    .unwrap()
+                    .get("font_smoothing")
+                    .is_none(),
+                "{value}"
+            );
+        }
+        let hinted: InterfaceConfig =
+            serde_json::from_value(json!({"font_smoothing": "hinted"})).unwrap();
+        assert_eq!(hinted.font_smoothing, FontSmoothing::Hinted);
+        assert_eq!(
+            serde_json::to_value(hinted).unwrap()["font_smoothing"],
+            "hinted"
+        );
+        // The rest of a file with a value this version can't read is kept as it was.
+        let settings: Settings = serde_json::from_value(json!({
+            "ui_scale": 1.25,
+            "interface": {"font_smoothing": 7, "tab_numbers": true},
+        }))
+        .unwrap();
+        assert_eq!(settings.interface.font_smoothing, FontSmoothing::Default);
+        assert!(settings.interface.tab_numbers);
+        assert_eq!(settings.ui_scale, 1.25);
+        assert_eq!(
+            FontSmoothing::ALL.map(FontSmoothing::name),
+            ["Default", "Hinted"]
+        );
+    }
+
+    #[test]
+    fn font_smoothing_round_trips_through_the_file_and_a_merged_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let disk = || -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+        };
+        for (choice, serialized) in [
+            (FontSmoothing::Hinted, Some("hinted")),
+            (FontSmoothing::Default, None),
+        ] {
+            let mut settings = Settings::default();
+            settings.interface.font_smoothing = choice;
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap().interface, settings.interface);
+            assert_eq!(
+                disk()["interface"]
+                    .get("font_smoothing")
+                    .and_then(|v| v.as_str()),
+                serialized
+            );
+        }
+        // Two windows: one chooses Hinted, the other changes something else.
+        let mut a = Settings::load(&path).unwrap();
+        let mut b = Settings::load(&path).unwrap();
+        a.interface.font_smoothing = FontSmoothing::Hinted;
+        a.save_merged(&path).unwrap();
+        b.interface.tab_numbers = true;
+        b.save_merged(&path).unwrap();
+        let merged = Settings::load(&path).unwrap();
+        assert_eq!(merged.interface.font_smoothing, FontSmoothing::Hinted);
+        assert!(merged.interface.tab_numbers);
+        // Back at the default the key leaves the file.
+        a.interface.font_smoothing = FontSmoothing::Default;
+        a.save_merged(&path).unwrap();
+        assert!(disk()["interface"].get("font_smoothing").is_none());
+        assert!(Settings::load(&path).unwrap().interface.tab_numbers);
     }
 
     #[test]

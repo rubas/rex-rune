@@ -92,14 +92,15 @@ def collect(mode, gesture):
     ready = work / f"ready-{mode}"
     program = work / f"read-{mode}.py"
     tracking = mode.startswith("mouse")
+    report = 1003 if mode.endswith("-any") else 1000
     program.write_text("import os,sys,tty,termios,select,time\n"
         "fd=0; old=termios.tcgetattr(fd); tty.setraw(fd)\n"
-        + ("sys.stdout.write('\\x1b[?1000h\\x1b[?1006h');sys.stdout.flush()\n" if tracking else "")
+        + (f"sys.stdout.write('\\x1b[?{report}h\\x1b[?1006h');sys.stdout.flush()\n" if tracking else "")
         + f"open({str(ready)!r},'w').close()\n"
         "data=b''; until=time.monotonic()+2\n"
         "while time.monotonic()<until:\n"
         " if select.select([fd],[],[],.05)[0]: data+=os.read(fd,4096)\n"
-        "sys.stdout.write('\\x1b[?1000l\\x1b[?1006l');sys.stdout.flush()\n"
+        "sys.stdout.write('\\x1b[?1000l\\x1b[?1003l\\x1b[?1006l');sys.stdout.flush()\n"
         "termios.tcsetattr(fd,termios.TCSANOW,old)\n"
         + f"open({str(path)!r},'wb').write(data)\n")
     command("python3 " + shlex.quote(str(program)))
@@ -136,6 +137,7 @@ try:
     app.wait(timeout=10)
     data = json.loads(config.read_text())
     data["terminal"] = {"copy_on_selection": True, "primary_selection": True,
+                        "shift_middle_click_paste": True,
                         "cursor_style": "bar", "cursor_force": True,
                         "selection_background": "cell_foreground", "selection_rounded": True}
     config.write_text(json.dumps(data))
@@ -191,6 +193,20 @@ try:
     assert received.startswith(b"\x1b[<1;") and b"primary sentinel" not in received, repr(received)
     print("PASS mouse-reporting program gets reports, never PRIMARY paste", flush=True)
 
+    def shifted(gesture):
+        desk.x("keydown", "shift")
+        try:
+            gesture()
+        finally:
+            desk.x("keyup", "shift")
+
+    sentinel()
+    for mode in ("mouse-shift", "mouse-shift-any"):
+        received = collect(mode, lambda: shifted(middle))
+        assert received == b"primary sentinel", repr(received)
+    assert read() == "clipboard sentinel" and read("PRIMARY") == "primary sentinel"
+    print("PASS Shift+middle-click pastes PRIMARY once into a mouse-reporting program, with no reports", flush=True)
+
     def middle_drag():
         desk.x("mousemove", "--window", window, *accept.cell_point(2, 3))
         desk.x("mousedown", 2)
@@ -198,6 +214,7 @@ try:
         desk.x("mouseup", 2)
 
     assert collect("drag", middle_drag) == b""
+    assert collect("mouse-shift-drag", lambda: shifted(middle_drag)) == b""
     print("PASS middle drag does not paste", flush=True)
 
     # Use a private keyboard map so this drives the native dead-key path, not xdotool's

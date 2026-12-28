@@ -2,7 +2,7 @@
 //! Rendering lives in the sibling view modules; nothing here builds elements.
 use super::{
     activity::TabStates,
-    appearance::ChromeState,
+    appearance::{ChromeState, TerminalSlot},
     notify::{Note, Notifier},
     panel::*,
     term::{Term, TermColors},
@@ -287,6 +287,9 @@ pub struct Workspace {
     pub sidebar: rune_kit::PaneState,
     /// Optional `--background-opacity` override for this launch; cleared when changed in Settings.
     launch_background_opacity: Option<f32>,
+    /// This launch gave Rune `--font-smoothing` (after `--`), which the window draws with in
+    /// place of the saved Font smoothing; cleared when one is chosen in Settings.
+    pub(super) launch_font_smoothing: bool,
     pub fonts: super::font_picker::FontState,
     pub title: String,
     #[cfg(test)]
@@ -550,7 +553,11 @@ impl Workspace {
             .ok();
         // A theme that can't be read leaves the setting alone: it applies again once its
         // file is back.
-        let theme_dirs = ThemeDirs::from_env();
+        let mut theme_dirs = ThemeDirs::from_env();
+        if cfg!(test) {
+            // A test never reads the theme of the desktop it happens to run on.
+            theme_dirs.desktop.clear();
+        }
         let wake = handle.clone();
         let watch = ThemeWatch::new(&themes_dir_for(&path), move || wake.wake());
         let chrome = ChromeState::new(&settings, &path, &theme_dirs, watch);
@@ -559,14 +566,12 @@ impl Workspace {
             chrome.native_follows(&settings),
             &chrome.palette,
         ));
-        let (term_theme, theme_error) = if chrome.waiting_for_system(&settings)
-            && settings.terminal_theme == TerminalThemeChoice::FollowChrome
-        {
+        let (term_theme, theme_error) = if chrome.terminal_waits_for_system(&settings) {
             // Don't declare a provisional dark theme before the first native frame.
             (None, None)
         } else {
             match theme_dirs.resolve(
-                &settings.terminal_theme,
+                chrome.terminal_choice(&settings),
                 &chrome.active_theme(&settings).terminal,
             ) {
                 Ok(theme) => (theme, None),
@@ -656,6 +661,7 @@ impl Workspace {
             resized: None,
             sidebar,
             launch_background_opacity,
+            launch_font_smoothing: false,
             fonts,
             title: "Rex".into(),
             #[cfg(test)]
@@ -2669,17 +2675,42 @@ impl Workspace {
             .with_translucent_window(self.background_opacity() < 1.0)
     }
 
-    /// Declare the theme the user chose, `choice`, from now on, on every host, and remember
-    /// it; chrome palettes leave it alone from then on. Nothing changes when the theme can't
-    /// be read.
+    /// Remember the theme the user chose, `choice`, for the slot its picker is open for (the
+    /// one in effect without a picker); chrome palettes leave the terminal theme alone from
+    /// then on. A theme for the one Theme row ends matching the system, a theme for the slot
+    /// in effect is declared from now on, on every host, and one for the other appearance is
+    /// only saved, to be declared when the system switches to it. Nothing changes when the
+    /// theme can't be read.
     pub fn apply_theme(&mut self, choice: TerminalThemeChoice) -> anyhow::Result<()> {
-        self.term_theme = self
+        let slot = match self.panel.as_ref().map(|p| &p.kind) {
+            Some(PanelKind::Themes(slot)) => *slot,
+            _ => self.current_terminal_slot(),
+        };
+        let theme = self
             .theme_dirs
-            .resolve(&choice, &self.chrome.active_theme(&self.settings).terminal)?;
-        self.settings.terminal_theme = choice;
+            .resolve(&choice, &self.chrome_under(slot).terminal)?;
+        match slot {
+            TerminalSlot::Manual => {
+                self.settings.terminal_theme = choice;
+                self.settings.match_system_terminal_theme = false;
+            }
+            TerminalSlot::Light => self.settings.light_terminal_theme = Some(choice),
+            TerminalSlot::Dark => self.settings.dark_terminal_theme = Some(choice),
+        }
         self.settings.terminal_theme_chosen = true;
         self.save();
-        self.declare_theme();
+        if slot == self.current_terminal_slot() {
+            // While the theme in effect waits for a system that has not said which it is,
+            // through the terminals' own switch or a chrome that follows the system, the
+            // slot is a guess: nothing is held as declared, and the system's answer
+            // declares the right one.
+            self.term_theme = if self.chrome.terminal_waits_for_system(&self.settings) {
+                None
+            } else {
+                theme
+            };
+            self.declare_theme();
+        }
         Ok(())
     }
 
@@ -2687,9 +2718,7 @@ impl Workspace {
     /// without one, Rex's own colours once this client has ever declared a theme, since Rex
     /// keeps a client's last declaration per block across launches.
     pub fn declared_theme(&self) -> Option<SetTheme> {
-        if self.settings.terminal_theme == TerminalThemeChoice::FollowChrome
-            && self.chrome.waiting_for_system(&self.settings)
-        {
+        if self.chrome.terminal_waits_for_system(&self.settings) {
             return None;
         }
         match &self.term_theme {
@@ -2706,14 +2735,31 @@ impl Workspace {
     }
 
     /// Remember for good that a theme reached a server, so Follow server resets from now on.
+    /// It is saved at once, except while nothing has been chosen on a new install (see
+    /// [`Self::declares_unasked`]): then it is kept for this window, and the first save of
+    /// a choice writes it with the rest.
     fn note_theme_declared(&mut self) {
         if !self.settings.terminal_theme_declared {
             self.settings.terminal_theme_declared = true;
-            self.save();
+            if !self.declares_unasked() {
+                self.save();
+            }
             if self.term_theme.is_none() {
                 self.declare_theme();
             }
         }
+    }
+
+    /// A new install drawn in its desktop's theme declares that theme's terminal colours
+    /// without anybody having chosen a thing (`appearance::start_with_desktop_theme`), and
+    /// has no settings file until something is chosen. A server that takes the declaration
+    /// must not be what creates one: a launch writes no settings file. Once the file is
+    /// there, or a theme was chosen, a declaration is saved as it always was.
+    fn declares_unasked(&self) -> bool {
+        self.settings.fresh_install
+            && !self.settings.terminal_theme_chosen
+            && self.settings.terminal_theme == TerminalThemeChoice::FollowChrome
+            && !self.settings_path.exists()
     }
 
     /// The Theme setting's name for `choice`.
@@ -3002,6 +3048,7 @@ impl Workspace {
                 Intent::Port(_)
                     | Intent::InspectProgramResume
                     | Intent::Theme(_)
+                    | Intent::ThemeMatchSystem
                     | Intent::Chrome(_)
                     | Intent::SshAgent(_)
                     | Intent::Choose(_)
@@ -3113,7 +3160,11 @@ impl Workspace {
                 filter.apply(self);
                 self.close_panel(tx);
             }
-            Intent::ChooseTheme => {
+            Intent::ChooseTheme | Intent::ChooseThemeSlot(_) => {
+                let slot = match action {
+                    Intent::ChooseThemeSlot(slot) => slot,
+                    _ => self.current_terminal_slot(),
+                };
                 // Read each file once on open. Filtering and repainting just look up colours.
                 (self.themes, self.theme_swatches) = self
                     .theme_dirs
@@ -3129,8 +3180,8 @@ impl Workspace {
                     })
                     .unzip();
                 self.open_panel(
-                    PanelKind::Themes,
-                    "Terminal theme",
+                    PanelKind::Themes(slot),
+                    slot.title(),
                     &[("", "Filter themes…", "")],
                 );
                 if let Some(current) = self.entries().iter().position(|e| e.current) {
@@ -3153,6 +3204,13 @@ impl Workspace {
             Intent::Choose(index) => self.choose(index, tx),
             Intent::Chrome(chrome) => {
                 self.set_chrome(chrome, tx);
+                match self.settings_back() {
+                    Some(back) => self.panel = Some(back),
+                    None => self.close_panel(tx),
+                }
+            }
+            Intent::ThemeMatchSystem => {
+                self.match_terminal_theme_to_system(tx);
                 match self.settings_back() {
                     Some(back) => self.panel = Some(back),
                     None => self.close_panel(tx),
@@ -4109,7 +4167,7 @@ impl Workspace {
                     | PanelKind::PairDevice(_)
                     | PanelKind::PairingSheet(_)
                     | PanelKind::Prompt(_)
-                    | PanelKind::Themes
+                    | PanelKind::Themes(_)
                     | PanelKind::Fonts(_)
                     | PanelKind::Chromes(_)
                     | PanelKind::SshAgents
