@@ -38,6 +38,8 @@ pub(super) enum Rail {
     Sidebar,
     /// The sidebar's host groups, which stand further apart than its rows.
     Hosts,
+    /// The server icons at the foot of the list by state.
+    Servers,
     /// The session switcher's list, under the toolbar's identity chip.
     Switcher,
 }
@@ -52,6 +54,7 @@ impl Rail {
         match self {
             Self::Switcher => 1.,
             Self::Hosts => super::sidebar::GROUP_GAP,
+            Self::Servers => 4.,
             _ => 2.,
         }
     }
@@ -61,6 +64,8 @@ impl Rail {
 pub(super) enum Item {
     /// A saved host: its group in the sidebar, or its row under Machines.
     Host(HostId),
+    /// A saved host's icon at the foot of the list by state.
+    Server(HostId),
     Session(HostId, String),
     /// A session's row in the switcher: the same session, measured where that list draws it.
     Switcher(HostId, String),
@@ -73,6 +78,7 @@ impl Item {
     fn host(&self) -> HostId {
         match *self {
             Self::Host(host)
+            | Self::Server(host)
             | Self::Session(host, _)
             | Self::Switcher(host, _)
             | Self::Tab(_, host, ..)
@@ -237,7 +243,7 @@ impl State {
     /// The mouse carrying a switcher row or host is no longer over the window.
     fn left_window(&self, tx: &Tx) -> bool {
         self.gesture.as_ref().is_some_and(|g| {
-            matches!(g.item, Item::Switcher(..) | Item::Host(_))
+            matches!(g.item, Item::Switcher(..) | Item::Host(_) | Item::Server(_))
                 && g.hovers
                 && !pointer_in_window(tx)
         })
@@ -435,15 +441,22 @@ impl Workspace {
             .collect()
     }
 
+    /// The hosts among which `item`, a host's group or its icon, is carried. Every host has an
+    /// icon.
+    fn hosts_beside(&self, item: &Item) -> Vec<HostId> {
+        let listed = match item {
+            Item::Server(_) => (0..self.hosts.len()).collect(),
+            _ => self.sidebar_hosts(),
+        };
+        listed.into_iter().map(|i| self.hosts[i].id).collect()
+    }
+
     /// The host an insertion before `before` (at the end for none) takes the place of: the
     /// last listed one the carried host passes. A host the filter hides is never the one, so
     /// it keeps its place among the hosts that were not carried.
-    fn host_drop(&self, from: HostId, before: Option<&str>) -> Option<HostId> {
-        let listed: Vec<HostId> = self
-            .sidebar_hosts()
-            .into_iter()
-            .map(|i| self.hosts[i].id)
-            .collect();
+    fn host_drop(&self, item: &Item, before: Option<&str>) -> Option<HostId> {
+        let from = item.host();
+        let listed = self.hosts_beside(item);
         let source = listed.iter().position(|id| *id == from)?;
         let slot = match before {
             Some(before) => listed.iter().position(|id| host_row(*id) == before)?,
@@ -458,14 +471,14 @@ impl Workspace {
     fn validate_drag(&self, g: &Gesture) -> Option<usize> {
         // The order of hosts is this client's: neither a connection nor what is on screen
         // has a say in it.
-        if let Item::Host(id) = g.item {
-            let listed = self.sidebar_hosts();
-            return self.host_index(id).filter(|index| {
+        if let Item::Host(id) | Item::Server(id) = g.item {
+            let listed = self.hosts_beside(&g.item);
+            return self.host_index(id).filter(|_| {
                 self.panel.is_none()
                     && !self.in_copy_mode()
                     && self.effective_sidebar_open()
                     && listed.len() > 1
-                    && listed.contains(index)
+                    && listed.contains(&id)
             });
         }
         // A panel takes the pointer from what is under it. Only the switcher's own rows move
@@ -490,7 +503,7 @@ impl Workspace {
             && self.host_visible_in_sidebar(host);
         let session_exists = |id: &str| model.sessions.iter().any(|s| s.session_id == id);
         let valid = match &g.item {
-            Item::Host(_) => false,
+            Item::Host(_) | Item::Server(_) => false,
             Item::Tab(rail, _, session, id) => {
                 let shown = match rail {
                     Rail::Toolbar => {
@@ -506,7 +519,7 @@ impl Workspace {
                     }
                     Rail::Sidebar => sidebar && self.sidebar_tabs() && !self.by_state(),
                     // Neither the switcher nor the order of hosts lists tabs.
-                    Rail::Hosts | Rail::Switcher => false,
+                    Rail::Hosts | Rail::Servers | Rail::Switcher => false,
                 };
                 shown
                     && session_exists(session)
@@ -537,7 +550,7 @@ impl Workspace {
     fn destination(&self, g: &Gesture, host: usize, point: [f32; 2]) -> Option<Cue> {
         // The switcher is above both the toolbar and the workspace, and a host only goes
         // among the hosts.
-        if matches!(g.item, Item::Switcher(..) | Item::Host(_)) {
+        if matches!(g.item, Item::Switcher(..) | Item::Host(_) | Item::Server(_)) {
             return self.rail_destination(g, host, point);
         }
         // Neither a revealed toolbar nor floating chips may pass a drop
@@ -678,22 +691,33 @@ impl Workspace {
                 && self.host_visible_in_sidebar(host)
         });
         match &g.item {
-            Item::Host(id) => {
+            Item::Host(id) | Item::Server(id) => {
+                let icons = matches!(g.item, Item::Server(_));
                 let rows = self
-                    .sidebar_hosts()
+                    .hosts_beside(&g.item)
                     .into_iter()
-                    .map(|i| {
-                        let id = self.hosts[i].id;
-                        Some((host_row(id), state.item_rect(Item::Host(id))?))
+                    .map(|id| {
+                        let item = if icons {
+                            Item::Server(id)
+                        } else {
+                            Item::Host(id)
+                        };
+                        Some((host_row(id), state.item_rect(item)?))
                     })
                     .collect::<Option<Vec<_>>>()?;
                 let rows: Vec<(&str, Rect)> = rows.iter().map(|(id, r)| (&**id, *r)).collect();
-                let rail = if self.by_state() {
-                    Rail::Sidebar
+                let (rail, clip) = if icons {
+                    // Icons on several lines have no one order along the strip.
+                    if rows.iter().any(|(_, r)| r[1] != rows[0].1[1]) {
+                        return None;
+                    }
+                    (Rail::Servers, state.rect(Measure::Rail(Rail::Servers)))
+                } else if self.by_state() {
+                    (Rail::Sidebar, list)
                 } else {
-                    Rail::Hosts
+                    (Rail::Hosts, list)
                 };
-                insertion(&rows, &host_row(*id), rail, list?, point, scale, None)
+                insertion(&rows, &host_row(*id), rail, clip?, point, scale, None)
             }
             Item::Tab(rail, _, session, id) => {
                 if sidebar.is_some_and(|r| contains(r, point))
@@ -715,7 +739,7 @@ impl Workspace {
                 let clip = match rail {
                     Rail::Toolbar | Rail::Slot(_) => state.rect(Measure::Rail(*rail))?,
                     Rail::Sidebar => sidebar?,
-                    Rail::Hosts | Rail::Switcher => return None,
+                    Rail::Hosts | Rail::Servers | Rail::Switcher => return None,
                 };
                 let windows = &model.views.get(session)?.windows;
                 let rows = windows
@@ -900,8 +924,10 @@ impl Workspace {
             self.drop_on_canvas(visit, target, tx);
             return;
         }
-        if let (Item::Host(from), Cue::Insert { before, .. }) = (&g.item, &target) {
-            if let Some(to) = self.host_drop(*from, before.as_deref()) {
+        if let (Item::Host(from) | Item::Server(from), Cue::Insert { before, .. }) =
+            (&g.item, &target)
+        {
+            if let Some(to) = self.host_drop(&g.item, before.as_deref()) {
                 self.move_host(*from, to, tx);
             }
             return;
@@ -950,7 +976,20 @@ fn pointer_in_window(tx: &Tx) -> bool {
 /// A host's group or its row under Machines, measured and dimmed as the thing its header
 /// carries.
 pub(super) fn host(s: &Workspace, index: usize, e: El) -> El {
-    let item = Item::Host(s.hosts[index].id);
+    measured(s, Item::Host(s.hosts[index].id), e)
+}
+
+/// A host's icon at the foot of the list by state, which carries itself.
+pub(super) fn server(s: &Workspace, id: HostId, e: El) -> El {
+    let e = measured(s, Item::Server(id), e);
+    if s.hosts.len() > 1 {
+        attach(e, Item::Server(id))
+    } else {
+        e
+    }
+}
+
+fn measured(s: &Workspace, item: Item, e: El) -> El {
     let e = if s.rearrange.dimmed(&item) {
         e.opacity(DIM)
     } else {

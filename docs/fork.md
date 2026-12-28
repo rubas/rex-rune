@@ -1,13 +1,14 @@
 # Our own app
 
-Rex Rune began as a fork of [shuv1337/rex-rune](https://github.com/shuv1337/rex-rune), which we call upstream. The last upstream release we merged is v0.23.1. Since then it is our own app. We copy over the upstream fixes we want and merge no more releases.
+Rex Rune began as a fork of [shuv1337/rex-rune](https://github.com/shuv1337/rex-rune), which we call upstream. The last upstream release we merged is v0.23.1. Since then it is our own app. We copy over the upstream fixes and features we like, one by one, and merge no more releases.
 
-## Taking over a fix
+## Taking over a change
 
-- Take one fix at a time, as the commit that upstream merged: `git cherry-pick -x <commit>`. It keeps the author, and `-x` adds upstream's commit to the message, so a search for that hash shows what we already have.
+- Take one change at a time, as the commit that upstream merged: `git cherry-pick -x <commit>`. It keeps the author, and `-x` adds upstream's commit to the message, so a search for that hash shows what we already have.
 - Resolve a conflict in favour of how our app works, and leave out what we dropped, such as Nix and Windows.
-- If the fix has to be written again for our code, name the upstream commit in the message and credit its author with a `Co-authored-by:` trailer.
-- Bring the fix's tests along and run them.
+- If it has to be written again for our code, name the upstream commit in the message and credit its author with a `Co-authored-by:` trailer.
+- Bring its tests along and run them.
+- A new setting keeps upstream's default, so the app stays as it is until someone turns it on.
 
 ## Where code goes
 

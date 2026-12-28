@@ -141,7 +141,8 @@ This repository is public, so every job runs on free GitHub-hosted runners: `ubu
     `floating_tests/drag.rs` covers pointer drag/resize, z-order, cancellation and ghost
     captures (`floating_drag_ghost_draw`, `floating_resize_ghost_draw`). `font_size.rs`: terminal font size actions. `help.rs`: Rex help.
   - `drag.rs`: host, tab and session reordering, same-host tab transfers (API 22+), and tiled-pane swaps.
-    Hosts (`Item::Host`) reorder from their sidebar headers and Machines rows, locally:
+    Hosts reorder from their sidebar headers and Machines rows (`Item::Host`) and from the
+    server icons at the foot of the list by state (`Item::Server`, `Rail::Servers`), locally:
     `Workspace::move_host` moves `settings.hosts` and `hosts` together, keeps `active` on its
     host, closes what names a host by position (every panel but Settings, divider and layer
     drags) and saves; no server is asked and no connection is touched. Hold a `HostId`, not an
@@ -213,7 +214,7 @@ This repository is public, so every job runs on free GitHub-hosted runners: `ubu
 
 ## Our own app
 
-Rex Rune began as a fork of `shuv1337/rex-rune`, which we call upstream. It is our own app now and we no longer merge upstream's releases. [docs/fork.md](docs/fork.md) says how we take over a single fix, and describes the features that the layout above leaves out.
+Rex Rune began as a fork of `shuv1337/rex-rune`, which we call upstream. It is our own app now and we no longer merge upstream's releases. [docs/fork.md](docs/fork.md) says how we take over a single fix or feature, and describes the features that the layout above leaves out.
 
 - We ship from `terminal-sidebar`. Branch from it and open pull requests into it.
 - Give `gh` the repository with `-R rubas/rex-rune`. In a clone with an upstream remote it can pick upstream's, where we never post.

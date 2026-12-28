@@ -50,10 +50,10 @@ mod header_fading_tests;
 mod home_tests;
 #[path = "host_filter_tests.rs"]
 mod host_filter_tests;
-#[path = "hot_path_bench_tests.rs"]
-mod hot_path_bench_tests;
 #[path = "host_order_tests.rs"]
 mod host_order_tests;
+#[path = "hot_path_bench_tests.rs"]
+mod hot_path_bench_tests;
 #[path = "ime_tests.rs"]
 mod ime_tests;
 #[path = "independent_tab_tests.rs"]

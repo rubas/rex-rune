@@ -1,7 +1,7 @@
 //! A search field over the projects, and the task of a new agent in the selected one.
 use super::*;
 use crate::app::{
-    bindings, dialogs, input, machine_icons, platform::keys, project_icons,
+    bindings, dialogs, drag, input, machine_icons, platform::keys, project_icons,
     settings_kit::on_return, spoken, theme::*, voice_level, widgets::glyph,
 };
 use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
@@ -35,7 +35,7 @@ pub fn server_buttons(s: &Workspace) -> El {
             17.,
             rgb(color),
         ));
-        let button = server_usage::watch(button, id);
+        let button = drag::server(s, id, server_usage::watch(button, id));
         if host.model.connected {
             button
         } else {
@@ -55,7 +55,10 @@ pub fn server_buttons(s: &Workspace) -> El {
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .child(row().flex_wrap().justify_center().gap(4.).children(buttons)),
+                .child(s.rearrange.measure_rail(
+                    row().flex_wrap().justify_center().gap(4.).children(buttons),
+                    drag::Rail::Servers,
+                )),
         )
         .children(server_usage::card(s))
 }

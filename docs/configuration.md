@@ -176,8 +176,8 @@ session's menu. Removing a host only stops this client connecting to it; its
 sessions keep running on the server. A changed endpoint connects to that server as
 a new host. How hosts are added is described in [Hosts and connections](hosts.md).
 
-To change the order of hosts, drag a host's header in the sidebar (in By state,
-its row under **Machines**), or choose **Move up** or **Move down** in its
+To change the order of hosts, drag a host's header in the sidebar (in By state its
+icon in the footer, in Activity its row under **Machines**), or choose **Move up** or **Move down** in its
 right-click menu. **Move host … up** and **Move host … down** in Commands move the
 host on screen. Escape cancels a drag. Offline and shared hosts move like any
 other. The order is that of `hosts` in `workspace.json`: it is saved on this

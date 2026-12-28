@@ -483,18 +483,29 @@ fn machines_reorder_in_all_tabs_and_activity() {
     let mut rt = runtime(ws);
     settle(&mut rt);
     quiet_start(&sent);
-    let rows = [1, 2].map(|i| element(&rt, &format!("host:{i}")).rect);
-    let from = at(&rt, "host-label:0", 0.3, 0.5);
-    let to = at(&rt, "host:1", 0.4, 0.8);
+    // The list by state has the machines as icons at its foot.
+    let icons = [1, 2].map(|i| element(&rt, &format!("open-projects:{i}")).rect);
+    let from = at(&rt, "open-projects:0", 0.3, 0.5);
+    let to = at(&rt, "open-projects:1", 0.8, 0.4);
     down(&mut rt, from);
     motion(&mut rt, to);
-    assert_eq!(element(&rt, "host:0").opacity, 0.55);
+    assert_eq!(element(&rt, "open-projects:0").opacity, 0.55);
     let bar = element(&rt, "drag-insertion").rect;
-    let gap = (rows[0][1] + rows[0][3] + rows[1][1]) / 2.;
-    assert!((bar[1] + 1. - gap).abs() < 0.6, "{bar:?} {rows:?}");
+    let gap = (icons[0][0] + icons[0][2] + icons[1][0]) / 2.;
+    assert!((bar[0] + 1. - gap).abs() < 0.6, "{bar:?} {icons:?}");
     up(&mut rt, to);
     settle(&mut rt);
     assert_eq!(order(&rt.state), [1, 0, 2, 3]);
+    assert!(rt.state.panel.is_none(), "a drag is no press");
+    // To the end, past every other icon.
+    let to = at(&rt, "open-projects:3", 0.9, 0.5);
+    drag(&mut rt, "open-projects:1", to);
+    assert_eq!(order(&rt.state), [0, 2, 3, 1]);
+    // And to the front.
+    let to = at(&rt, "open-projects:0", 0.1, 0.5);
+    drag(&mut rt, "open-projects:1", to);
+    assert_eq!(order(&rt.state), [1, 0, 2, 3]);
+    quiet(&sent);
 
     // Activity's Machines are the offline ones alone: the connected 0 and 2 are passed over.
     rt.update(|s, tx| {
@@ -695,10 +706,13 @@ fn host_order_draw() {
         }
         let mut rt = super::pane_verb_tests::studio(ws, (640., 480.), Env::new(true, 2.), true);
         settle(&mut rt);
-        let name = if by_state { "machines" } else { "sessions" };
-        let from = at(&rt, "host-label:0", 0.3, 0.5);
-        let next = if by_state { "host:1" } else { "group:1" };
-        let to = at(&rt, next, 0.4, 0.8);
+        let name = if by_state { "icons" } else { "sessions" };
+        let (from, to) = if by_state {
+            (("open-projects:0", 0.3, 0.5), ("open-projects:1", 0.8, 0.5))
+        } else {
+            (("host-label:0", 0.3, 0.5), ("group:1", 0.4, 0.8))
+        };
+        let [from, to] = [from, to].map(|(key, x, y)| at(&rt, key, x, y));
         down(&mut rt, from);
         motion(&mut rt, to);
         settle(&mut rt);
