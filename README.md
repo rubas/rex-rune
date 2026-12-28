@@ -22,7 +22,8 @@ client, launcher and icons, never the `rex` server.
 The Linux packages below are upstream's (`shuv1337/rex-rune`) and don't have the
 features in [Our own app](docs/fork.md). Ours are the `by-state-` prereleases on
 the [releases page](https://github.com/rubas/rex-rune/releases). See
-[Our releases](docs/releases.md#our-releases).
+[Our releases](docs/releases.md#our-releases). The updater reads upstream's
+releases too, so **Update now** replaces our build with upstream's.
 
 - **Linux.** Arch and Omarchy: `sudo pacman -Syu rex-rune-bin` after the one-time
   [repository and key setup](docs/install.md#arch-linux-and-omarchy-pacman).
