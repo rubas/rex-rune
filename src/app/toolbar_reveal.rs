@@ -88,6 +88,12 @@ pub fn shows_title_strip(s: &Workspace) -> bool {
     s.unified_title && s.title_inset > 0. && placement(s) != Placement::Row
 }
 
+/// Whether that title strip is what the window's top shows now: a toolbar floating over it
+/// draws the whole title row in its place.
+pub fn title_strip_alone(s: &Workspace) -> bool {
+    shows_title_strip(s) && placement(s) == Placement::None
+}
+
 /// The height the toolbar's row takes from the panes: nothing unless it is always shown, or
 /// the title strip that stands in for it.
 pub fn row_height(s: &Workspace) -> f32 {

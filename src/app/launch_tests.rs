@@ -2,7 +2,6 @@
 //! session and opens it instead of the saved workspace, and `--app-id` falls back to Rex
 //! Rune's own id when a desktop could not use it. No Rex server.
 use super::*;
-use rex_rune::connection::DEFAULT_TAB_LABEL;
 use rex_rune::settings::workspaces::{SavedLayout, SavedSlot, SavedWorkspace};
 
 /// One saved host with a saved session and a saved multi-server workspace that shows it.
@@ -77,7 +76,6 @@ fn a_command_launch_creates_one_session_instead_of_restoring_the_workspace() {
         (
             &["rex-rune", "-e", "htop"],
             NewSession {
-                tab_label: Some(DEFAULT_TAB_LABEL.into()),
                 shell: Some("fish".into()),
                 command: ["htop"].map(String::from).into(),
                 disposable: true,
@@ -99,7 +97,6 @@ fn a_command_launch_creates_one_session_instead_of_restoring_the_workspace() {
         (
             &["rex-rune", "--dir", "src"],
             NewSession {
-                tab_label: Some(DEFAULT_TAB_LABEL.into()),
                 shell: Some("fish".into()),
                 cwd: Some(here.join("src").into_os_string().into_string().unwrap()),
                 ..Default::default()

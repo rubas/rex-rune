@@ -21,7 +21,7 @@ use super::{
     widgets::{chrome_button, chrome_button_in},
     workspace::Workspace,
 };
-use rune::{El, el, row, text};
+use rune::{Cx, El, el, row, text};
 
 /// A control's square in the row.
 const CONTROL: f32 = 28.;
@@ -169,7 +169,7 @@ fn start(s: &Workspace) -> El {
 }
 
 /// The title row where the toolbar has its row (or floats it over the title strip).
-pub fn title_row(s: &Workspace) -> El {
+pub fn title_row(s: &Workspace, cx: &Cx<Workspace>) -> El {
     let tabs = toolbar::has_tab_track(s);
     let fill = tabs && s.settings.interface.tabs_fill_available_space;
     let hide_buttons = s.settings.interface.hide_toolbar_buttons;
@@ -180,7 +180,7 @@ pub fn title_row(s: &Workspace) -> El {
         .gap(budget.title_gap)
         .children((s.slots.in_workspace() && !hide_buttons).then(|| toolbar::identity(s, &budget)))
         .children(if tabs {
-            Some(tab_track(s, 26., 24.))
+            Some(tab_track(s, cx, 26., 24.))
         } else if s.slots.in_workspace() {
             None
         } else {
@@ -242,11 +242,11 @@ fn app_buttons(s: &Workspace, bar: El) -> El {
     ))
 }
 
-/// A congested title row leaves Retry over the terminal. Find must then
-/// clear that same strip just as it does when a pane header is hidden.
+/// A congested title row, or the title strip that stands in for it, leaves Retry over the
+/// terminal. Find must then clear that same strip just as it does when a pane header is
+/// hidden.
 pub(super) fn retry_floats(s: &Workspace) -> bool {
-    super::toolbar_reveal::placement(s) != super::toolbar_reveal::Placement::None
-        && toolbar::shortfall(s).compact_actions
+    toolbar::shortfall(s).compact_actions
 }
 
 /// The lone pane's own buttons at the row's far end, when its header is this row, set off
@@ -285,12 +285,21 @@ fn pane_end(s: &Workspace, bar: El, divider: bool, compact: bool) -> El {
 
 /// The title strip while the toolbar has no row of its own: the traffic lights, the sidebar
 /// toggle and the focused pane's title, so the window can still be moved and named, the live
-/// status chips that float elsewhere, and a lone pane's buttons, as in the title row.
+/// status chips that float elsewhere, and a lone pane's buttons, as in the title row. It
+/// shares the row's width budget (`toolbar::shortfall`), so in a narrow window the chips
+/// give up their slack, then the pane's buttons go compact and Retry moves over the
+/// terminal, and last the title gives way to its status word.
 pub fn title_strip(s: &Workspace) -> El {
+    let budget = toolbar::shortfall(s);
     let bar = start(s)
         .key("title-strip")
-        .children(title(s, merged(s), 0.))
-        .children(toolbar::floating_status(s))
+        .gap(budget.title_gap)
+        .children(
+            // Keep the status word a full gap away from the first live chip.
+            title(s, merged(s), budget.title_shortfall)
+                .map(|title| title.mr(toolbar::GAP - budget.title_gap)),
+        )
+        .children(toolbar::live_chips(s, &budget))
         .child(el().key("title-drag").grow(1.).min_w(48.).h_full());
-    pane_end(s, bar, false, false)
+    pane_end(s, bar, false, budget.compact_actions)
 }

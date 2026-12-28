@@ -121,17 +121,18 @@ pub(super) fn selection(s: &Workspace, slot: Option<SlotId>) -> El {
 }
 
 pub(super) fn selection_fill(s: &Workspace, radius: f32) -> El {
+    let translucent = s.background_opacity() < 1.;
     let pill = el()
         .inert()
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .radius(radius)
         .continuous_corners()
-        .border(1., border_strong())
+        .border(1., active_tab_border(translucent))
         .transition(no_presence());
     let fill = palette().surface_active_tab;
     // Under a translucent window the pill keeps the window's opacity inside its
-    // border, which stays opaque.
-    if s.background_opacity() < 1. {
+    // border, which stays opaque on every palette (#411).
+    if translucent {
         pill.child(see_through(fill, radius, 1.))
     } else {
         pill.fill(rgb(fill))
@@ -367,7 +368,7 @@ fn append_tabs(s: &Workspace, cx: SlotCtx<'_>, mut names: El) -> (El, f32, f32) 
             e = e.child(target_ring(id, radius).key(key("tab-target")));
         }
         if active {
-            e = follow_selected(e, slot, key("tab"));
+            e = follow_selected(s, e, slot, key("tab"));
         }
         names = names.child(handle(s, cx, session, id, e));
     }
@@ -386,26 +387,35 @@ pub struct Followed {
 /// Keep a visible selection in view when a title or status changes the layout: reveal it
 /// when it moved in the strip's content, was in view where it stood and is clipped now.
 /// Both places are judged at the current scroll offset, so paging away still works. Where
-/// it stood is judged in the viewport as wide as it was before this change, which can both
+/// it stood is judged in the strip as wide as it was before this change, which can both
 /// move the tab and resize the strip (a status word that also changes the Activity chip).
-/// The widths are the scroller's own (`TabStrip::told`): the one `on_layout` stores can be
-/// out of date once Rune stops answering layout feedback. A strip that only changes width
-/// over a tab that keeps its place is not answered here: `poll` and `reveal_slot_tabs`
-/// reveal after a resize or a bar change.
+/// That width is the strip's when this view was built, so it is the width before whichever
+/// layout runs this report: a strip that changed width earlier over a tab that kept its
+/// place (the Activity chip alone) is not the strip a later move is judged in. The width
+/// now is `TabStrip::told`, which the scroller reports even once Rune stops answering
+/// layout feedback and the strip's own layout report confirms. A strip that only changes
+/// width over a tab that keeps its place is not answered here: `poll` and
+/// `reveal_slot_tabs` reveal after a resize or a bar change.
 /// The place is remembered with the element it belongs to: two elements that both read as
 /// selected in one strip (a pin and its tab, over a stale cached view) would otherwise take
 /// each other's edges for their own and scroll the strip back and forth without end.
-pub(super) fn follow_selected(tab: El, slot: Option<SlotId>, key: String) -> El {
+pub(super) fn follow_selected(s: &Workspace, tab: El, slot: Option<SlotId>, key: String) -> El {
+    let before = rail(s, slot).map_or(0., |rail| rail.told.get());
     // Paint the moving fill beneath every tab's label, in either direction.
     let tab = tab.paint_order(-1);
     tab.on_layout_tx(move |s: &mut Workspace, [x, _, width, _], tx| {
         let Some(rail) = rail_mut(s, slot) else {
             return;
         };
-        // The scroller told this frame's width after the one before it; with no word from it
-        // since the last report here, the width has not changed.
-        let (offset, [before, room]) = (rail.pos.get()[0], rail.told.get());
-        rail.told.set([room; 2]);
+        let (offset, room) = (rail.pos.get()[0], rail.told.get());
+        // The strip's left edge is its stored rect's. That rect is the settled one only
+        // while it is as wide as the strip is now: one from before Rune stopped answering
+        // layout feedback would put the tab somewhere else in the content, so nothing is
+        // judged or remembered from it.
+        if (rail.viewport[2] - room).abs() > 1. {
+            tx.live_only();
+            return;
+        }
         let left = x - rail.viewport[0] + offset;
         let edges = [left, left + width];
         // A narrow strip can show only part of a wide tab.
@@ -431,6 +441,13 @@ pub(super) fn follow_selected(tab: El, slot: Option<SlotId>, key: String) -> El 
             tx.live_only();
         }
     })
+}
+
+fn rail(s: &Workspace, slot: Option<SlotId>) -> Option<&TabStrip> {
+    match slot {
+        Some(id) => s.slots.get(id).map(|slot| &slot.rail),
+        None => Some(&s.tab_strip),
+    }
 }
 
 fn rail_mut(s: &mut Workspace, slot: Option<SlotId>) -> Option<&mut TabStrip> {
@@ -463,6 +480,13 @@ impl TabStrip {
         self.content > self.room + 1.
     }
 
+    /// The strip's own layout report: its rect, whose left edge places a tab in the content,
+    /// and with it the width that edge belongs to.
+    pub fn laid_out(&mut self, rect: [f32; 4]) {
+        self.viewport = rect;
+        self.told.set(rect[2]);
+    }
+
     pub fn scroller(&self, strip: El, overflow: bool) -> El {
         let (fade, pos, told) = (self.fade.clone(), self.pos.clone(), self.told.clone());
         strip
@@ -470,7 +494,7 @@ impl TabStrip {
             .scroll_edge_fade(if overflow { 12. } else { 0. })
             .on_scroll_offset(move |p: ScrollPos| {
                 pos.set([p.offset[0], p.max[0]]);
-                told.set([told.get()[1], p.viewport[0]]);
+                told.set(p.viewport[0]);
                 fade[0].set(if p.offset[0] > 0.5 { 1. } else { 0.35 });
                 fade[1].set(if p.offset[0] < p.max[0] - 0.5 {
                     1.
@@ -530,7 +554,7 @@ pub(super) fn slot_tabs(s: &Workspace, cx: SlotCtx<'_>, id: SlotId) -> (El, f32)
         )
         .on_layout(move |s: &mut Workspace, r| {
             if let Some(slot) = s.slots.get_mut(id) {
-                slot.rail.viewport = r;
+                slot.rail.laid_out(r);
             }
         });
     let mut minimum = if cx.area[2] < super::slots::FLOOR {

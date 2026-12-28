@@ -592,6 +592,73 @@ fn transparent_window_renders_exact_alpha_without_double_blending() {
     assert_alpha_near(opaque_px, 255, 1, "opaque window at 100%");
 }
 
+/// #411: a palette with no strong border colour of its own draws the active tab's rim as a
+/// tint. Under a translucent window the rim is still opaque, in the colour it has on an
+/// opaque window, and only the fill inside it takes the window's opacity.
+#[test]
+fn the_active_tab_pill_keeps_an_opaque_border_on_tinted_border_palettes() {
+    for chrome in ["midnight", "catppuccin_latte"] {
+        let (mut ws, _host) = tabbed_workspace("single");
+        ws.chrome.palette = crate::app::theme::palette_of(&ChromeTheme::from_id(chrome));
+        assert!(
+            ws.chrome.palette.border_strong.is_none(),
+            "{chrome}: its strong border is a tint"
+        );
+        let mut rt = Runtime::new(ws, view, (960., 600.), rune::Env::new(true, 1.0));
+        rt.set_transparent(true);
+        rt.set_srgb_blend(true);
+        settle(&mut rt);
+
+        // Three places along the rim's top and bottom rows, which lie on whole pixels (a
+        // tab's left and right edges need not), then the fill inside the left edge.
+        let sample = |rt: &Runtime<Workspace>| {
+            let [x, y, pw, ph] = rect(rt, "tab-pill");
+            assert!(
+                y.fract() == 0. && ph.fract() == 0. && pw >= 40.,
+                "{chrome}: the pill's rows sit on whole pixels: {:?}",
+                [x, y, pw, ph]
+            );
+            let (bgra, w, _h) = render_cpu(rt);
+            let at = |px: f32, py: f32| premul_rgba(&bgra, w, px as u32, py as u32);
+            let across = [0.25, 0.5, 0.75].map(|t| x + pw * t);
+            let rim = [y, y + ph - 1.].map(|row| across.map(|px| at(px, row)));
+            (rim.concat(), at(x + 4., y + ph / 2.))
+        };
+        let (opaque_rim, opaque_fill) = sample(&rt);
+        for px in &opaque_rim {
+            assert_alpha_near(*px, 255, 0, &format!("{chrome}: rim at 100%"));
+            assert_ne!(*px, opaque_fill, "{chrome}: the rim differs from the fill");
+        }
+
+        rt.update(|s, tx| {
+            s.settings.interface.background_opacity = 0.5;
+            tx.instant();
+        });
+        settle(&mut rt);
+        if opaque_where_unoffered(&rt) {
+            return;
+        }
+        let (rim, fill) = sample(&rt);
+        for (i, (px, opaque)) in rim.into_iter().zip(opaque_rim).enumerate() {
+            let label = format!("{chrome}: rim sample {i} at 50%");
+            assert_alpha_near(px, 255, 1, &label);
+            for ch in 0..3 {
+                assert!(
+                    px[ch].abs_diff(opaque[ch]) <= 2,
+                    "{label}: {px:?} is not the opaque window's {opaque:?}"
+                );
+            }
+        }
+        assert_premul_rgb_near(
+            fill,
+            palette().surface_active_tab,
+            0.5,
+            4,
+            &format!("{chrome}: fill at 50%"),
+        );
+    }
+}
+
 #[test]
 fn floating_layer_stays_opaque_over_translucent_tiled_pane() {
     let (mut ws, _host) = tabbed_workspace("single");

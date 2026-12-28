@@ -225,21 +225,19 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .pt(toolbar_reveal::row_height(s))
             .child(body),
     );
-    let bar = |s: &Workspace| {
+    let bar = |s: &Workspace, cx: &Cx<Workspace>| {
         if s.unified_title {
-            title_row::title_row(s)
+            title_row::title_row(s, cx)
         } else {
-            toolbar::toolbar(s)
+            toolbar::toolbar(s, cx)
         }
     };
-    if toolbar_reveal::shows_title_strip(s)
-        && toolbar_reveal::placement(s) == toolbar_reveal::Placement::None
-    {
+    if toolbar_reveal::title_strip_alone(s) {
         root = root.child(title_row::title_strip(s).absolute(0., 0.));
     }
     root = match toolbar_reveal::placement(s) {
-        toolbar_reveal::Placement::Row => root.child(bar(s).absolute(0., 0.)),
-        toolbar_reveal::Placement::Floating => root.child(toolbar_reveal::floating(s, bar(s))),
+        toolbar_reveal::Placement::Row => root.child(bar(s, cx).absolute(0., 0.)),
+        toolbar_reveal::Placement::Floating => root.child(toolbar_reveal::floating(s, bar(s, cx))),
         // The title strip draws them.
         toolbar_reveal::Placement::None if toolbar_reveal::shows_title_strip(s) => root,
         toolbar_reveal::Placement::None => {
@@ -517,6 +515,18 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         }
         s.reveal_tab_again = reveal != s.last_tab;
         s.last_tab = reveal;
+        changed = true;
+    }
+    // The scroll arrows come a layout after the title that overflows the toolbar's tabs and
+    // cover what the strip ended with. Until then every tab was in view, so this undoes no
+    // scroll, and the sidebar's own list stays where it is.
+    let arrows = s.tab_strip.overflows();
+    let had_arrows = std::mem::replace(&mut s.tab_strip.had_arrows, arrows);
+    if arrows
+        && !had_arrows
+        && let Some((id, _)) = s.session_tab_place(false)
+    {
+        tx.scroll_into_view(id);
         changed = true;
     }
     changed |= s.reveal_slot_tabs(tx);
