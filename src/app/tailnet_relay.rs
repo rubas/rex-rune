@@ -66,7 +66,7 @@ impl Relay {
 
 /// The relay `model`, saved at `endpoint`, offers now, if any.
 pub fn offered(model: &HostModel, endpoint: &str) -> Option<TailnetRelay> {
-    if !rex_rune::platform::local::TAILNET_RELAY || !model.connected {
+    if !model.connected {
         return None;
     }
     let path = endpoint.strip_prefix("unix://")?;
@@ -89,11 +89,8 @@ pub fn offered(model: &HostModel, endpoint: &str) -> Option<TailnetRelay> {
 
 impl Workspace {
     /// The saved host on this user's own socket that may offer the relay: never one named only
-    /// for this launch, and none where the relay is not available.
+    /// for this launch.
     pub(super) fn relay_home(&self) -> Option<usize> {
-        if !rex_rune::platform::local::TAILNET_RELAY {
-            return None;
-        }
         self.home_index().filter(|&index| {
             self.settings
                 .hosts

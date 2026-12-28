@@ -30,7 +30,7 @@ case. Rex only writes updates to the configured location.
 ## Eligibility and trust
 
 - Only a release install whose schema-1 receipt matches the running binary and
-  version can update itself. Source, pacman (`rex-rune-bin`), deb, RPM, Nix and other
+  version can update itself. Source, pacman (`rex-rune-bin`), deb, RPM and other
   package channels keep their existing instructions. No sudo or root operations.
 - An AppImage is never updated in place (see [AppImages](#appimages)), even when an
   install.sh receipt exists on the same machine.

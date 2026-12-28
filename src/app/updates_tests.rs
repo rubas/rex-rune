@@ -152,7 +152,6 @@ fn updater_controls_are_channel_gated_and_show_progress_error_and_restart() {
     assert!(!has(&rt, "updates-install-now"));
     for channel in [
         InstallChannel::Source,
-        InstallChannel::Nix,
         InstallChannel::Unmanaged,
         InstallChannel::Deb { custom_hint: None },
         InstallChannel::Rpm,
@@ -454,7 +453,6 @@ fn a_pacman_install_offers_update_now_only_with_its_own_helper() {
         InstallChannel::Deb { custom_hint: None },
         InstallChannel::Rpm,
         InstallChannel::AppImage,
-        InstallChannel::Nix,
         InstallChannel::Source,
         InstallChannel::Unmanaged,
     ] {

@@ -1,5 +1,7 @@
 # Operating the update system
 
+This is upstream's release process, kept as a record. We don't publish this way. Our steps are in [Our releases](releases.md#our-releases).
+
 A walkthrough for whoever runs Rex Rune releases and update channels: the owner, or an agent working for them. It follows the [approved auto-update plan](https://github.com/shuv1337/rex-rune/blob/plan/auto-update/docs/plans/auto-update.md) as re-ordered in [the roadmap](plans/roadmap-0.5.2.md), and the scripts and workflow in this repository. [`docs/releases.md`](releases.md) stays the reference for the signing pipeline; this document is the order of work.
 
 Written 2026-11-10 (PST) at `61e0f2a`. **Only signed releases exist today.** Every step that depends on something not yet built is marked with the piece that builds it: "(after PR U1)" and so on, using the roadmap's names:
@@ -36,7 +38,7 @@ Everything else is an agent's: release pull requests, test runs, tagging once to
 
 Built today. Steps 1 to 5 can run any time; step 6 starts the clock.
 
-1. **[Agent] Open the release pull request.** Set the version in `Cargo.toml`, the `rex-rune` entry in `Cargo.lock`, and `nix/package.nix`. Give `CHANGELOG.md` a `## X.Y.Z - YYYY-MM-DD` section; the workflow takes the release notes from it and fails if it is empty. Update the README's install examples.
+1. **[Agent] Open the release pull request.** Set the version in `Cargo.toml` and the `rex-rune` entry in `Cargo.lock`. Give `CHANGELOG.md` a `## X.Y.Z - YYYY-MM-DD` section; the workflow takes the release notes from it and fails if it is empty. Update the README's install examples.
 2. **[Agent] Run the checks.**
 
    ```sh
@@ -131,7 +133,7 @@ What users run:
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/shuv1337/rex-rune/releases/latest/download/install.sh | sh
 ```
 
-The same command upgrades. `… | sh -s -- --uninstall` removes the install and keeps preferences. Like every other channel (pacman `rex-rune-bin`, `.deb`, Nix and the tarball), it installs only the `rex-rune` desktop client (`~/.local/bin/rex-rune`), its `.desktop` launcher and icons, and never installs, replaces or shadows the `rex` server.
+The same command upgrades. `… | sh -s -- --uninstall` removes the install and keeps preferences. Like every other channel (pacman `rex-rune-bin`, `.deb` and the tarball), it installs only the `rex-rune` desktop client (`~/.local/bin/rex-rune`), its `.desktop` launcher and icons, and never installs, replaces or shadows the `rex` server.
 
 1. **Publishing is part of the release.** The source is `packaging/install/install.sh`. `publish` signs it and uploads it with the other assets, so it passes the same approval click and is immutable afterwards. There is nothing separate to deploy.
 2. **Keeping it in step with the keys.** The script carries both public keys as constants. `scripts/test-release.py` fails if they differ from `packaging/keys/release.pub` and `release-backup.pub`, so a key change that misses the script cannot merge. **[Agent]** after any change under `packaging/keys/`, run that test and `bash scripts/install-script-test.sh`.
@@ -346,7 +348,7 @@ A later `mise run install` creates a source install and shadows the package agai
 
 ### U3 channel markers and receipt
 
-Official CI builds embed `REX_RUNE_CHANNEL=official`; Nix embeds `nix`;
+Official CI builds embed `REX_RUNE_CHANNEL=official`;
 ordinary builds default to `source`. The same official executable goes into
 all three package formats. Pacman and Debian add a marker next to the prefix's
 `share/rex-rune/`. Debian does **not** configure APT yet.
@@ -398,7 +400,6 @@ sudo apt update && sudo apt install rex-rune
   | pacman package | `sudo pacman -Syu`, with Copy |
   | `.deb` | The `apt` command with Copy (after PR U5); before that, a link to the `.deb` |
   | Tarball or install script | **Update now**, then **Restart to finish**; **Copy command** remains the fallback |
-  | Nix | `nix flake update rex-rune` or `nix profile upgrade rex-rune` |
   | Source build | "Built from source. Update with git." |
   | Anything else | A link to the release |
 
@@ -436,24 +437,7 @@ Roll forward. Nobody is ever moved down a version automatically.
    - The tarball self-updater never downgrades. It automatically rolls back failed installation transactions, not completed releases. To deliberately return to an older release, run the verified install script with `--version X.Y.Z`; no **Roll back** button or `--rollback` CLI is shipped.
 4. **[Agent] Prepare the fixed patch release** through section 2. **[User]** approves it. Publishing it marks it latest again.
 
-## 8. Nix
-
-Docs only: the app never updates a Nix install.
-
-1. **[Agent]** The release pull request already sets `version` in `nix/package.nix`. A Rune bump also needs the `rune-kit` hash there, and a `ghostty-vt` bump needs the Ghostty archive and Zig dependency hashes (see `AGENTS.md`).
-2. **How users follow releases** (`docs/nix.md`, section added after PR U3):
-
-   | Installed as | To update |
-   | --- | --- |
-   | A flake input, `github:shuv1337/rex-rune` | `nix flake update rex-rune`, then rebuild |
-   | `nix profile install github:shuv1337/rex-rune` | `nix profile upgrade rex-rune` |
-   | Pinned to a tag, `github:shuv1337/rex-rune/vX.Y.Z` | Change the tag |
-
-   The plain reference follows `master`, which can be ahead of the latest release.
-3. **[Agent]** On a machine with Nix, after a release: `nix build github:shuv1337/rex-rune/vX.Y.Z#rex-rune && ./result/bin/rex-rune --version`.
-4. (after PR U4) A Nix build shows the notice with the commands above and never a button.
-
-## 9. Keys: rotation, revocation and incidents
+## 8. Keys: rotation, revocation and incidents
 
 | Key | Where the secret is | Trusted by |
 | --- | --- | --- |
@@ -502,13 +486,13 @@ A leaked key alone signs nothing useful: the attacker also has to control what g
 2. **[User]**, offline: revoke the subkey with the primary key, add a new one, export.
 3. **[Agent]:** commit the certificate, set the secrets, rebuild the site. **[User]** approves.
 4. APT installs that still hold the old certificate see a signature error on `apt update` until they fetch `rex-rune.sources` again; put the one-line command in the release notes. pacman users import the new certificate.
-5. As with minisign, the leaked subkey helps only someone who also controls the site or its DNS. Check both (section 10).
+5. As with minisign, the leaked subkey helps only someone who also controls the site or its DNS. Check both (section 9).
 
 ### What none of this covers
 
 A takeover of the GitHub account can approve the environment and sign. The defence is hardware two-factor on the account, as the approved plan says.
 
-## 10. Monthly health check
+## 9. Monthly health check
 
 All **[Agent]**, read-only, about ten minutes. Report only what is wrong.
 
@@ -538,7 +522,7 @@ All **[Agent]**, read-only, about ten minutes. Report only what is wrong.
    gh run list --repo "$repo" --workflow release.yml --status waiting
    ```
 
-   Expect: no administrator bypass; no required reviewer configured (or reviewer `shuv1337` if re-added); only `v*` tags; the secret names from section 9 and no others; both tag rulesets active; nothing waiting.
+   Expect: no administrator bypass; no required reviewer configured (or reviewer `shuv1337` if re-added); only `v*` tags; the secret names from section 8 and no others; both tag rulesets active; nothing waiting.
 4. **Recent release runs:** each tag run was approved by the owner while a required reviewer was configured, and none ran from a ref other than a `v*` tag.
 5. **The install script** (after PR U1): section 3, steps 3 and 4.
 6. **The site** (after PR U2):

@@ -4,10 +4,15 @@ Rex Rune is a desktop client, not a Rex server. Every install method here instal
 only the `rex-rune` client binary, its `.desktop` launcher and icons. It never
 installs, replaces or shadows the `rex` server.
 
+The repositories, the installer and the downloads on this page are upstream's
+(`shuv1337/rex-rune`). Our own builds are the `by-state-` prereleases described in
+[Our releases](releases.md#our-releases). The updater also reads upstream's
+releases, so **Update now** or an upgrade from upstream's pacman repository
+replaces our build with upstream's.
+
 Stable binary releases are Linux-only, for **x86_64** (amd64) and **aarch64**
-(arm64). The current release is **0.23.1**. macOS and Windows are source builds:
-see [Building and development](building.md#macos) and
-[Building and development](building.md#windows).
+(arm64). The current release is **0.23.1**. macOS is a source
+build: see [Building and development](building.md#macos).
 
 On distributions where `/bin` is a symlink to `/usr/bin` (`usrmerge`),
 `which -a rex` can list both `/usr/bin/rex` and `/bin/rex`; that is one file, not
@@ -213,10 +218,6 @@ with a launcher and icons. `XDG_BIN_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME`
 are respected. No root, server changes or automatic downgrade. Uninstall keeps
 preferences.
 
-NixOS users should use [Nix](nix.md); prebuilt Linux Nix binaries (`x86_64-linux`
-and `aarch64-linux`) are available from the opt-in `rex-rune` Cachix cache (see
-[Binary cache](nix.md#binary-cache-cachix)).
-
 The prebuilt Linux downloads (tarballs, `.deb`, `.rpm`, pacman packages and
 `install.sh`) are built for glibc 2.39 or newer, and the AppImage for glibc 2.35
 or newer, so they do not run on musl systems such as Alpine Linux. Rex Rune itself
@@ -375,14 +376,14 @@ With mise, `mise run install` builds the release binary and runs the script with
 
 ## Updates and uninstalling
 
-Official and Nix builds check the signed release manifest (`latest.json` and
+Official builds check the signed release manifest (`latest.json` and
 `latest.json.minisig`) about 30 seconds after launch and at most once every 24
 hours; source builds never check automatically. A verified newer release offers
 **What's new**, **Updates…** and **Dismiss for this version**, with guidance for
 the detected channel: pacman (including **Update now** where the package carries
 the helper), user-writable install.sh/tarball installs (**Update now** with
-**Copy command**), `.deb`, `.rpm`, AppImage (download the next AppImage or
-update it in Gear Lever) and Nix. Turn checks off in Settings → Updates
+**Copy command**), `.deb`, `.rpm` and AppImage (download the next AppImage or
+update it in Gear Lever). Turn checks off in Settings → Updates
 (`updates.check`) or with `REX_RUNE_NO_UPDATE_CHECK=1`, or check on demand with
 **Check now** or `rex-rune --check-update`; background failures are silent.
 Installer updates verify the signed tarball, replace files with rollback and
@@ -405,6 +406,6 @@ packages, attestations, signing keys, manual/offline signing and recovery.
 The [install-script review](install-script-review.md) records the independent
 supply-chain review and the findings applied to the installer.
 
-Packaging includes the Nix flake, Linux tarballs, Debian/Ubuntu packages, the
+Packaging includes Linux tarballs, Debian/Ubuntu packages, the
 pacman package and AppImages. RPM packages are provided for Fedora, Enterprise
 Linux 10 and openSUSE. Flatpak and AUR packages are not provided.

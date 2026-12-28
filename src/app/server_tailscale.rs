@@ -388,18 +388,15 @@ fn outbound_row(
 fn sign_in_row(s: &Workspace, manageable: bool, busy: bool) -> El {
     const LABEL: &str = "Sign in to Tailscale";
     if s.tailscale_sign_in_link().is_some() {
-        let mut controls = row().gap(6.);
-        if super::platform::open::URL_SUPPORTED {
-            controls = controls.child(
-                button(
-                    "server-tailscale-open-sign-in",
-                    "Open sign-in link",
-                    Pill::Primary,
-                    |s, _| s.open_tailscale_sign_in(),
-                )
-                .help("Open Tailscale's sign-in page in your browser"),
-            );
-        }
+        let controls = row().gap(6.).child(
+            button(
+                "server-tailscale-open-sign-in",
+                "Open sign-in link",
+                Pill::Primary,
+                |s, _| s.open_tailscale_sign_in(),
+            )
+            .help("Open Tailscale's sign-in page in your browser"),
+        );
         let copy = button(
             "server-tailscale-copy-sign-in",
             "Copy",

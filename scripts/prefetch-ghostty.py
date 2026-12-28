@@ -21,7 +21,7 @@ it lists the build's steps with the `-D` options the build script passes, which 
 fetch the lazy packages that configuration asks for (about 7 MB). `--fetch all` runs
 `zig build --fetch=all` instead, every package Ghostty names (about 106 MB from more hosts).
 
-Standard library only; runs on Linux, macOS and Windows (from Git Bash or PowerShell).
+Standard library only; runs on Linux and macOS.
 
     python3 scripts/prefetch-ghostty.py --work-dir "$RUNNER_TEMP/ghostty-prefetch" \\
         --zig-cache "$RUNNER_TEMP/zig-global-cache"
@@ -33,7 +33,7 @@ import hashlib
 import http.client
 import json
 import os
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -137,10 +137,9 @@ def retry(action, attempts, delay, what, sleep=time.sleep, log=print):
 
 
 def download(url, destination):
-    """Download `url` to `destination`, raising `Transient` on any network failure.
+    """Download `url` to `destination` with curl if it is there, else urllib.
 
-    curl is preferred where it is on PATH: on Windows that is Git's own curl, whose TLS
-    accepts the host's certificate chain where the system stack has refused it.
+    Any network failure raises `Transient`.
     """
     curl = shutil.which('curl')
     if curl:
@@ -202,8 +201,8 @@ def fetch_tarball(lock, work_dir, attempts, delay, fetch=download, sleep=time.sl
 def entry_parts(name, root):
     """The path components of a tarball entry below `root`, or `Fatal`.
 
-    Names are checked raw on every platform as Windows would read them too: a backslash, a
-    drive (`C:`) or any other colon, `.`, `..`, empty segment or leading `/` is refused.
+    Names are checked raw: a backslash, a colon, `.`, `..`, an empty segment or a leading
+    `/` is refused.
     """
     if '\\' in name:
         raise Fatal(f'tarball entry {name!r} has a backslash')
@@ -213,7 +212,7 @@ def entry_parts(name, root):
     if not raw_parts or raw_parts[0] != root:
         raise Fatal(f'tarball entry {name!r} is outside {root}/')
     for part in raw_parts:
-        if not part or part in ('.', '..') or ':' in part or PureWindowsPath(part).drive:
+        if not part or part in ('.', '..') or ':' in part:
             raise Fatal(f'tarball entry {name!r} is outside {root}/')
     return tuple(raw_parts[1:])
 

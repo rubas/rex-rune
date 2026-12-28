@@ -27,7 +27,7 @@ ui = [
 
 # Desktop notifications over D-Bus on Linux and the BSDs. Keep our Tokio zbus 6
 # separate from Rune's async-io zbus 5.
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+[target.'cfg(not(target_os = "macos"))'.dependencies]
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"], optional = true }
 
 # Asks whether an X11 compositing manager runs, for Rounded window corners. Already in the
@@ -77,8 +77,7 @@ log = "0.4"
 notify = { version = "9", optional = true }
 rexrs = { git = "https://github.com/a10y/rexrs", rev = "780be3f9f0455c758273e57199af30bdaa145cf1", default-features = false, features = ["tokio"] }
 # Rune is pre-1.0 and pinned to a `dev` revision.
-# No Hunspell or Rune default fonts. Rex supplies its own fonts, so rune-text
-# does not need sibling assets that are absent from Nix's flat Cargo vendor tree.
+# No Hunspell or Rune default fonts: Rex supplies its own.
 # Name X11, native raster formats, ICC and SVG bitmaps with defaults off (Rune #6792, #6822).
 # `wayland-csd-frame` (a default upstream since Rune #4144) stays off: Rex draws its own
 # borderless frame on Linux, so Rune's Adwaita client-side frame is never shown.
@@ -156,8 +155,7 @@ rexrs = { path = "vendor/rexrs" }
 # `sctk-adwaita`, which only Rune's `wayland-csd-frame` feature (a default since Rune #4144)
 # pulls in. Rex leaves it off: its Linux window is borderless with no Rune `Titlebar`, so winit's
 # Wayland frame is created hidden and never drawn. With nothing in the graph using it, that patch
-# would be a `[[patch.unused]]` entry the offline Nix vendor tree cannot resolve, so it is left
-# out. Add it back with the feature.
+# would only be a `[[patch.unused]]` entry, so it is left out. Add it back with the feature.
 winit = { git = "https://github.com/anomalyco/rune.git", rev = "b6370e54e9d383dc86559bfcff6ac5f9dedf7acf" }
 parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "b6370e54e9d383dc86559bfcff6ac5f9dedf7acf" }
 wgpu = { git = "https://github.com/anomalyco/rune.git", rev = "b6370e54e9d383dc86559bfcff6ac5f9dedf7acf" }

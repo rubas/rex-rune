@@ -1,4 +1,4 @@
-//! The actions of this fork: `Spec` asks an [`Action`] what it asks its own handlers.
+//! Our actions: `Spec` asks an [`Action`] what it asks its own handlers.
 use super::*;
 use crate::app::{overlay, slots, tabs};
 use rex_rune::slots::AutoGridCap;

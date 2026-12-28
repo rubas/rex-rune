@@ -405,7 +405,6 @@ pub enum DefaultPlatform {
     /// Shared Control shortcuts without platform-specific bindings.
     Control,
     Linux,
-    Windows,
     Macos,
 }
 
@@ -427,7 +426,7 @@ pub fn defaults_on(command: bool) -> KeymapDefault {
 /// terminals: ⌘D and ⇧⌘D, and ⌥⌘ with an arrow. Tabs also turn on ⇧⌘[ and ⇧⌘], since a
 /// Mac keyboard has no Page Up, and ⌘A selects the terminal's text, which on Control is the
 /// program's Ctrl+A. Control+Tab stays Control+Tab, as it is in Mac apps.
-/// Windows also binds Ctrl+V to paste. Linux and macOS leave it to terminal programs.
+/// Ctrl+V is left to terminal programs on both.
 pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
     // `mod` is the platform's modifier; the second spelling, when there is one, is the Mac's.
     const ACTIONS: &[(&str, Option<&str>, &str)] = &[
@@ -478,10 +477,6 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
     let mut bindings = Vec::new();
     for &(control, mac, action) in ACTIONS {
         bindings.push(Binding::new([keys(control, mac)], action));
-    }
-    if platform == DefaultPlatform::Windows {
-        // Menus show the last paste binding.
-        bindings.push(Binding::new(["ctrl+v"], "pane.paste"));
     }
     if command {
         // Listed after the Page keys, so these are the ones Commands and menus show.
@@ -1011,11 +1006,10 @@ mod tests {
     }
 
     #[test]
-    fn paste_defaults_are_platform_specific_and_windows_control_v_is_removable() {
+    fn paste_defaults_are_platform_specific_and_leave_control_v_to_programs() {
         for (platform, expected) in [
-            (DefaultPlatform::Linux, &["ctrl+shift+v"][..]),
-            (DefaultPlatform::Windows, &["ctrl+shift+v", "ctrl+v"]),
-            (DefaultPlatform::Macos, &["cmd+v"]),
+            (DefaultPlatform::Linux, ["ctrl+shift+v"]),
+            (DefaultPlatform::Macos, ["cmd+v"]),
         ] {
             let layer = defaults_for(platform);
             let paste: Vec<_> = layer
@@ -1025,18 +1019,8 @@ mod tests {
                 .map(|b| b.keys.join(">"))
                 .collect();
             assert_eq!(paste, expected, "{platform:?}");
-            assert_eq!(
-                layer.bindings.iter().any(|b| b.keys == ["ctrl+v"]),
-                platform == DefaultPlatform::Windows
-            );
+            assert!(!layer.bindings.iter().any(|b| b.keys == ["ctrl+v"]));
         }
-
-        let windows = defaults_for(DefaultPlatform::Windows);
-        assert_eq!(windows.bindings.len(), defaults_on(false).bindings.len());
-        let removal = Overrides::parse(&json!([{"keys": "ctrl+v", "action": null}]));
-        let resolved = resolve(&[windows], &removal, &[]);
-        assert!(on(&resolved, &["ctrl+v"]).is_empty());
-        assert_eq!(on(&resolved, &["ctrl+shift+v"])[0].action, "pane.paste");
     }
 
     #[test]

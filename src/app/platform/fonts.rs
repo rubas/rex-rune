@@ -1,11 +1,9 @@
-//! Font families from Rune's native catalog: fontconfig, Core Text, or DirectWrite.
+//! Font families from Rune's native catalog: fontconfig or Core Text.
 
 /// The platform's own monospaced families, tried in order before bundled IBM Plex Mono.
 #[cfg(target_os = "macos")]
 pub const STAND_INS: &[&str] = &["SF Mono", "Menlo"];
-#[cfg(windows)]
-pub const STAND_INS: &[&str] = &["Cascadia Mono", "Consolas"];
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(target_os = "macos"))]
 pub const STAND_INS: &[&str] = &[];
 
 pub const NOT_FOUND: &str = "No installed font family has this name";
@@ -205,14 +203,5 @@ mod tests {
         } else {
             assert_eq!(resolve("SF Mono"), Some(("SF Mono", "SF Mono")));
         }
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn direct_write_lists_consolas_and_arial() {
-        let find = |name| installed().find(|(listed, _)| *listed == name);
-        assert_eq!(find("Consolas"), Some(("Consolas", true)));
-        assert_eq!(find("Arial"), Some(("Arial", false)));
-        assert_eq!(resolve("consolas"), Some(("Consolas", "Consolas")));
     }
 }

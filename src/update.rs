@@ -466,7 +466,6 @@ pub fn blake2b_512(input: &[u8]) -> [u8; 64] {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallChannel {
     Source,
-    Nix,
     Pacman {
         omarchy: bool,
         custom_hint: Option<String>,
@@ -570,7 +569,6 @@ impl InstallChannel {
     ) -> Option<Self> {
         match build {
             "source" | "" => Some(Self::Source),
-            "nix" => Some(Self::Nix),
             // A mounted AppImage is read-only: never let a receipt or marker offer to
             // replace it.
             _ if appimage => Some(Self::AppImage),
@@ -591,7 +589,6 @@ impl InstallChannel {
     pub fn id(&self) -> &str {
         match self {
             Self::Source => "source",
-            Self::Nix => "nix",
             Self::Pacman { .. } => "pacman",
             Self::Deb { .. } => "deb",
             Self::Rpm => "rpm",
@@ -605,7 +602,6 @@ impl InstallChannel {
     pub fn label(&self) -> String {
         match self {
             Self::Source => "Source build".into(),
-            Self::Nix => "Nix package".into(),
             Self::Pacman { omarchy: true, .. } => "Arch / Omarchy package (pacman)".into(),
             Self::Pacman { omarchy: false, .. } => "Arch Linux package (pacman)".into(),
             Self::Deb { .. } => "Debian / Ubuntu package (.deb)".into(),
@@ -717,13 +713,6 @@ impl InstallChannel {
                 ),
                 command: None,
             },
-            Self::Nix => ChannelGuidance {
-                summary: format!(
-                    "Rex Rune {version} is available. Run `nix flake update rex-rune` (or `nix profile upgrade rex-rune`)."
-                ),
-                detail: "Installed with Nix. Update your flake input with `nix flake update rex-rune` and rebuild, or run `nix profile upgrade rex-rune`.".into(),
-                command: Some("nix flake update rex-rune".into()),
-            },
             Self::OtherPackage { channel, hint } => {
                 let cmd = hint.clone();
                 let detail = match &cmd {
@@ -807,7 +796,6 @@ fn parse_channel_marker(marker_path: &Path, os_release: Option<&str>) -> Option<
         }
         "rpm" => InstallChannel::Rpm,
         "appimage" => InstallChannel::AppImage,
-        "nix" => InstallChannel::Nix,
         _ => InstallChannel::OtherPackage { channel, hint },
     })
 }
@@ -1768,22 +1756,12 @@ mod tests {
         let exe = bin_dir.join("rex-rune");
         fs::write(&exe, b"#!/bin/sh\necho rex\n").unwrap();
 
-        // Source and Nix build channels take priority and never consult markers.
+        // The source build channel takes priority and never consults markers.
         assert_eq!(
             InstallChannel::detect_with("source", Some(&exe), &data_dir, None, false),
             InstallChannel::Source
         );
         assert!(!InstallChannel::Source.checks_by_default());
-        assert_eq!(
-            InstallChannel::detect_with("nix", Some(&exe), &data_dir, None, false),
-            InstallChannel::Nix
-        );
-        assert!(
-            InstallChannel::Nix
-                .guidance("0.6.1")
-                .summary
-                .contains("nix flake update rex-rune")
-        );
 
         // Pacman marker on standard Arch vs Omarchy
         fs::write(
@@ -1958,9 +1936,8 @@ mod tests {
         // Nor does a package marker, once the environment places this binary in an AppImage.
         fs::write(share_dir.join("channel"), "channel=rpm\n").unwrap();
         assert_eq!(detect("official", true), InstallChannel::AppImage);
-        // A source or Nix build is what it is, wherever it runs.
+        // A source build is what it is, wherever it runs.
         assert_eq!(detect("source", true), InstallChannel::Source);
-        assert_eq!(detect("nix", true), InstallChannel::Nix);
 
         let channel = InstallChannel::AppImage;
         assert_eq!(channel.id(), "appimage");

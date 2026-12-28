@@ -1,40 +1,15 @@
 //! Process identity, a clock shared between clients, and a doorbell for the sender.
 use std::{io, path::Path};
 
-#[cfg(unix)]
-pub fn prepare_runtime_dir(path: &Path) -> io::Result<()> {
-    super::dirs::private(path)
-}
-
-#[cfg(windows)]
-pub fn prepare_runtime_dir(path: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(path)
-}
-
-#[cfg(unix)]
 pub fn process_start_time() -> u64 {
     super::process::start_time(std::process::id()).unwrap_or(0)
 }
 
-#[cfg(windows)]
-pub fn process_start_time() -> u64 {
-    0
+pub fn process_alive(pid: u32, started: u64) -> bool {
+    super::process::exists(pid)
+        && (started == 0 || super::process::start_time(pid) == Some(started))
 }
 
-#[cfg(unix)]
-pub fn process_alive(pid: u32, started: u64) -> Option<bool> {
-    Some(
-        super::process::exists(pid)
-            && (started == 0 || super::process::start_time(pid) == Some(started)),
-    )
-}
-
-#[cfg(windows)]
-pub fn process_alive(_: u32, _: u64) -> Option<bool> {
-    None
-}
-
-#[cfg(unix)]
 pub fn monotonic_ms() -> u64 {
     let mut time = libc::timespec {
         tv_sec: 0,
@@ -44,21 +19,11 @@ pub fn monotonic_ms() -> u64 {
     time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
 }
 
-#[cfg(windows)]
-pub fn monotonic_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 pub struct Socket {
-    #[cfg(unix)]
     socket: tokio::net::UnixDatagram,
 }
 
 impl Socket {
-    #[cfg(unix)]
     pub fn bind(path: &Path) -> io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
         let socket = tokio::net::UnixDatagram::bind(path)?;
@@ -69,18 +34,11 @@ impl Socket {
         Ok(Self { socket })
     }
 
-    #[cfg(windows)]
-    pub fn bind(_: &Path) -> io::Result<Self> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
     pub async fn recv(&self) {
-        #[cfg(unix)]
         let _ = self.socket.recv(&mut [0]).await;
     }
 }
 
-#[cfg(unix)]
 pub fn wake_peer(path: &Path) -> io::Result<()> {
     let socket = std::os::unix::net::UnixDatagram::unbound()?;
     socket.set_nonblocking(true)?;
@@ -88,12 +46,7 @@ pub fn wake_peer(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
-pub fn wake_peer(_: &Path) -> io::Result<()> {
-    Ok(())
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use crate::connection::activity::ProgramState;
     use crate::notify_coord::{Coordinator, SeenSnapshot, Server};

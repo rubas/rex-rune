@@ -952,7 +952,6 @@ fn initial_picker_reveal_ssh_agent() {
         ssh::agent::{AgentHealth, DetectedAgent, Report},
     };
     let mut ws = workspace();
-    ws.ssh_agent.available = true;
     ws.settings.ssh.agent = SshAgent::Socket("/test/24".into());
     ws.perform(Intent::Settings, &mut rune::Tx::default());
     ws.open_section(SettingsSection::Hosts);

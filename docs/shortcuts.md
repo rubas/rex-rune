@@ -56,7 +56,7 @@ program so it can handle its own selection.
 | Shift PageUp / PageDown, wheel, Shift+wheel | Scroll local history. Use plain wheel on the primary screen when mouse reporting is off, or Shift+wheel to keep scrolling locally on the alternate screen or while mouse reporting is on. | `pane.scroll`, `{"lines":-20}` / `{"lines":20}` (wheel is pointer input) |
 | Ctrl + / Ctrl − / Ctrl 0 | Enlarge / shrink / reset the whole interface | `client.zoom.in` / `client.zoom.out` / `client.zoom.reset` |
 
-These are the client defaults on Linux and Windows; [on macOS they are on the
+These are the client defaults on Linux; [on macOS they are on the
 Command key](#shortcuts-on-macos). Bound chords do not reach terminal programs, and
 every other key goes to the focused pane. Interface zoom changes in 10% steps (70–150%),
 is saved as `ui_scale`, and is independent of the terminal font size. `Ctrl =` and
@@ -80,12 +80,7 @@ that goes along with your answer. In **Open project** it records your task.
 To change or remove this shortcut, find **Record or send a voice note** in
 **Settings → Shortcuts**. Only a local shortcut can start `pane.voice_note`.
 
-Windows also binds Ctrl V to `pane.paste`. To send Ctrl V to terminal programs
-while keeping Ctrl Shift V for paste, remove the Ctrl V binding in
-**Settings → Shortcuts**, or add `{"keys":"ctrl+v","action":null}` to the
-`shortcuts` array in `shortcuts.json`.
-
-On Linux and macOS, Ctrl V goes to terminal programs by default for uses such as
+Ctrl V goes to terminal programs by default for uses such as
 Vim's block selection and the shell's quoted insert. If your dictation tool
 sends Ctrl V, add `{"keys":"ctrl+v","action":"pane.paste"}` to the `shortcuts`
 array to enable paste alongside Ctrl Shift V on Linux or Cmd V on macOS. You
@@ -283,7 +278,7 @@ What it needs and what it never does:
   is never taken for it, and there is no setting to pick another one. Rex Rune never starts, stops, probes or reconfigures a server for this, makes
   no extra connection and creates no session. With no such host, or while its server
   is not running, every host keeps its own keymap, and the layer arrives when the
-  server does. Windows has no local socket transport yet, so nothing changes there.
+  server does.
 - The Rex servers still do all the resolving. Each host gets the same `client.keymap`
   request as before. Rex Rune then sends the host's resolved bindings (keys, action
   names and arguments) to this computer's server as a lower layer and uses the map it
@@ -487,7 +482,7 @@ both before and after normalization. A host gets up to five launch attempts in
 any 30-second period, including attempts that fail to start the opener. Invalid
 URLs and busy-opener refusals do not count. If four remote URL openers are still
 running across all hosts, further requests are refused until one finishes.
-Linux and BSD use `xdg-open`; macOS uses `open`. Windows does not offer the action.
+Linux and BSD use `xdg-open`; macOS uses `open`.
 Other schemes, including `file:`, are refused. `rex open FILE` is not built yet
 ([#381](https://github.com/shuv1337/rex-rune/issues/381)); it depends on opening
 files, which is

@@ -46,8 +46,7 @@ receiving download in the bar:
 - A top corner belongs to its button only while the toolbar is drawn. With the toolbar
   hidden, or waiting for the pointer, both corners resize the window.
 - Where no portal answers the key, Rex keeps Close alone at the right, as before.
-- macOS keeps the system's traffic lights and Windows keeps Close alone; neither reads a
-  layout.
+- macOS keeps the system's traffic lights and reads no layout.
 
 ## Decision: Rex's own frame, not Rune's `Titlebar`
 

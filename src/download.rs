@@ -19,7 +19,7 @@ use std::{
 };
 
 pub mod name;
-pub use crate::platform::downloads::store;
+pub mod store;
 pub mod stream;
 
 pub use store::{Destination, Partial, Placement, Records};
@@ -684,6 +684,5 @@ pub fn display_text(text: &str) -> String {
     short
 }
 
-// These fixtures exercise POSIX file modes, symlinks and crash cleanup.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod tests;

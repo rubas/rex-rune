@@ -6,7 +6,6 @@ on:
       - 'scripts/**'
       - 'packaging/**'
       - 'resources/pacman/**'
-      - 'nix/package.nix'
   workflow_dispatch:
   workflow_call:
 

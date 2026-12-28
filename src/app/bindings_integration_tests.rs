@@ -65,11 +65,7 @@ fn server_map(
 
 #[test]
 fn terminal_paste_shortcuts_follow_platform_defaults_and_overrides() {
-    for platform in [
-        DefaultPlatform::Linux,
-        DefaultPlatform::Windows,
-        DefaultPlatform::Macos,
-    ] {
+    for platform in [DefaultPlatform::Linux, DefaultPlatform::Macos] {
         let (mut ws, _rx) = tabbed_workspace("single");
         let defaults = keymap::defaults_for(platform);
         ws.local_keymap = keymap::resolve(
@@ -109,12 +105,10 @@ fn terminal_paste_shortcuts_follow_platform_defaults_and_overrides() {
                 }
             }
         };
-        let windows = platform == DefaultPlatform::Windows;
-        check(&mut rt, ctrl(Key::Command('v')), windows);
+        check(&mut rt, ctrl(Key::Command('v')), false);
         rt.update(|s, _| {
-            let action = (!windows).then_some("pane.paste");
             s.settings.shortcut_file.overrides =
-                Overrides::parse(&json!([{"keys": "ctrl+v", "action": action}]));
+                Overrides::parse(&json!([{"keys": "ctrl+v", "action": "pane.paste"}]));
             s.local_keymap = keymap::resolve(
                 &[defaults],
                 &s.settings.shortcut_file.overrides,
@@ -122,7 +116,7 @@ fn terminal_paste_shortcuts_follow_platform_defaults_and_overrides() {
             );
             s.keymap_generation += 1;
         });
-        check(&mut rt, ctrl(Key::Command('v')), !windows);
+        check(&mut rt, ctrl(Key::Command('v')), true);
         let mac = platform == DefaultPlatform::Macos;
         check(
             &mut rt,

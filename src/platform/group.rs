@@ -6,7 +6,6 @@ use std::{
 
 pub(crate) struct Group(pub Child);
 
-#[cfg(unix)]
 impl Group {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
@@ -52,7 +51,6 @@ impl Group {
     }
 }
 
-#[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
         self.terminate();
@@ -67,17 +65,4 @@ impl Drop for Group {
         unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL) };
         let _ = self.0.wait();
     }
-}
-
-#[cfg(not(unix))]
-impl Group {
-    pub fn spawn(_: &mut Command) -> io::Result<Self> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    pub fn exited(&self) -> io::Result<bool> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    pub fn terminate(&self) {}
 }

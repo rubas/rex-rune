@@ -47,8 +47,7 @@ fn migrate_dir(root: &Path) -> Option<(PathBuf, PathBuf)> {
     }
 }
 
-// These fixtures include Unix symbolic links.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

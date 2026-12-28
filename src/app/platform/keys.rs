@@ -1,7 +1,7 @@
 //! Which key is the platform's own for shortcuts.
 //!
-//! A Mac's shortcuts are on Command, which reaches no program in the terminal; Linux and
-//! Windows use Control. Rune reports the difference in [`Mods`]: `cmd` is the Command key
+//! A Mac's shortcuts are on Command, which reaches no program in the terminal; Linux
+//! uses Control. Rune reports the difference in [`Mods`]: `cmd` is the Command key
 //! on macOS and comes with Control everywhere else.
 use rex_rune::keymap::{self, Modifiers};
 use rune::Mods;
@@ -64,7 +64,7 @@ pub fn control(m: Mods) -> bool {
     m.ctrl || (m.cmd && !keymap::command_key())
 }
 
-/// Whether the Return key presses the button that has keyboard focus, as Linux and Windows
+/// Whether the Return key presses the button that has keyboard focus, as Linux
 /// dialogs do. There, a dialog's default button takes Return only while no button has focus,
 /// and Space presses a focused button at any time (Rune does both already). macOS keeps
 /// Return for the default button and Space for the focused one, so buttons add no Return

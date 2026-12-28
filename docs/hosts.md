@@ -67,8 +67,7 @@ user's own server (`$XDG_RUNTIME_DIR/rex/server.sock` on Linux,
 `~/Library/Application Support/rex/server.sock` on macOS), then a shared server's
 `/run/rex/server.sock` or `/var/run/rex/server.sock`. If none is a socket, a
 read-only lookup reports the login, operating system, numeric uid and whether Rex
-is present on `PATH` or at `~/.local/bin/rex`. Windows clients do not support
-`ssh://` yet; add an HTTPS endpoint instead.
+is present on `PATH` or at `~/.local/bin/rex`.
 
 `ssh` runs with `BatchMode=yes` (it never prompts; use an agent for keys with
 passphrases), `StrictHostKeyChecking=yes` (unknown and changed keys are refused),
@@ -123,8 +122,6 @@ only (never `-o IdentityAgent`), so `IdentityAgent` in `~/.ssh/config` still
 takes precedence for hosts it names. When a chosen or refreshed agent answers
 with at least one key, disconnected `ssh://` hosts that failed SSH
 authentication retry immediately while already-connected hosts stay untouched.
-On Windows, the SSH section is omitted and any saved `ssh.agent` value is
-preserved untouched on disk.
 Discovery uses `server.status` listener metadata after a documented tailnet
 endpoint answers; it never guesses alternate reachable addresses from wildcard,
 loopback or Unix bindings. Built-in Tailscale is not in the server's listener

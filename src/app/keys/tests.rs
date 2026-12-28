@@ -1270,14 +1270,6 @@ fn kitty_alternate_reporting_receives_shifted_control_layout_character() {
 }
 
 #[test]
-fn windows_altgr_text_bypasses_control_text() {
-    // Windows delivers AltGr characters as Key::Text with ctrl+cmd+alt; text() keeps them.
-    let event = ev(text("@"), with(CTRL, ALT));
-    let press = payload(&event, Some(C::Digit2), Some('2'), Action::Press).unwrap();
-    assert_eq!(press["text"], "@");
-}
-
-#[test]
 fn control_chords_send_the_layout_character_and_keep_shift() {
     use Action::{Press, Release, Repeat};
     let show = |b: &[u8]| String::from_utf8_lossy(b).escape_debug().to_string();

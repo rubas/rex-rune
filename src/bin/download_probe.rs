@@ -17,6 +17,7 @@ use rex_rune::{
 use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -28,7 +29,6 @@ use std::{
 const MIB: u64 = 1024 * 1024;
 
 fn main() -> Result<()> {
-    rex_rune::platform::downloads::available()?;
     rex_rune::platform::init();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -157,7 +157,8 @@ impl Probe {
             bytes == std::fs::metadata(source)?.len(),
             "reported {bytes} bytes"
         );
-        rex_rune::platform::fs::verify_download_mode(&path)?;
+        let mode = std::fs::metadata(&path)?.permissions().mode();
+        ensure!(mode & 0o111 == 0, "saved with an executable bit: {mode:o}");
         let left: Vec<_> = std::fs::read_dir(&dest)?
             .map(|e| e.unwrap().file_name())
             .collect();
@@ -369,7 +370,7 @@ async fn run() -> Result<()> {
         std::fs::create_dir_all(&real)?;
         let link = probe.work.join("dest-link");
         let _ = std::fs::remove_file(&link);
-        rex_rune::platform::fs::download_probe_symlink(&real, &link)?;
+        symlink(&real, &link)?;
         let id = probe.start(&source.join("small.txt"), &link);
         let State::Failed(Failure::Destination(message)) = probe.finish(id).await? else {
             bail!("not refused: {:?}", probe.state(id));

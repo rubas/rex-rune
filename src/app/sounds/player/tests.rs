@@ -102,8 +102,6 @@ fn selection_order_exact_vectors_and_xdg_file_search() {
         "/usr/share".into(),
     ];
     for sound in [Sound::NeedsYou, Sound::Error, Sound::Done] {
-        // Arguments are OsStrings, so preserve the native separators from each join,
-        // not just paths that compare equal as PathBufs on Windows.
         let file = Path::new("/custom")
             .join("sounds/freedesktop/stereo")
             .join(format!("{}.oga", sound.id()));
@@ -155,16 +153,11 @@ fn xdg_defaults_overrides_and_first_matching_file() {
     let mine = root.path().join("mine");
     let first = root.path().join("first");
     let second = root.path().join("second");
-    // The home default works for native absolute paths. Unix system defaults have no
-    // drive prefix on Windows and are correctly excluded there.
-    let defaults: Vec<_> = [
+    let defaults = [
         home.join(".local/share"),
         PathBuf::from("/usr/local/share"),
         PathBuf::from("/usr/share"),
-    ]
-    .into_iter()
-    .filter(|path| path.is_absolute())
-    .collect();
+    ];
     assert_eq!(data_dirs(Some(home.clone()), None, None), defaults);
     let data = data_dirs(
         Some(home),

@@ -356,10 +356,8 @@ fn a_valid_sign_in_link_is_offered_and_opened_only_when_pressed() {
         !page_text(&rt).contains("login.tailscale.com"),
         "the link is acted on, not printed"
     );
-    if crate::app::platform::open::URL_SUPPORTED {
-        tap(&mut rt, "server-tailscale-open-sign-in");
-        assert_eq!(std::mem::take(&mut rt.state.opened_links), [LINK]);
-    }
+    tap(&mut rt, "server-tailscale-open-sign-in");
+    assert_eq!(std::mem::take(&mut rt.state.opened_links), [LINK]);
     tap(&mut rt, "server-tailscale-copy-sign-in");
     assert_eq!(clipboard.text().as_ref().map(|v| v.as_str()), Some(LINK));
     assert!(changes(&sent).is_empty(), "opening a link sends nothing");
@@ -550,17 +548,14 @@ fn every_control_fits_the_minimum_window_and_search_finds_them() {
     let mut ws = with_state("needs_login", false);
     reported(&mut ws).auth_url = Some(LINK.into());
     let mut rt = open(ws, (640., 480.));
-    let mut keys = vec![
+    for key in [
         "server-tailscale-switch",
         "server-tailscale-members",
         "server-tailscale-outbound-switch",
         "server-tailscale-copy-sign-in",
         "server-tailscale-sign-out",
-    ];
-    if crate::app::platform::open::URL_SUPPORTED {
-        keys.push("server-tailscale-open-sign-in");
-    }
-    for key in keys {
+        "server-tailscale-open-sign-in",
+    ] {
         rt.update(|_, tx| tx.scroll_center(key));
         settle(&mut rt);
         let r = rect(&rt, key);
@@ -733,7 +728,6 @@ fn connecting_through_waits_for_a_fresh_report_an_idle_writer_and_tailscale_on()
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn this_computers_server_says_rex_rune_connects_through_it() {
     let _families = rune::text::with_families("Inter", "Inter");
@@ -756,23 +750,6 @@ fn this_computers_server_says_rex_rune_connects_through_it() {
     );
 }
 
-/// Where the relay is not available (Windows), this computer's server never offers it and
-/// says what it says for any other server.
-#[cfg(not(unix))]
-#[test]
-fn without_unix_sockets_nothing_is_offered_through_this_computers_server() {
-    let _families = rune::text::with_families("Inter", "Inter");
-    let mut ws = home_relay(41, Some(true));
-    ws.publish_tailnet_relay();
-    assert_eq!(ws.tailnet_relay.current(), None);
-    assert_eq!(ws.tailnet_relay.owner(), None);
-    assert_eq!(ws.relay_home(), None);
-    let tailnet = "https://studio.tail1234.ts.net";
-    assert!(ws.tailnet_relay.dial_for(tailnet).route(tailnet).is_none());
-    let rt = open(home_relay(41, Some(true)), (640., 480.));
-    assert!(!page_text(&rt).contains("Rex Rune included"));
-}
-
 /// The host on this user's own socket, connected on `revision` with built-in Tailscale
 /// running and `outbound` as given.
 fn home_relay(revision: u32, outbound: Option<bool>) -> Workspace {
@@ -782,7 +759,6 @@ fn home_relay(revision: u32, outbound: Option<bool>) -> Workspace {
     ws
 }
 
-#[cfg(unix)]
 #[test]
 fn only_this_computers_server_publishes_the_relay_and_only_while_it_may() {
     let mut ws = home_relay(34, Some(true));
@@ -843,7 +819,6 @@ fn only_this_computers_server_publishes_the_relay_and_only_while_it_may() {
     assert_eq!(ws.tailnet_relay.current().unwrap().epoch, 8);
 }
 
-#[cfg(unix)]
 #[test]
 fn removing_or_replacing_this_computers_host_withdraws_the_relay_at_once() {
     let mut ws = home_relay(41, Some(true));
@@ -860,7 +835,6 @@ fn removing_or_replacing_this_computers_host_withdraws_the_relay_at_once() {
     assert_eq!(ws.tailnet_relay.current(), None);
 }
 
-#[cfg(unix)]
 #[test]
 fn only_saved_tailnet_hosts_dial_through_the_relay() {
     let mut ws = home_relay(41, Some(true));
@@ -892,7 +866,6 @@ fn only_saved_tailnet_hosts_dial_through_the_relay() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_host_named_only_at_launch_never_dials_through_the_relay() {
     let tailnet = "https://studio.tail1234.ts.net";
@@ -932,7 +905,6 @@ fn a_host_named_only_at_launch_never_dials_through_the_relay() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn this_computers_socket_named_only_at_launch_never_offers_the_relay() {
     let local = rex_rune::platform::local::default_socket_endpoint();
@@ -1018,7 +990,6 @@ fn this_computers_socket_named_only_at_launch_never_offers_the_relay() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn a_settings_file_without_hosts_leaves_rex_server_unsaved() {
     let local = rex_rune::platform::local::default_socket_endpoint();
@@ -1057,7 +1028,6 @@ fn a_settings_file_without_hosts_leaves_rex_server_unsaved() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn linking_this_computers_socket_to_a_shared_row_withdraws_the_relay_at_once() {
     let mut ws = home_relay(41, Some(true));

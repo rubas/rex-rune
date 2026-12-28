@@ -23,50 +23,35 @@ pub const DEFAULT_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 15. } else { 1
 pub const PIXELS_ARE_NOT_POINTS: bool = !cfg!(target_os = "macos");
 
 /// The Control-key preset used when the app has not opted into Command shortcuts.
-pub const CONTROL_KEYMAP: crate::keymap::DefaultPlatform = if cfg!(target_os = "windows") {
-    crate::keymap::DefaultPlatform::Windows
-} else if cfg!(target_os = "linux") {
+pub const CONTROL_KEYMAP: crate::keymap::DefaultPlatform = if cfg!(target_os = "linux") {
     crate::keymap::DefaultPlatform::Linux
 } else {
     crate::keymap::DefaultPlatform::Control
 };
 
-/// Capture Unix download permissions before starting threads. Windows has no POSIX umask.
+/// Capture the umask, which downloads take their permissions from, before starting threads.
 pub fn init() {
-    #[cfg(unix)]
     process::umask();
 }
 
 pub mod dirs;
-pub mod downloads;
 pub mod fs;
 pub(crate) mod group;
 pub mod local;
 pub mod net;
 pub(crate) mod notifications;
-#[cfg(unix)]
 pub mod process;
 pub mod pty;
 pub mod tools;
 
-/// Tests: `prefix` followed by something that is not Unicode, as this platform's arguments
-/// can hold it (a lone `0xff` byte on Unix, an unpaired surrogate on Windows).
-#[cfg(all(test, unix))]
+/// Tests: `prefix` followed by a lone `0xff` byte, which an argument can hold and which is
+/// not Unicode.
+#[cfg(test)]
 pub(crate) fn not_unicode(prefix: &str) -> std::ffi::OsString {
     use std::os::unix::ffi::OsStringExt as _;
     let mut bytes = prefix.as_bytes().to_vec();
     bytes.push(0xff);
     std::ffi::OsString::from_vec(bytes)
-}
-
-/// Tests: `prefix` followed by something that is not Unicode, as this platform's arguments
-/// can hold it (a lone `0xff` byte on Unix, an unpaired surrogate on Windows).
-#[cfg(all(test, windows))]
-pub(crate) fn not_unicode(prefix: &str) -> std::ffi::OsString {
-    use std::os::windows::ffi::OsStringExt as _;
-    let mut wide: Vec<u16> = prefix.encode_utf16().collect();
-    wide.push(0xd800);
-    std::ffi::OsString::from_wide(&wide)
 }
 
 #[cfg(test)]

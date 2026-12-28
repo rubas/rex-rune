@@ -238,12 +238,6 @@ impl Workspace {
             self.note_remote_off(host, pending);
             return Err(Outcome::error("refused", REMOTE_OFF));
         }
-        if remote == Remote::OpenUrl && !super::platform::open::URL_SUPPORTED {
-            return Err(Outcome::error(
-                "not_supported",
-                "Opening URLs is not supported on this platform.",
-            ));
-        }
         if !spec.accepts(&request.args) {
             return Err(Outcome::error(
                 "bad_request",

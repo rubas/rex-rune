@@ -20,7 +20,7 @@ pub const OWN_FRAME: bool = !cfg!(target_os = "macos");
 
 /// Whether Rex can round the corners of its window (Rounded window corners, #368): only on
 /// Linux, where the window is a borderless surface whose shape is the app's to draw. macOS
-/// and Windows shape their own windows, so the setting is not offered there.
+/// shapes its own windows, so the setting is not offered there.
 pub const ROUND_WINDOW: bool = cfg!(target_os = "linux");
 
 /// Whether Rex can draw its window's background translucent (Background opacity, #392):

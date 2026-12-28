@@ -56,7 +56,7 @@ rex_install() (
     # shellcheck disable=SC1091
     distro=$(if [ -r /etc/os-release ]; then . /etc/os-release; fi; printf '%s %s' "${ID:-}" "${ID_LIKE:-}")
     case " $distro " in
-        *nixos*) die 'NixOS: use the Nix package; see docs/nix.md' ;;
+        *nixos*) die 'NixOS is not supported; build Rex Rune from source' ;;
         *arch*) hint='sudo pacman -Syu curl tar coreutils bash desktop-file-utils openssl'; manager='sudo pacman -Syu' ;;
         *debian*|*ubuntu*) hint='sudo apt install curl tar coreutils bash desktop-file-utils openssl'; manager='sudo apt update && sudo apt upgrade' ;;
         *fedora*|*rhel*) hint='sudo dnf install curl tar coreutils bash desktop-file-utils openssl'; manager='sudo dnf upgrade' ;;
