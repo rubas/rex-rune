@@ -93,21 +93,33 @@ impl Workspace {
             return;
         };
         let original = std::sync::Arc::downgrade(&term.connection.model);
-        let epoch = self.model().connection_epoch;
         let session = self.model().selected.clone();
+        let in_overlay = self.overlay_focused_block().as_ref() == Some(&asked);
+        let host = asked.0;
+        let epoch = move |s: &Workspace| {
+            s.host_index(host)
+                .map(|host| s.hosts[host].model.connection_epoch)
+        };
+        let asked_epoch = epoch(self);
         let arrived = move |s: &mut Workspace, text: Result<String, String>| {
             let text = match text {
                 Ok(text) => text,
                 Err(error) => return s.primary_unavailable(error),
             };
-            let still = s.hosts[s.active].id == asked.0
-                && s.model().connection_epoch == epoch
-                && s.model().selected == session
+            // Answer Stack and Quick Preview show a pane of any host and session.
+            let on_screen = if in_overlay {
+                s.overlay_focused_block().as_ref() == Some(&asked)
+            } else {
+                s.hosts[s.active].id == asked.0
+                    && s.model().selected == session
+                    && s.target(&asked.1).is_some_and(|t| s.target_exists(&t))
+            };
+            let still = on_screen
+                && epoch(s) == asked_epoch
                 && s.terminals.get(&asked).is_some_and(|term| {
                     original.ptr_eq(&std::sync::Arc::downgrade(&term.connection.model))
                         && term.status().live
-                })
-                && s.target(&asked.1).is_some_and(|t| s.target_exists(&t));
+                });
             if !still
                 || !s.window_focused
                 || s.panel.is_some()
