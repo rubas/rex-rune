@@ -1236,6 +1236,53 @@ fn full_vim_workflow_counts_prefixes_yank_clipboard_primary_and_escape_hierarchy
 }
 
 #[test]
+fn copy_mode_search_paste_stays_in_the_field_and_is_blocked_when_blurred() {
+    let (mut ws, _host_rx) = tabbed_workspace("single");
+    let (sender, sent) = flume::unbounded();
+    let mut harness = Harness::new(40, 8, "block:a", b"alpha beta\r\ngamma delta");
+    harness.attach(&mut ws, &sender);
+    let (mut rt, clipboard) = copy_runtime(ws, (1024., 700.));
+
+    tap_ctrl_shift(&mut rt, Code::KeyX, 'x');
+    assert!(rt.state.in_copy_mode());
+    assert!(harness.pump(&mut rt, &sent).is_empty());
+
+    tap_text(&mut rt, "/");
+    assert!(harness.pump(&mut rt, &sent).is_empty());
+    clipboard.set_text("alpha");
+    tap_ctrl_shift(&mut rt, Code::KeyV, 'v');
+    rt.frame(1. / 60.);
+    let key = rt.state.term_key("block:a");
+    {
+        let field = rt.state.terminals[&key].search.as_ref().unwrap();
+        assert!(field.focused);
+        assert_eq!(field.text, "alpha");
+    }
+    assert!(
+        harness.pump(&mut rt, &sent).is_empty(),
+        "copy mode search paste reached the PTY"
+    );
+
+    tap_key(&mut rt, Code::Enter, Key::Enter);
+    assert!(harness.pump(&mut rt, &sent).is_empty());
+    {
+        let field = rt.state.terminals[&key].search.as_ref().unwrap();
+        assert!(!field.focused, "Enter blurs the find bar");
+    }
+    clipboard.set_text("blocked");
+    tap_ctrl_shift(&mut rt, Code::KeyV, 'v');
+    rt.frame(1. / 60.);
+    assert_eq!(
+        rt.state.terminals[&key].search.as_ref().unwrap().text,
+        "alpha"
+    );
+    assert!(
+        harness.pump(&mut rt, &sent).is_empty(),
+        "pane.paste in copy mode reached the PTY"
+    );
+}
+
+#[test]
 fn search_handoff_forward_backward_stepping_and_exit_cleanup() {
     let (mut ws, _host_rx) = tabbed_workspace("single");
     let (sender, sent) = flume::unbounded();

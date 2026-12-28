@@ -136,6 +136,178 @@ fn terminal_paste_shortcuts_follow_platform_defaults_and_overrides() {
 }
 
 #[test]
+fn paste_shortcuts_follow_keyboard_focus_while_the_find_bar_is_open() {
+    let (mut ws, host) = tabbed_workspace("single");
+    overrides(
+        &mut ws,
+        json!([{"keys":"ctrl+shift+j","action":"pane.paste"}]),
+    );
+    let (sender, sent) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"ssh");
+    let mut rt = runtime(ws);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+
+    ctrl_shift(&mut rt, 'f');
+    for (key, text, query) in [('v', "ss", "ss"), ('j', "h", "ssh")] {
+        clipboard.set_text(text);
+        ctrl_shift(&mut rt, key);
+        assert!(pty_input(&sent).is_empty(), "paste reached the program");
+        let field = rt.state.active_terminal().unwrap().search.as_ref().unwrap();
+        assert!(field.focused);
+        assert_eq!(field.text, query);
+    }
+    assert!(rt.state.last_terminal_input.is_none());
+
+    let image = rune::ClipboardImage::from_rgba(1, 1, &[255; 4]).unwrap();
+    clipboard.set_content(rune::ClipboardContent::new("").with_image(image));
+    ctrl_shift(&mut rt, 'v');
+    assert!(
+        !host
+            .try_iter()
+            .any(|c| matches!(c, HostCommand::Upload { .. }))
+    );
+
+    // Clicking the grid leaves the bar open but returns the keyboard to the program.
+    click(&mut rt, "grid:block:a");
+    assert!(has(&rt, "search:block:a"));
+    clipboard.set_text("pwd");
+    ctrl_shift(&mut rt, 'v');
+    assert!(matches!(
+        pty_input(&sent).as_slice(),
+        [HostCommand::Terminal { command: Command::Paste(text), .. }] if text == "pwd"
+    ));
+}
+
+#[test]
+fn paste_shortcuts_follow_the_focused_find_field_in_another_pane() {
+    let (mut ws, host) = tabbed_workspace("split");
+    let (sender, sent) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:b", &sender, b"left pane");
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:c", &sender, b"right pane");
+    let mut rt = runtime(ws);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+
+    ctrl_shift(&mut rt, 'f');
+    assert!(has(&rt, "search:block:b"));
+    click(&mut rt, "grid:block:c");
+    rt.update(|s, _| {
+        s.hosts[0].model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+            Some("block:c".into());
+    });
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+    click(&mut rt, "search-field:block:b");
+    assert_eq!(rt.state.focused_block().as_deref(), Some("block:c"));
+    assert!(
+        focused(&rt).is_some_and(|path| path.contains("search-field:block:b")),
+        "the other pane's find field has the keyboard: {:?}",
+        focused(&rt)
+    );
+
+    clipboard.set_text("focus");
+    ctrl_shift(&mut rt, 'v');
+    assert!(pty_input(&sent).is_empty(), "paste reached a program");
+    let key = rt.state.term_key("block:b");
+    {
+        let field = rt.state.terminals[&key].search.as_ref().unwrap();
+        assert!(field.focused);
+        assert_eq!(field.text, "focus");
+    }
+    assert!(rt.state.last_terminal_input.is_none());
+
+    let image = rune::ClipboardImage::from_rgba(1, 1, &[255; 4]).unwrap();
+    clipboard.set_content(rune::ClipboardContent::new("").with_image(image));
+    ctrl_shift(&mut rt, 'v');
+    assert!(pty_input(&sent).is_empty());
+    assert!(
+        !host
+            .try_iter()
+            .any(|c| matches!(c, HostCommand::Upload { .. }))
+    );
+    assert_eq!(
+        rt.state.terminals[&key].search.as_ref().unwrap().text,
+        "focus"
+    );
+
+    click(&mut rt, "grid:block:c");
+    assert!(has(&rt, "search:block:b"));
+    clipboard.set_text("pwd");
+    ctrl_shift(&mut rt, 'v');
+    assert!(matches!(
+        pty_input(&sent).as_slice(),
+        [HostCommand::Terminal { block, command: Command::Paste(text), .. }]
+            if block == "block:c" && text == "pwd"
+    ));
+}
+
+#[test]
+fn multi_key_paste_override_stays_in_the_focused_find_field() {
+    let (mut ws, host) = tabbed_workspace("single");
+    overrides(
+        &mut ws,
+        json!([{"keys":"ctrl+shift+j>ctrl+shift+j","action":"pane.paste"}]),
+    );
+    let (sender, sent) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"ssh");
+    let mut rt = runtime(ws);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+
+    ctrl_shift(&mut rt, 'f');
+    assert!(has(&rt, "search:block:a"));
+    clipboard.set_text("ab");
+    ctrl_shift(&mut rt, 'j');
+    {
+        let field = rt.state.active_terminal().unwrap().search.as_ref().unwrap();
+        assert_eq!(field.text, "", "the first chord only waits for the second");
+    }
+    assert!(pty_input(&sent).is_empty());
+    ctrl_shift(&mut rt, 'j');
+    assert!(pty_input(&sent).is_empty(), "paste reached the program");
+    let field = rt.state.active_terminal().unwrap().search.as_ref().unwrap();
+    assert!(field.focused);
+    assert_eq!(field.text, "ab");
+    assert!(
+        !host
+            .try_iter()
+            .any(|c| matches!(c, HostCommand::Upload { .. }))
+    );
+}
+
+#[test]
+fn paste_override_does_not_shadow_commands_ctrl_enter() {
+    let (mut ws, _host) = tabbed_workspace("split");
+    overrides(
+        &mut ws,
+        json!([{"keys":"ctrl+enter","action":"pane.paste"}]),
+    );
+    let mut rt = runtime(ws);
+    rt.update(|s, tx| {
+        actions::run(s, "client.palette.toggle", &serde_json::Value::Null, tx);
+        let selected = s
+            .entries()
+            .iter()
+            .position(|entry| entry.label == "Split down")
+            .expect("Split down in Commands");
+        s.panel.as_mut().unwrap().selected = selected;
+    });
+    rt.frame(1. / 60.);
+    rt.key(ctrl(Key::Enter));
+    rt.frame(1. / 60.);
+    assert!(matches!(
+        rt.state.panel.as_ref().map(|p| &p.kind),
+        Some(PanelKind::Settings)
+    ));
+    assert_eq!(
+        rt.state.recorder.as_ref().map(|r| r.row.as_str()),
+        Some("pane.split:down")
+    );
+}
+
+#[test]
 fn prompt_shortcuts_consume_presses_repeats_and_releases_but_are_removable() {
     let (mut ws, rx) = tabbed_workspace("single");
     let (sender, sent) = flume::unbounded();

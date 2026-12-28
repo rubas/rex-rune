@@ -138,6 +138,8 @@ fn dispatch_over(
     s.bindings.mode_map = in_mode.then(|| super::bindings::mode_map(map, &s.bindings.modes, modes));
     let map = s.bindings.mode_map.as_ref().unwrap_or(map);
     let in_copy = s.overlay.is_none() && s.in_copy_mode();
+    let text_focused = tx.text_focused();
+    let find_focused = s.panel.is_none() && text_focused;
     let overlay_open = s.panel.is_none() && s.overlay.is_some();
     let offered = Offered::of(s);
     let term = s.active_terminal();
@@ -166,6 +168,7 @@ fn dispatch_over(
             actions::Kind::Local(spec) => {
                 !global_only
                     || offered.in_panel(spec)
+                    || spec.name == "pane.paste" && find_focused
                     || searching && matches!(spec.name, "client.find.next" | "client.find.previous")
                     || overlay
                         && overlay_open
@@ -203,6 +206,7 @@ fn dispatch_over(
                 && !has_selection;
             let copy_block_selection = binding.action == "pane.paste"
                 && in_copy
+                && !text_focused
                 && candidate.chords.as_deref() == Some(&[COPY_BLOCK_CHORD]);
             // The winner still shadows lower bindings when the terminal or copy mode
             // handles its chord.
@@ -236,13 +240,18 @@ fn dispatch_over(
             }
             match actions::classify_in(&binding, scope) {
                 actions::Kind::Local(spec) => {
+                    let consumed = suppress_repeat || !spec.repeats();
+                    // A paste shortcut the text editor passed on belongs to the focused field.
+                    if spec.name == "pane.paste" && find_focused {
+                        s.bindings.consumed.insert(identity, consumed);
+                        tx.request_paste();
+                        return true;
+                    }
                     if spec.blocked_in_copy_mode() && (s.in_copy_mode() || switching(s)) {
                         s.bindings.consumed.insert(identity, true);
                         return true;
                     }
-                    s.bindings
-                        .consumed
-                        .insert(identity, suppress_repeat || !spec.repeats());
+                    s.bindings.consumed.insert(identity, consumed);
                     actions::run(
                         s,
                         &binding.action,
