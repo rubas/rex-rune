@@ -441,7 +441,6 @@ fn a_desktop_theme_is_offered_first_and_only_where_its_file_can_be_read() {
     assert!(!offered(&dirs), "a folder");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_desktop_theme_file_may_be_a_link_to_a_regular_file_and_nothing_else() {
     let temp = tempfile::tempdir().unwrap();
