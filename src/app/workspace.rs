@@ -1065,6 +1065,7 @@ impl Workspace {
         let saved = self.settings.hosts.remove(from);
         self.settings.hosts.insert(to, saved);
         self.active = self.host_index(active).expect("the active host stays");
+        self.relist();
         self.save();
         // Rows are keyed by position: a host's row shows another host's at once, without
         // easing between the two.
@@ -2608,54 +2609,37 @@ impl Workspace {
         self.send(host, command);
     }
 
-    /// Open a new tab in `session` on `host`, resolving its starting directory from an
-    /// explicit `cwd_override` (for example `client.tab.new` args), else `terminal.new_tab_cwd`,
-    /// inheriting `cwd_from` only in [`NewTabCwd::Inherit`].
-    pub(super) fn open_new_tab(
-        &mut self,
-        host: usize,
-        session: &str,
-        cwd_from: Option<&str>,
-        cwd_override: Option<&str>,
-    ) {
-        use rex_rune::settings::terminal::{NewTabCwd, sanitize_new_tab_cwd};
+    /// Open a new tab in the session on screen. It starts in `cwd` (an argument of
+    /// `client.tab.new`), else where `terminal.new_tab_cwd` says, which is the focused pane's
+    /// folder only in [`NewTabCwd::Inherit`].
+    pub(super) fn new_tab_on_screen(&mut self, cwd: Option<&str>) {
+        use rex_rune::settings::terminal::NewTabCwd;
 
-        let mut layout = self.new_terminal(host);
-        let explicit_cwd = cwd_override
-            .and_then(sanitize_new_tab_cwd)
-            .map(str::to_owned);
-        let (cwd, source_block) = if let Some(dir) = explicit_cwd {
-            (Some(dir), None)
-        } else {
-            match self.settings.terminal.new_tab_cwd {
-                NewTabCwd::Inherit => (None, cwd_from),
-                NewTabCwd::Home => (None, None),
-                NewTabCwd::Custom => (
-                    self.settings
-                        .terminal
-                        .custom_new_tab_cwd()
-                        .map(str::to_owned),
-                    None,
-                ),
-            }
+        self.exit_copy_mode();
+        let Some(session) = self.model().selected.clone() else {
+            return;
         };
-        if let Some(dir) = cwd.as_deref() {
+        let mut layout = self.new_terminal(self.active);
+        let config = &self.settings.terminal;
+        let custom = (config.new_tab_cwd == NewTabCwd::Custom)
+            .then(|| config.custom_new_tab_cwd())
+            .flatten();
+        if let Some(dir) = cwd.or(custom) {
             rex_rune::layout::with_cwd(&mut layout, dir);
         }
+        let from = (cwd.is_none() && config.new_tab_cwd == NewTabCwd::Inherit)
+            .then(|| self.input_block())
+            .flatten();
         // Other Rex clients read any `window_label` as a name that somebody chose, and show it
         // instead of the tab's folder or program.
         let payload = json!({"layout": layout, "focus": true});
-        self.open_terminal(host, "session.new_window", payload, session, source_block);
-    }
-
-    /// Open a new tab in the active session on screen, optionally overriding the configured
-    /// starting working directory.
-    pub(super) fn new_tab_on_screen(&mut self, cwd_override: Option<&str>, _tx: &mut Tx) {
-        self.exit_copy_mode();
-        if let Some(session) = self.model().selected.clone() {
-            let from = self.input_block();
-            self.open_new_tab(self.active, &session, from.as_deref(), cwd_override);
-        }
+        self.open_terminal(
+            self.active,
+            "session.new_window",
+            payload,
+            &session,
+            from.as_deref(),
+        );
     }
 
     /// One new terminal for `host`: its default shell, with the declared theme unless the
@@ -3235,7 +3219,7 @@ impl Workspace {
                     panel.save_shared = save_shared;
                 }
             }
-            Intent::NewWindow => self.new_tab_on_screen(None, tx),
+            Intent::NewWindow => self.new_tab_on_screen(None),
             Intent::Split(direction) => {
                 if self.input_waits_for_pane() {
                     return;

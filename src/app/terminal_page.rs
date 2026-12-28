@@ -779,27 +779,23 @@ impl Workspace {
     }
 
     pub fn commit_new_tab_cwd_path(&mut self) {
-        let next = sanitize_new_tab_cwd(&self.new_tab_cwd_input.text)
-            .unwrap_or_default()
-            .to_owned();
-        let focused = self.new_tab_cwd_input.focused;
-        if self.new_tab_cwd_input.text != next {
-            self.new_tab_cwd_input = TextEdit::new(&next);
-            self.new_tab_cwd_input.focused = focused;
-        }
-        if self.settings.terminal.new_tab_cwd_path != next {
-            self.settings.terminal.new_tab_cwd_path = next;
-            self.save();
-        }
+        self.update_new_tab_cwd_path();
+        self.show_new_tab_cwd_path();
     }
 
     pub fn clear_new_tab_cwd_path(&mut self) {
-        let focused = self.new_tab_cwd_input.focused;
-        self.new_tab_cwd_input = TextEdit::new("");
-        self.new_tab_cwd_input.focused = focused;
-        if !self.settings.terminal.new_tab_cwd_path.is_empty() {
-            self.settings.terminal.new_tab_cwd_path.clear();
-            self.save();
+        self.settings.terminal.new_tab_cwd_path.clear();
+        self.save();
+        self.show_new_tab_cwd_path();
+    }
+
+    /// Put the saved path in the field, which keeps the keyboard.
+    fn show_new_tab_cwd_path(&mut self) {
+        let path = &self.settings.terminal.new_tab_cwd_path;
+        if self.new_tab_cwd_input.text != *path {
+            let focused = self.new_tab_cwd_input.focused;
+            self.new_tab_cwd_input = TextEdit::new(path);
+            self.new_tab_cwd_input.focused = focused;
         }
     }
 }

@@ -983,7 +983,8 @@ pub(super) fn host(s: &Workspace, index: usize, e: El) -> El {
 pub(super) fn server(s: &Workspace, id: HostId, e: El) -> El {
     let e = measured(s, Item::Server(id), e);
     if s.hosts.len() > 1 {
-        attach(e, Item::Server(id))
+        // Down a finger still scrolls icons that stand on several lines.
+        attach(e, Item::Server(id)).touch_drag_axis(true)
     } else {
         e
     }

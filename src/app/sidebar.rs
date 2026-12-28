@@ -198,6 +198,8 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
                     s.activate_host(index, tx);
                     tx.blur();
                 })
+                // A handle passes no long press on to the row around it.
+                .on_secondary_press(move |s: &mut Workspace, p, _| s.host_menu(index, (p.x, p.y)))
                 .child(host_glyph(
                     s,
                     format!("sidebar-host-icon:{index}"),

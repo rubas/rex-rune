@@ -3719,6 +3719,21 @@ fn top_and_sidebar_stay_on_the_session_its_last_tab_left() {
     }
 }
 
+/// Another order of the machines is another order of their rows, and a close goes by that one.
+#[test]
+fn moving_a_machine_moves_the_rows_a_close_goes_by() {
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    let on = ws.shown_rows(Instant::now()).remove(0);
+    ws.aim_screen(Some(on));
+    let rows = |ws: &Workspace| ws.terminal_list.screen_terminal.clone().unwrap().rows;
+    let before = rows(&ws);
+    let [first, second] = [0, 1].map(|i| ws.hosts[i].id);
+    ws.move_host(first, second, &mut rune::Tx::default());
+    assert_ne!(rows(&ws), before);
+    assert_eq!(rows(&ws), ws.shown_rows(Instant::now()));
+}
+
 /// The terminal on screen that moves, to Background or back, leaves the screen to the row
 /// below it, as its close would, before its host moves it. Another terminal's move leaves the
 /// screen alone.
