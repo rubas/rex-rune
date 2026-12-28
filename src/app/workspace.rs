@@ -366,6 +366,8 @@ pub struct Workspace {
     pub text_serial: u64,
     /// What Find a terminal's search found in each terminal's text, for the search typed last.
     pub text_memo: std::cell::RefCell<super::terminal_search::Memo>,
+    /// The command that finds terminals by topic, if `topic-search.json` names one.
+    pub topic_search: Option<rex_rune::topic_search::TopicSearch>,
     /// The find bar a matching line opens, once its terminal is on screen.
     pub pending_find: Option<super::terminal_search::PendingFind>,
     /// The order before tabs disappeared, until the next pin or host edit.
@@ -714,6 +716,7 @@ impl Workspace {
             voice: Default::default(),
             text_serial: 0,
             text_memo: Default::default(),
+            topic_search: None,
             pending_find: None,
             pins_before_close: None,
             project_launch: None,
@@ -4198,6 +4201,7 @@ impl Workspace {
         }
         if let Some(panel) = &panel {
             self.stop_text_reads(panel);
+            self.stop_topics(panel);
         }
         panel
     }
@@ -4351,6 +4355,7 @@ impl Workspace {
             return;
         }
         self.read_terminal_texts();
+        self.ask_topics();
         self.choose_initial_row(false);
     }
 
