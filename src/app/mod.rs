@@ -117,7 +117,9 @@ mod usage_events;
 mod voice_level;
 mod voice_note;
 
-use rex_rune::{connection::Options, settings::Settings, usage_log::UsageLog};
+use rex_rune::{
+    connection::Options, settings::Settings, topic_search::TopicSearch, usage_log::UsageLog,
+};
 use rune::{AppSpec, Cx, El, ResizeEdge, Tx, col, el, row};
 use std::time::Duration;
 use theme::*;
@@ -727,6 +729,11 @@ pub fn run(
             workspace.links.registration = links;
             workspace.usage_log = UsageLog::start(&workspace.settings_path);
             workspace.spoken = spoken::Spoken::start(&workspace.settings_path);
+            let window = workspace.handle.clone();
+            workspace.topic_search =
+                TopicSearch::start(&workspace.settings_path, move |id, outcome| {
+                    window.update(move |s, _| s.topics_answered(id, outcome));
+                });
             workspace.usage_log.note("rex_rune.start", []);
             workspace.clean_up_remote_files();
             workspace.sync_presence();

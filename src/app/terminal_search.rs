@@ -26,6 +26,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) mod topics;
+
 /// A search reads what terminals show from this many characters on: one letter is in nearly
 /// every terminal, and its lines would only push the names apart.
 pub const MIN_QUERY: usize = 2;

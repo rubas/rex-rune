@@ -640,7 +640,7 @@ the server confirms focus on the split.
 The machine filter and **Show Idle Tabs** change **Activity** only. The list by
 state always shows every connected machine and every tab, so
 `interface.hide_idle_tabs` has no effect there. **Find a terminal** searches
-everything in both views.
+everything in both views. You can also set up [search by topic](#search-by-topic) to find terminals by what they are about.
 
 Closing the sidebar brings back the toolbar tabs and session search. Commands
 offers **List tabs by state**, **List tabs by session** and **Show activity in sidebar** / **Show all tabs in sidebar**. By state saves `vertical_tabs: true` and `tabs_by_state: true`,
@@ -954,6 +954,36 @@ most pressing activity word. See [view ordering](parity-2026-11/M3.2-activity-by
 [chip display rules](parity-2026-11/M3.2-activity-chip.md),
 [background coverage](parity-2026-11/M3.2-status-sweep.md) and
 [session words](parity-2026-11/M3.2-session-words.md).
+
+### Search by topic
+
+Find a terminal (Ctrl K in By state or Focus) searches names and terminal text. With search by topic on, it also shows terminals under Related that fit your search by what they are about. It is off and runs nothing unless `topic-search.json` beside `workspace.json` names a command:
+
+```json
+{ "command": ["my-topic-search"] }
+```
+
+`command` is a program with its arguments, started directly without a shell. It can be `ssh` to another machine. Rex Rune reads `topic-search.json` when it starts. To turn it off, remove the file and restart Rex Rune.
+
+We don't include a search program or a service. You write or pick the command yourself. Every search sends it the titles of all open terminals and the last message of each. What it does with your terminal names and messages is up to that command.
+
+From three letters on, once you stop typing for 150 ms, we send the command one line of JSON on standard input:
+
+```json
+{"search":"plan for snow","terminals":[{"id":"…","blocks":["…"],"title":"Cabin","repo":"home/cabin","machine":"laptop","message":"The roof is ordered."}]}
+```
+
+`blocks` holds the Rex block IDs of the panes. `message` is the last message Rex Rune knows and may be missing.
+
+The command answers with JSON on standard output:
+
+```json
+{"terminals":[{"id":"…","score":0.8,"reason":"Get the cabin ready for winter."}],"note":"…"}
+```
+
+Return `id` unchanged. `score` is any number. Higher is better and we show the best five. `reason` is optional. We show it on the second line of the row with the words of the search marked. `note` is optional too. It adds one short line under the list, such as a limit that was reached.
+
+Rex Rune runs one search command at a time. A newer search stops the one before. We stop a run after 5 seconds. If the command fails, the list says "Topic search failed." and the rest of the search keeps working. Errors go to Rex Rune's standard error.
 
 ### Answer Stack
 

@@ -13,6 +13,8 @@ mod snooze_tests;
 mod steady_rows;
 #[path = "../own_tests/tab_names.rs"]
 mod tab_names;
+#[path = "../terminal_search/topics_tests.rs"]
+mod topics_tests;
 #[path = "../own_tests/watching.rs"]
 mod watching;
 use crate::app::panel::Entry;

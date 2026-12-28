@@ -896,10 +896,9 @@ fn close_tab(s: &mut Workspace, host: usize, session: &str, window: &str, tx: &m
     }
 }
 
-/// Find a terminal shows the machine, background session and first line of the task description.
-fn said(machine: &str, t: &Terminal) -> String {
+/// Find a terminal shows the machine, background session and `message`.
+fn said(machine: &str, t: &Terminal, message: Option<&str>) -> String {
     let background = t.background.then_some("Background");
-    let message = t.description().and_then(|m| m.lines().next());
     [Some(machine), background, message]
         .into_iter()
         .flatten()
@@ -1015,34 +1014,10 @@ impl Workspace {
         let mut rows: Vec<_> = listed
             .iter()
             .filter_map(|(section, Listed { host, terminal: t })| {
-                let (section, host) = (*section, *host);
-                let place = said(&self.settings.hosts[host].label, t);
-                let (word, tone, age) = match &t.wake {
-                    Some(wake) => (wake.clone(), muted(), None),
-                    None => {
-                        let (word, tone) = t.word.clone().unzip();
-                        (word.unwrap_or_default(), tone.unwrap_or_else(muted), t.age)
-                    }
-                };
-                let id = self.hosts[host].id;
-                let mut entry = Entry::new(
-                    t.name.clone(),
-                    word,
-                    section.label(),
-                    Intent::ActivityTab(NoteTarget {
-                        host: id,
-                        session: t.session.clone(),
-                        window: Some(t.window.clone()),
-                    }),
-                );
-                let key = matching::label_or_fields(query, &mut entry, &place)?;
-                entry.id = Some(format!("terminal:{}:{}", id.0, t.window).into());
-                entry.activity = Some(Presentation {
-                    icon: t.program.icon(),
-                    place,
-                    tone,
-                    elapsed: age.map(|age| elapsed(age, t.state.timed(), now)),
-                });
+                let mut entry = self.terminal_entry(section.label(), *host, t, None, now);
+                let place = entry.activity.take()?;
+                let key = matching::label_or_fields(query, &mut entry, &place.place)?;
+                entry.activity = Some(place);
                 Some((entry, key))
             })
             .collect();
@@ -1075,13 +1050,61 @@ impl Workspace {
                 _ => None,
             })
             .collect();
+        let listed: Vec<&Listed> = listed.iter().map(|(_, l)| l).collect();
         let rest = listed
             .iter()
-            .map(|(_, l)| l)
+            .copied()
             .filter(|l| !named.contains(&(self.hosts[l.host].id, l.terminal.window.as_str())));
         let lines = self.text_entries(query, rest);
-        entries.extend(lines);
+        let topics = self.topic_entries(query, &listed, &entries, now);
+        let (above, below) = if self.topics_below_lines() {
+            (lines, topics)
+        } else {
+            (topics, lines)
+        };
+        entries.extend(above);
+        entries.extend(below);
         entries
+    }
+
+    /// A terminal's row in the finder, under `group`. Its second line has `reason`, or else
+    /// the first line of its description.
+    pub(super) fn terminal_entry(
+        &self,
+        group: &'static str,
+        host: usize,
+        t: &Terminal,
+        reason: Option<&str>,
+        now: Instant,
+    ) -> Entry {
+        let message = reason.or_else(|| t.description().and_then(|m| m.lines().next()));
+        let (word, tone, age) = match &t.wake {
+            Some(wake) => (wake.clone(), muted(), None),
+            None => {
+                let (word, tone) = t.word.clone().unzip();
+                (word.unwrap_or_default(), tone.unwrap_or_else(muted), t.age)
+            }
+        };
+        let id = self.hosts[host].id;
+        let mut entry = Entry::new(
+            t.name.clone(),
+            word,
+            group,
+            Intent::ActivityTab(NoteTarget {
+                host: id,
+                session: t.session.clone(),
+                window: Some(t.window.clone()),
+            }),
+        );
+        entry.id = Some(format!("terminal:{}:{}", id.0, t.window).into());
+        entry.activity = Some(Presentation {
+            icon: t.program.icon(),
+            place: said(&self.settings.hosts[host].label, t, message),
+            marks: Vec::new(),
+            tone,
+            elapsed: age.map(|age| elapsed(age, t.state.timed(), now)),
+        });
+        entry
     }
 }
 
