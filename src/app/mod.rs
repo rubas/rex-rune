@@ -499,9 +499,8 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         ));
         changed = true;
     }
-    // Reveal the active tab after selection, resize, sidebar and window-button changes, when
-    // the scroll arrows come and take room from the strip, and again on the next frame once
-    // the strip has its new width.
+    // Reveal the active tab after selection, resize, sidebar and window-button changes, and
+    // again on the next frame once the strip has its new width.
     // A tab that moved within its session's order is revealed again where it now is.
     let reveal = (
         s.active_tab_places(),
@@ -509,7 +508,6 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         s.effective_sidebar_open(),
         s.bar_chips(),
         window_controls::widths(s),
-        s.tab_strip.overflows(),
     );
     let again = std::mem::take(&mut s.reveal_tab_again);
     if reveal != s.last_tab || again {
@@ -518,6 +516,18 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         }
         s.reveal_tab_again = reveal != s.last_tab;
         s.last_tab = reveal;
+        changed = true;
+    }
+    // The scroll arrows come a layout after the title that overflows the toolbar's tabs and
+    // cover what the strip ended with. Until then every tab was in view, so this undoes no
+    // scroll, and the sidebar's own list stays where it is.
+    let arrows = s.tab_strip.overflows();
+    let had_arrows = std::mem::replace(&mut s.tab_strip.had_arrows, arrows);
+    if arrows
+        && !had_arrows
+        && let Some((id, _)) = s.session_tab_place(false)
+    {
+        tx.scroll_into_view(id);
         changed = true;
     }
     changed |= s.reveal_slot_tabs(tx);

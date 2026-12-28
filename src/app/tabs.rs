@@ -251,7 +251,7 @@ impl Workspace {
         [self.active_tab_place(), toolbar]
     }
 
-    fn session_tab_place(&self, sidebar: bool) -> Option<(String, usize)> {
+    pub(super) fn session_tab_place(&self, sidebar: bool) -> Option<(String, usize)> {
         let model = self.model();
         let view = model.view()?;
         let session = model.selected.as_deref()?;

@@ -292,9 +292,8 @@ pub struct Workspace {
     #[cfg(test)]
     pub(super) url_opener_result: Option<fn() -> Result<(), super::platform::open::LaunchUrlError>>,
     /// (active tab positions, pane width, sidebar open, chips in the bar, what the window
-    /// buttons take of the bar's two ends, scroll arrows shown) when the active tab was last
-    /// revealed.
-    pub last_tab: (super::tabs::TabPlaces, i32, bool, u8, [i32; 2], bool),
+    /// buttons take of the bar's two ends) when the active tab was last revealed.
+    pub last_tab: (super::tabs::TabPlaces, i32, bool, u8, [i32; 2]),
     pub reveal_tab_again: bool,
     pub tab_strip: TabStrip,
     pub sidebar_fx: ScrollFx,
@@ -416,6 +415,8 @@ pub struct TabStrip {
     /// after that. A view reads it for the width the strip had before that view's layout.
     pub told: rune::Live<f32>,
     pub fade: [rune::Live<f32>; 2],
+    /// Whether the last poll found the tabs overflowing. Only the toolbar's strip keeps it.
+    pub had_arrows: bool,
 }
 
 impl Default for TabStrip {
@@ -428,6 +429,7 @@ impl Default for TabStrip {
             pos: rune::Live::new([0.; 2]),
             told: rune::Live::new(0.),
             fade: [rune::Live::new(0.35), rune::Live::new(1.)],
+            had_arrows: false,
         }
     }
 }
@@ -654,7 +656,7 @@ impl Workspace {
             opened_links: Vec::new(),
             #[cfg(test)]
             url_opener_result: None,
-            last_tab: ([None, None], 0, false, 0, [0; 2], false),
+            last_tab: ([None, None], 0, false, 0, [0; 2]),
             reveal_tab_again: false,
             tab_strip: TabStrip::default(),
             sidebar_fx: ScrollFx::default(),
