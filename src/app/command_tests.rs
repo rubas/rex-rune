@@ -1488,7 +1488,7 @@ fn app_commands_copy_the_version_and_open_the_issue_form() {
     perform(&mut rt, "app.report_issue");
     assert_eq!(
         rt.state.opened_links,
-        ["https://github.com/shuv1337/rex-rune/issues/new"]
+        ["https://github.com/rubas/rex-rune/issues/new"]
     );
     assert_eq!(rt.state.opened_links, [commands::issue_url()]);
     std::fs::remove_file(&rt.state.settings_path).ok();

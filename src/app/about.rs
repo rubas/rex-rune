@@ -10,7 +10,7 @@ use super::{
 use rex_rune::{connection::HostModel, format_version, settings::Host};
 use rune::{Align, El, col, row, text};
 
-pub const REPOSITORY: &str = "https://github.com/shuv1337/rex-rune";
+pub const REPOSITORY: &str = "https://github.com/rubas/rex-rune";
 /// Opens Settings → About.
 pub const ABOUT: &str = "client.about";
 /// Copies the version info and each host's kind and state, without names or addresses.
@@ -21,8 +21,23 @@ const BUILD_DATE: &str = env!("REX_BUILD_DATE");
 /// What stands in for a fact the server didn't give.
 const NOT_REPORTED: &str = "Not reported";
 
+/// The commit this build is from. A source archive names none, so its links go to the branch
+/// we ship from.
+fn revision() -> &'static str {
+    match COMMIT {
+        "unknown" => "terminal-sidebar",
+        commit => commit,
+    }
+}
+
+/// The merged changes up to this build. Our builds have no tag of their version.
 pub fn release_url() -> String {
-    format!("{REPOSITORY}/releases/tag/v{VERSION}")
+    format!("{REPOSITORY}/commits/{}", revision())
+}
+
+/// A file of the repository as it is in this build.
+pub fn file_url(path: &str) -> String {
+    format!("{REPOSITORY}/blob/{}/{path}", revision())
 }
 
 /// A connected host's server, as About and the copied reports name it.
@@ -386,7 +401,7 @@ pub fn section(s: &Workspace) -> El {
         (
             "about-repository",
             "Repository",
-            "github.com/shuv1337/rex-rune",
+            "github.com/rubas/rex-rune",
             "Open repository",
             REPOSITORY.to_owned(),
         ),
@@ -402,7 +417,7 @@ pub fn section(s: &Workspace) -> El {
             "License",
             "MIT",
             "Open license",
-            format!("{REPOSITORY}/blob/v{VERSION}/LICENSE"),
+            file_url("LICENSE"),
         ),
         (
             "about-issues",
@@ -484,9 +499,15 @@ mod tests {
             rex_rune::BUILD_CHANNEL,
             option_env!("REX_RUNE_CHANNEL").unwrap_or("source")
         );
+        // Our builds have no tag of their version, so the links name the commit.
+        let revision = revision();
         assert_eq!(
             release_url(),
-            format!("{REPOSITORY}/releases/tag/v{}", env!("CARGO_PKG_VERSION"))
+            format!("https://github.com/rubas/rex-rune/commits/{revision}")
+        );
+        assert_eq!(
+            file_url("README.md"),
+            format!("https://github.com/rubas/rex-rune/blob/{revision}/README.md")
         );
     }
 

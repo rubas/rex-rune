@@ -497,13 +497,6 @@ fn rex_help_opens_this_versions_guide_from_commands() {
         .expect("a Rex help row");
     assert!(entry.enabled, "help needs no connection");
     rt.update(|s, tx| s.perform(entry.action.clone(), tx));
-    assert_eq!(
-        rt.state.opened_links,
-        [format!(
-            "https://github.com/shuv1337/rex-rune/blob/v{}/README.md",
-            env!("CARGO_PKG_VERSION")
-        )]
-    );
     assert_eq!(rt.state.opened_links, [help::url()]);
     assert!(rt.state.panel.is_none(), "Commands closes");
     std::fs::remove_file(&rt.state.settings_path).ok();

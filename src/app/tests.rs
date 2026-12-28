@@ -2361,11 +2361,7 @@ fn about_is_keyboard_reachable_and_opens_links_and_copies_details() {
         vec![
             super::about::REPOSITORY.to_owned(),
             super::about::release_url(),
-            format!(
-                "{}/blob/v{}/LICENSE",
-                super::about::REPOSITORY,
-                env!("CARGO_PKG_VERSION")
-            ),
+            super::about::file_url("LICENSE"),
             format!("{}/issues", super::about::REPOSITORY),
         ]
     );

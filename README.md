@@ -19,26 +19,11 @@ with, endorsed by or supported by Superlogical or the Rex authors.
 Rex Rune is a desktop client, not a Rex server: every method installs only the
 client, launcher and icons, never the `rex` server.
 
-The Linux packages below are upstream's (`shuv1337/rex-rune`) and don't have the
-features in [Our own app](docs/fork.md). Ours are the `by-state-` prereleases on
-the [releases page](https://github.com/rubas/rex-rune/releases). See
-[Our releases](docs/releases.md#our-releases). The updater reads upstream's
-releases too, so **Update now** replaces our build with upstream's.
-
-- **Linux.** Arch and Omarchy: `sudo pacman -Syu rex-rune-bin` after the one-time
-  [repository and key setup](docs/install.md#arch-linux-and-omarchy-pacman).
-  Fedora, Enterprise Linux 10 and openSUSE can use the [signed RPM repository](docs/install.md#signed-rpm-repository)
-  once the first RPM release is published. After setup, run `sudo dnf install rex-rune`
-  or `sudo zypper install rex-rune`.
-  Other glibc 2.39+ systems use the signed installer:
-  `curl --proto '=https' --tlsv1.2 -fsSL https://github.com/shuv1337/rex-rune/releases/latest/download/install.sh | sh`.
-  Releases after 0.21.0 add x86_64 and aarch64 [AppImages](docs/install.md#appimage)
-  for immutable desktops such as Bazzite and Fedora Kinoite (no root or `rpm-ostree`
-  layering; Gear Lever adds them to the menu). Starting with the release after 0.22.0
-  they are built on Ubuntu 22.04 and need only glibc 2.35. The installer needs no root
-  there either.
-  `.deb`, tarball, signatures and uninstall are in
-  [Installing Rex Rune](docs/install.md).
+- **Linux.** Our packages are the `by-state-` prereleases on the
+  [releases page](https://github.com/rubas/rex-rune/releases). See
+  [Our releases](docs/releases.md#our-releases). The updater still reads
+  upstream's releases (`shuv1337/rex-rune`), so **Update now** replaces our
+  build with upstream's.
 - **macOS: source build only.** Build with the Xcode command-line tools and Zig;
   an optional local ad-hoc `Rex Rune.app` wrapper enables notifications. See
   [macOS](docs/building.md#macos).
@@ -217,7 +202,7 @@ Published binaries are Linux-only.
 
 | Area | Linux | macOS |
 | --- | --- | --- |
-| Published builds | Stable x86_64 and aarch64 binaries, [latest release](https://github.com/shuv1337/rex-rune/releases/latest); pacman, `.deb`, `.rpm`, tarball, `install.sh` | Source only; no release, installer or notarization |
+| Published builds | x86_64 and aarch64 packages as [prereleases](https://github.com/rubas/rex-rune/releases) | Source only; no release, installer or notarization |
 | Native UI and input | Exercised with private X11 and Wayland fixtures, not every desktop, compositor or input method | Title row and window checked by hand on macOS 27 Apple silicon; physical Option, dead keys and Finder-started acceptance not checked |
 | Server attachment | Unix socket, HTTPS/WSS and SSH hosts | Local socket, HTTPS/WSS and SSH hosts checked from source builds |
 | Links and folders | `xdg-open` and the file manager | `open` and Finder |
