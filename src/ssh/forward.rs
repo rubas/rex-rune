@@ -262,9 +262,16 @@ async fn monitor(
 }
 
 async fn listener_ready(child: &Group, local: u16) -> bool {
-    match crate::platform::listener::owns_loopback_listener(child.0.id(), local) {
-        Some(owned) => owned,
-        None => {
+    let pid = child.0.id();
+    // Off the host's one thread, which carries its terminals: reading Linux's table of
+    // sockets takes 14 ms on a machine with a large one, at every poll until SSH is in.
+    let owned = tokio::task::spawn_blocking(move || {
+        crate::platform::listener::owns_loopback_listener(pid, local)
+    });
+    match owned.await {
+        Ok(Some(owned)) => owned,
+        Err(_) => false,
+        Ok(None) => {
             if matches!(
                 timeout(POLL, TcpStream::connect((LOOPBACK, local))).await,
                 Ok(Ok(_))
