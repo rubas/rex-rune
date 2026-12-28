@@ -319,7 +319,11 @@ fn leaving_the_window_ends_a_host_drag_and_a_release_out_there_moves_nothing() {
     // last point seen inside, here a valid gap.
     for polled in [false, true] {
         let (ws, sent) = hosts(3);
-        let mut rt = runtime(ws);
+        let mut rt = if polled {
+            polled_runtime(ws)
+        } else {
+            runtime(ws)
+        };
         settle(&mut rt);
         quiet_start(&sent);
         let from = at(&rt, "host-label:0", 0.3, 0.5);
@@ -328,16 +332,10 @@ fn leaving_the_window_ends_a_host_drag_and_a_release_out_there_moves_nothing() {
         motion(&mut rt, to);
         assert!(has(&rt, "drag-insertion"), "polled={polled}");
         // Inside the window the app's poll leaves the drag alone.
-        rt.update(|s, tx| {
-            crate::app::poll(s, 0., tx);
-        });
         frame(&mut rt);
         assert!(has(&rt, "drag-insertion"), "polled={polled}");
         rt.pointer_leave();
         if polled {
-            rt.update(|s, tx| {
-                crate::app::poll(s, 0., tx);
-            });
             frame(&mut rt);
             assert!(rt.state.rearrange.gesture.is_none());
             assert!(!has(&rt, "drag-insertion"), "the cue goes with the pointer");

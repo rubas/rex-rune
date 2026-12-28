@@ -1039,7 +1039,7 @@ fn run_quietly(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool
             let cwd = args["cwd"]
                 .as_str()
                 .and_then(rex_rune::settings::terminal::sanitize_new_tab_cwd);
-            s.new_tab_on_screen(cwd, tx);
+            s.new_tab_on_screen(cwd);
         }
         Handler::NextTab => s.step_slot_tab(1, tx),
         Handler::PreviousTab => s.step_slot_tab(-1, tx),
