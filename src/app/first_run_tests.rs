@@ -289,6 +289,7 @@ fn a_launch_that_names_a_server_shows_the_failure() {
         endpoint: "unix:///nonexistent/rex-first-run-saved.sock".into(),
         remote_control: false,
         prompts: true,
+        pause_retries: false,
         collapsed: false,
         icon: None,
         session_directory: None,

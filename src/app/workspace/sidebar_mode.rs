@@ -15,6 +15,16 @@ impl Workspace {
                 == rex_rune::settings::interface::SidebarMode::Focus
     }
 
+    /// Whether typing goes to the rail's "Filter sessions". Hidden with the rail, the field
+    /// keeps its flag, because Rune only writes back to fields that are drawn.
+    pub fn typing_in_rail_filter(&self) -> bool {
+        self.focus_rail_filter.focused
+            && self.effective_sidebar_open()
+            && !self.by_state()
+            && self.settings.interface.sidebar_mode
+                == rex_rune::settings::interface::SidebarMode::Focus
+    }
+
     /// Switch the docked sidebar between Focus and Minimal modes and persist.
     pub fn set_sidebar_mode(&mut self, mode: rex_rune::settings::interface::SidebarMode) {
         self.clear_focus_history_walk();

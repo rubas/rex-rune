@@ -246,6 +246,31 @@ impl AppLinks {
     }
 }
 
+/// How this client answers OSC 52 clipboard read queries (`ESC ] 52 ; <sel> ; ?`) from
+/// terminal programs. Off until the person turns it on, and an unknown value is off too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardReadAccess {
+    Allow,
+    Ask,
+    #[default]
+    #[serde(other)]
+    Deny,
+}
+
+impl ClipboardReadAccess {
+    /// In the order the control lists them.
+    pub const ALL: [Self; 3] = [Self::Deny, Self::Ask, Self::Allow];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ask => "Ask",
+            Self::Allow => "Allow",
+            Self::Deny => "Deny",
+        }
+    }
+}
+
 /// Where a new tab's terminal starts when opened without an explicit `cwd` argument. A
 /// value this version doesn't know reads as Inherit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -360,6 +385,9 @@ pub struct TerminalConfig {
         deserialize_with = "deserialize_optional_string"
     )]
     pub new_tab_cwd_path: String,
+    /// Whether terminal programs may read the clipboard via OSC 52 queries.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub clipboard_read: ClipboardReadAccess,
 }
 fn is_true(value: &bool) -> bool {
     *value
@@ -448,6 +476,7 @@ impl Default for TerminalConfig {
             scroll_multiplier: DEFAULT_SCROLL_MULTIPLIER,
             new_tab_cwd: NewTabCwd::default(),
             new_tab_cwd_path: String::new(),
+            clipboard_read: ClipboardReadAccess::default(),
         }
     }
 }
@@ -554,6 +583,7 @@ mod tests {
                     scroll_multiplier: 1.75,
                     new_tab_cwd: NewTabCwd::Custom,
                     new_tab_cwd_path: "/srv/app".into(),
+                    clipboard_read: ClipboardReadAccess::Allow,
                     font: Default::default(),
                 };
                 Settings {
@@ -946,5 +976,56 @@ mod tests {
         assert_eq!(blank.terminal.new_tab_cwd, NewTabCwd::Custom);
         assert!(blank.terminal.new_tab_cwd_path.is_empty());
         assert_eq!(blank.terminal.custom_new_tab_cwd(), None);
+    }
+
+    #[test]
+    fn clipboard_read_defaults_to_deny_omits_default_and_maps_unknown_to_deny() {
+        let old: Settings = serde_json::from_str(r#"{"terminal": {}}"#).unwrap();
+        assert_eq!(old.terminal.clipboard_read, ClipboardReadAccess::Deny);
+        let saved = serde_json::to_value(&old).unwrap();
+        assert!(
+            saved["terminal"].get("clipboard_read").is_none(),
+            "default Deny is omitted from serialized JSON"
+        );
+
+        for raw in [
+            r#"{"terminal": {"clipboard_read": "always"}}"#,
+            r#"{"terminal": {"clipboard_read": "auto"}}"#,
+            r#"{"terminal": {"clipboard_read": "future_mode"}}"#,
+        ] {
+            let unknown: Settings = serde_json::from_str(raw).unwrap();
+            assert_eq!(
+                unknown.terminal.clipboard_read,
+                ClipboardReadAccess::Deny,
+                "unknown values must fall back to Deny: {raw}"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for (choice, wire) in [
+            (ClipboardReadAccess::Allow, "allow"),
+            (ClipboardReadAccess::Ask, "ask"),
+        ] {
+            let mut settings = Settings::default();
+            settings.terminal.clipboard_read = choice;
+            let saved = serde_json::to_value(&settings).unwrap();
+            assert_eq!(saved["terminal"]["clipboard_read"], wire);
+            settings.save(&path).unwrap();
+            assert_eq!(
+                Settings::load(&path).unwrap().terminal.clipboard_read,
+                choice
+            );
+        }
+
+        // Explicit "deny" in JSON round-trips to Deny and omits on save.
+        let explicit_deny: Settings =
+            serde_json::from_str(r#"{"terminal": {"clipboard_read": "deny"}}"#).unwrap();
+        assert_eq!(
+            explicit_deny.terminal.clipboard_read,
+            ClipboardReadAccess::Deny
+        );
+        let saved = serde_json::to_value(&explicit_deny).unwrap();
+        assert!(saved["terminal"].get("clipboard_read").is_none());
     }
 }

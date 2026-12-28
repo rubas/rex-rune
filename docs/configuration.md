@@ -65,7 +65,9 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
 - saved hosts (label, endpoint, optional default shell and their other choices, an optional
   `session_directory` that new sessions on the host start their first terminal in, and an
   optional `icon` for the list by state: `laptop`, `monitor`, `server` or `cloud`,
-  a hard drive otherwise);
+  a hard drive otherwise). `pause_retries` is `true` on an `ssh://` host that connects only
+  when you press Retry, for hardware keys that need a touch, and is omitted otherwise; see
+  [Pause automatic retries](hosts.md#pause-automatic-retries);
 - tab position (`vertical_tabs`, with `tabs_by_state` for By state; a client that predates
   By state reads that as Sidebar), the sections By state folds (`needs_you_folded`,
   `ready_folded`) or opens (`running_open`, `watching_open`), pane density (`pane_density`: `"compact"` or
@@ -189,7 +191,8 @@ these pages:
   count, tab fill, close confirmation, download folder and notice corner.
 - **Terminal**: font picker, style, size, Advanced font settings and ordered
   fallbacks, pane padding, theme, cursor, selection, sequence hints, each host's
-  default shell, new tab working directory and generated titles.
+  default shell, new tab working directory, generated titles and clipboard read
+  permissions.
 - **Shortcuts**, **Integrations** (Rex's skill and hooks for coding agents on this
   machine), **Notifications** (activity in tabs, desktop notifications, optional
   sounds and which program changes notify), **Remote Hosts** (saved hosts,
@@ -994,7 +997,13 @@ selection and clipboard](terminal.md#selection-and-local-history); both default 
 **Shift+middle-click paste** (`terminal.shift_middle_click_paste`, off by default and
 saved only when on) appears under Primary selection while that is on, and lets
 Shift+middle-click paste the primary selection into a program that tracks the
-mouse. Turning Primary selection off disables it but keeps the choice. Selection
+mouse. Turning Primary selection off disables it but keeps the choice.
+**Clipboard read access** (Settings → Terminal → Permissions,
+`terminal.clipboard_read`, default `"deny"` and omitted from `workspace.json` at
+the default; other values `"ask"` and `"allow"`, with unknown values falling
+back to `"deny"`) controls whether live programs in the focused, owned terminal
+pane may read the clipboard over OSC 52 ([Clipboard
+(OSC 52)](terminal.md#clipboard-osc-52)). Selection
 foreground/background each offer Theme, Cell foreground and Cell background; equal
 cell-derived colours use the cell's other colour for legibility. Rounded corners
 are opt-in, preserving existing square selections. **Show key sequence hints**

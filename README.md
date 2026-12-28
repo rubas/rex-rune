@@ -123,7 +123,8 @@ releases too, so **Update now** replaces our build with upstream's.
   GiB up don't open this way. **Download file…** saves them.
 - **Selection and clipboard.** Word and line selection, drag autoscroll, Shift
   selection over mouse-reporting programs, copy on selection, opt-in PRIMARY
-  ownership and focused-pane OSC 52 copies that never answer reads.
+  ownership, focused-pane OSC 52 copies and opt-in OSC 52 clipboard reads
+  (off by default, in Settings → Terminal → Permissions).
 - **Paths and uploads.** **Insert path…** and **Go to directory…** browse the
   terminal's machine and paste a quoted path, or `cd <path>`, without Enter;
   drop or paste files to upload them (API 11+).

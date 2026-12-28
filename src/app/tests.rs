@@ -16,8 +16,12 @@ mod alternate_scroll_tests;
 mod answer_stack_tests;
 #[path = "bindings_integration_tests.rs"]
 mod bindings_integration_tests;
+#[path = "block_ui_tests.rs"]
+mod block_ui_tests;
 #[path = "blur_tests.rs"]
 mod blur_tests;
+#[path = "clipboard_read_tests.rs"]
+mod clipboard_read_tests;
 #[path = "close_if_program_tests.rs"]
 mod close_if_program_tests;
 #[path = "command_tests.rs"]
@@ -88,6 +92,8 @@ mod pane_header_icon_tests;
 mod pane_header_tests;
 #[path = "pane_verb_tests.rs"]
 mod pane_verb_tests;
+#[path = "pause_retries_tests.rs"]
+mod pause_retries_tests;
 #[path = "polish_tests.rs"]
 mod polish_tests;
 #[path = "ports_tests.rs"]
@@ -233,6 +239,7 @@ fn workspace_before_focus(count: usize) -> Workspace {
                 },
                 remote_control: false,
                 prompts: true,
+                pause_retries: false,
                 collapsed: false,
                 shell: None,
                 session_directory: None,
@@ -6006,9 +6013,11 @@ fn another_machine_takes_a_user_and_connects_over_ssh() {
     );
 
     rt.state.panel.as_mut().unwrap().inputs[2] = rune::TextEdit::new("");
+    click(&mut rt, "pause-retries");
     click(&mut rt, "save-form");
     assert!(rt.state.panel.is_none());
     let host = &rt.state.settings.hosts[1];
+    assert!(host.pauses_retries());
     assert_eq!(host.label, "box");
     assert_eq!(host.endpoint, "ssh://admin@box.tail1234.ts.net");
     assert_eq!(rt.state.active, 1);

@@ -153,6 +153,7 @@ fn the_page_is_headed_cards_in_order_with_a_preview_in_three_of_them() {
         expected.push("Links");
     }
     expected.push("Path browser");
+    expected.push("Permissions");
     assert_eq!(names, expected);
     // Each preview is the first row of its card: under its heading, inside the page, an
     // image to assistive technology and never a control.

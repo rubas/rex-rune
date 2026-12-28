@@ -121,8 +121,51 @@ and on a private Wayland compositor, and through a private `ssh://` login).
 - The selections `c`, `p` and `s` (and an empty one) all go to the clipboard; the
   primary selection is never set. The server drops a target of several letters
   such as `cp`.
-- Read requests (`?`) are never answered, so a remote program can't read your
-  clipboard.
+- **Clipboard read access (`?`)** is controlled by Settings → Terminal →
+  Permissions → **Clipboard read access** (`terminal.clipboard_read`): **Deny**
+  (the default, omitted from `workspace.json`), **Ask** or **Allow**. Unknown
+  values fall back to **Deny**.
+  - Only live post-snapshot 7-bit OSC 52 queries (`ESC ] 52 ; <sel> ; ? (BEL | ESC \\)`)
+    are scanned. Snapshot restores never trigger a read, 8-bit C1 sequences
+    (`0x9d`/`0x9c`) and queries inside DCS/APC/PM/SOS strings are ignored, and
+    only selectors `""`, `c`, `s` and `p` are accepted (cut-buffers `0`–`7`, `q`
+    and multi-letter targets such as `cp` are dropped).
+  - A query is eligible only from the focused, live, owned pane of the selected
+    session on the active host while the Rex window has keyboard focus, no tab
+    switch is on its way and no dialog, Answer Stack, Quick Preview, page,
+    question, copy mode, find bar, sidebar filter, shortcut recorder or pointer
+    drag is active. A reply still on its way ends as soon as one of them opens;
+    if part of it is already written, only the end of its sequence follows.
+    Only Rex's own terminals can ask, never a pane that a plugin draws.
+    Ineligible panes and global **Deny** drop the query silently with zero
+    clipboard reads and zero PTY writes.
+  - Under **Ask**, a modal dialog names the saved host, the session and the
+    labels of tab and pane, but never the terminal's title, its program or its
+    directory, which the program chooses itself. It warns that the clipboard may contain passwords or private text
+    without previewing its contents, focuses **Deny** as the safe default and
+    guards **Allow** for 300 ms. Only a click presses **Allow**, because a program
+    can ask while someone types and Tab and Enter may be meant for the shell. Pressing **Deny**, Escape or clicking the scrim
+    sends an empty OSC 52 reply (`ESC ] 52 ; <sel> ; <term>`) if the pane is
+    still eligible so programs such as Neovim unblock immediately without
+    receiving clipboard data, and starts a 10-second per-pane cooldown. Window
+    blur, pane close, tab/session/host switch, changing the setting to **Deny**
+    or a 30-second timeout auto-dismiss the modal with zero PTY writes and start
+    the same 10-second cooldown.
+  - Under **Allow**, each pane is rate-limited to a burst of 4 reads refilling
+    at 1 per 250 ms.
+  - The clipboard is never pre-read before approval, and eligibility, connection
+    epoch, stream epoch, restore generation and pane identity are re-verified
+    both after the asynchronous clipboard read and on the host worker before
+    writing. Replies are standard RFC 4648 base64 (printable ASCII, no newlines)
+    sent via `com.superlogical.terminal.write`, chunked to the server's message
+    limit while fencing pipelined terminal input so keystrokes never interleave,
+    without claiming pane ownership or retrying on transport error.
+  - Clipboard text over 1 MiB is refused with a notice rather than truncated.
+  - Selector `p` reads the desktop PRIMARY selection only when **Primary
+    selection** is enabled (and labels the prompt "primary selection"); otherwise
+    it is silently dropped and never falls back to the system clipboard.
+  - Remote control (`client.perform`) and server config actions cannot read the
+    clipboard or change `terminal.clipboard_read`.
 - The server drops, without any event or notice here, a payload that is not valid
   base64, is empty or is not UTF-8 text, and a very large one: 6,000,000 bytes
   arrived and 6,291,456 did not in the server used for the check; the exact

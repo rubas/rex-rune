@@ -14,6 +14,7 @@ impl HostConnection {
                 block: None,
                 theme: None,
                 ssh_auth_sock: None,
+                auto_retry: AutoRetry::On,
                 prompts_enabled: false,
                 max_api_revision: transport::API_REVISION,
                 dial: transport::DialContext::direct(),

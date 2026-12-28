@@ -247,23 +247,21 @@ fn view_changed() -> Value {
 }
 
 #[tokio::test]
-async fn a_plugin_that_is_back_is_asked_for_its_title_again() {
+async fn a_plugin_that_is_down_is_asked_for_its_title_once_it_is_back() {
     let notes = || block("notes", NOTES, json!(["terminal"]));
     let mut down = notes();
     down["availability"] = json!({"state":"unavailable","reason":"plugin_failed"});
-    let answers = move |method: &str, before: usize| match method {
-        "demo.notes.title" => Some([json!({}), json!({"title":"Groceries"})][before].clone()),
+    let answers = move |method: &str, _: usize| match method {
+        "demo.notes.title" => Some(json!({"title":"Groceries"})),
         "session.attach" => Some(relaid(vec![notes()])),
         _ => None,
     };
     let (host, asked, events) = serving(57, vec![down], answers).await;
-    let titles = || {
-        let asked = asked.lock().unwrap();
-        asked.iter().filter(|a| a.0 == "demo.notes.title").count()
-    };
-    until(&host, |_| titles() == 1).await;
     events.send(view_changed()).unwrap();
     until(&host, |m| m.title("notes") == Some("Groceries")).await;
+    let asked = asked.lock().unwrap();
+    let nth = |method: &str| asked.iter().position(|a| a.0 == method);
+    assert!(nth("session.attach") < nth("demo.notes.title"));
 }
 
 #[tokio::test]
@@ -493,13 +491,20 @@ async fn churned(seed: u64) {
         let ids = left.iter().filter_map(|b| b["block_id"].as_str());
         ids.filter(|id| keep(id)).map(str::to_owned).collect()
     };
-    let (all, drawn) = (ids(&|_| true), ids(&|id| made(id).1.contains(&"terminal")));
+    // One that is down at the end has a stream only if it opened before.
+    let up = |id: &str| {
+        let mut blocks = left.iter();
+        blocks.any(|b| b["block_id"] == id && b["availability"].is_null())
+    };
+    let all = ids(&|_| true);
+    let drawn = ids(&|id| made(id).1.contains(&"terminal") && up(id));
     let state = |m: &HostModel| {
         let shown = m.views.get(SESSION).map(|v| {
             let blocks = blocks::all(v).filter_map(|b| b.block_id.clone());
             blocks.collect::<HashSet<_>>()
         });
-        let panes: HashSet<_> = m.terminals.keys().cloned().collect();
+        let panes = m.terminals.keys().filter(|id| up(id));
+        let panes: HashSet<_> = panes.cloned().collect();
         (m.activity.contains_key("front"), shown, panes)
     };
     let end = (true, Some(all), drawn);

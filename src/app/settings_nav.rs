@@ -84,7 +84,7 @@ fn keywords(page: Page) -> &'static str {
                 "active host connection version build process listeners tailscale tailnet sign in sign out members login pair pairing device qr"
             }
             SettingsSection::Terminal => {
-                "font shell text padding scroll speed wheel touchpad multiplier scrolling new tab working directory cwd home"
+                "font shell text padding scroll speed wheel touchpad multiplier scrolling new tab working directory cwd home permissions clipboard read access"
             }
             SettingsSection::Shortcuts => "keys keyboard bindings keymap hotkeys",
             SettingsSection::Integrations => {

@@ -141,6 +141,8 @@ pub struct Term {
     pending_copy_yank: Option<CopyYank>,
     /// Last delivered `(epoch, revision)` so each yank is copied at most once.
     last_copy_yank: Option<(u64, u64)>,
+    /// Pending live post-snapshot OSC 52 clipboard read query taken from `Model::clipboard_read`.
+    pending_clipboard_read: Option<rex_rune::terminal::osc52::Osc52Query>,
     /// Defense-in-depth: a script prompt or session inspector can block direct PTY input.
     pub panel_blocks_input: bool,
     /// Opt-in Mosh-style speculative local echo state (render-only overlay).
@@ -396,6 +398,7 @@ impl Term {
             copy_ended_epoch,
             pending_copy_yank: None,
             last_copy_yank: None,
+            pending_clipboard_read: None,
             panel_blocks_input: false,
             local_echo: local_echo::Predictor::default(),
             local_echo_mode: LocalEcho::Off,
@@ -407,7 +410,24 @@ impl Term {
         }
     }
 
+    #[cfg(test)]
+    pub fn local_echo_mode(&self) -> LocalEcho {
+        self.local_echo_mode
+    }
+
+    /// Only Rex's own terminals echo locally: a plugin draws what it likes for a key.
     pub fn set_local_echo(&mut self, mode: LocalEcho) {
+        let mode = if self
+            .connection
+            .model
+            .lock()
+            .expect("terminal model")
+            .terminal_creator
+        {
+            mode
+        } else {
+            LocalEcho::Off
+        };
         if self.local_echo_mode != mode {
             self.local_echo_mode = mode;
             let model = self.connection.model.lock().expect("terminal model");
@@ -479,6 +499,7 @@ impl Term {
             notice,
             copy_yank,
             copy_ended_epoch,
+            clipboard_read,
             stream_epoch,
             live,
             owner,
@@ -492,8 +513,9 @@ impl Term {
                 model.notice.take(),
                 model.copy_yank.take(),
                 model.copy_ended_epoch,
+                model.clipboard_read.take(),
                 model.stream_epoch,
-                model.connected && model.control_connected,
+                model.connected && model.control_connected && !model.unavailable,
                 model.owner,
                 model.control_connected,
                 model.control_epoch,
@@ -520,8 +542,13 @@ impl Term {
             self.copy_mode_active = None;
             self.reset_wheel_scroll();
             self.pending_copy_yank = None;
+            self.pending_clipboard_read = None;
             self.pressed_link = None;
             self.restore_generation = generation;
+        } else if !live {
+            self.pending_clipboard_read = None;
+        } else if clipboard_read.is_some() {
+            self.pending_clipboard_read = clipboard_read;
         }
         if self
             .copy_mode_active
@@ -836,7 +863,8 @@ impl Term {
                 now.saturating_duration_since(since) < rex_rune::connection::OPENING_GRACE
             });
         Status {
-            live: m.connected && m.control_connected,
+            // A block that is starting or down takes no input, even while its stream is open.
+            live: m.connected && m.control_connected && !m.unavailable,
             opening,
             owner: m.owner,
             claiming: !m.owner
@@ -1173,6 +1201,10 @@ impl Term {
         }
         self.last_copy_yank = Some((yank.epoch, yank.revision));
         Some(yank)
+    }
+
+    pub fn take_clipboard_read(&mut self) -> Option<rex_rune::terminal::osc52::Osc52Query> {
+        self.pending_clipboard_read.take()
     }
 
     pub fn visible_rows(&self, cell: (f32, f32)) -> usize {

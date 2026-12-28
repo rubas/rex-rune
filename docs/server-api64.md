@@ -19,7 +19,7 @@ client that offered less.
 
 | API | Server change | Rex Rune |
 | --- | --- | --- |
-| 42 | A block can carry `availability`: its state, reason, message and next try. `block_availability_changed` reports it. | Shown on the pane. The view that follows each change carries the same member, so the event needs no code. |
+| 42 | A block can carry `availability`: its state, reason, message and next try. `block_availability_changed` reports it. | Shown on the pane, which gets no request and no input meanwhile (see below). The view that follows each change carries the same member, so the event needs no code. |
 | 43 | `block_creator.list` names each creator's plugin and its `availability`. `block_creators_changed` reports a new list. | Decoded. |
 | 44 | `server.status` lists block plugins, and `server.plugin_restart` restarts one. | Decoded, not offered. |
 | 45 | A block to create can name the host it runs on. | Not sent. |
@@ -33,6 +33,23 @@ client that offered less.
 | 57 | A running server turns off what a new device policy disallows. | No change in the messages. |
 | 58, 59 | Flavors list the item types they `open`, and `session.open_items` opens a file by its type. | Not used. |
 | 60 to 63 | The viewer opens any file and steps through several, `pwd` works on blocks with a terminal UI, and a script can ask the file browser for its selection. | `pwd` gives the folder of a file browser. |
+
+## While a plugin is starting or down
+
+Rex holds a call to a block that is `starting` until the block is up, and refuses
+one to a block in any other state. The host connection waits for the answer to
+several of them and takes eight silent seconds for a dead connection, so a slow
+plugin could cost every pane of the host. While a block has an `availability`,
+its pane therefore gets no ticket request, claim, size, theme, Reset, Clear or
+input. An open stream is kept and nothing offers to reconnect it.
+
+When the layout leaves `availability` out again, a pane without a stream
+connects at once, and the size and theme are sent again because the program
+behind the block may be a new one. Input is never replayed.
+
+Local echo and clipboard reads (OSC 52) stay with Rex's own terminals, whatever
+their settings say. The tests are in `src/connection/block_ui_tests.rs` and
+`src/app/block_ui_tests.rs`.
 
 ## What a higher revision changes for ordinary sessions
 

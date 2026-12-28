@@ -14,7 +14,7 @@ use super::{
     tab_icons,
     term::{self, CursorLook, GridLook, Metrics, MouseGesture},
     theme::*,
-    widgets::{Pill, glyph, pill},
+    widgets::{Pill, glyph, offline_word, pill},
     workspace::{DividerDrag, Workspace},
 };
 use rex_rune::{
@@ -406,20 +406,42 @@ fn strip_in(s: &Workspace, cx: SlotCtx<'_>, block: &str, width: f32, m: &Metrics
     if !status.shows_strip() {
         return None;
     }
+    let tone = rgb(palette().warning_on_chip);
+    // Rex brings the block back by itself. Retry would drop a stream that may still be good.
+    let availability = cx.model.block(block).and_then(|b| b.availability.as_ref());
+    if status.control
+        && let Some(a) = availability
+    {
+        // The pane itself says why a block is down.
+        return (a.state == "starting").then(|| {
+            row().key("strip").center_y().child(
+                text("Starting · input paused")
+                    .font(medium(11.5))
+                    .color(tone)
+                    .truncate(),
+            )
+        });
+    }
     let hidden = t.hidden_rows(m.cell);
-    let mut reason = "Reconnecting · input paused".to_owned();
+    let mut reason = if cx.model.awaits_retry() {
+        "Automatic retries paused · input paused"
+    } else {
+        "Reconnecting · input paused"
+    }
+    .to_owned();
     if hidden > 0 {
         reason.push_str(&format!(
             " · {hidden} row{} hidden",
             if hidden == 1 { "" } else { "s" }
         ));
     }
-    let help = if status.status.is_empty() {
+    let help = if cx.model.awaits_retry() {
+        format!("{reason} · {}", cx.model.status_line())
+    } else if status.status.is_empty() {
         reason.clone()
     } else {
         format!("{reason} · {}", status.status)
     };
-    let tone = rgb(palette().warning_on_chip);
     let retry = row()
         .key(format!("strip-action:{block}"))
         .role("button")
@@ -1198,7 +1220,7 @@ fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
             match s.slot_state(slot).unwrap_or(SlotState::Vacant) {
                 SlotState::Offline => (
                     "Host unavailable",
-                    cx.model.status.clone(),
+                    cx.model.status_line(),
                     (Intent::RetryHost(host), "Retry connection"),
                     None,
                 ),
@@ -1298,7 +1320,7 @@ fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
     let (title, detail, label, intent) = if !model.connected {
         (
             unavailable.as_str(),
-            model.status.clone(),
+            model.status_line(),
             "Retry connection",
             Intent::Retry,
         )
@@ -1832,7 +1854,13 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
     let (tabs, tab_minimum) = super::tab_rail::slot_tabs(s, cx, id);
     let reconnecting = !cx.model.connected && width >= 202.;
     let extra = if reconnecting {
-        rune::text::measure("Reconnecting", &[], medium(11.5), None).0 + 3.
+        rune::text::measure(
+            offline_word(cx.model, "Reconnecting"),
+            &[],
+            medium(11.5),
+            None,
+        )
+        .0 + 3.
     } else if merged.is_some() {
         // Three pane actions, or four with Zoom slot, and the divider precede the slot controls.
         pane_header::action_width(3 + usize::from(s.slot_can_zoom(Some(id))))
@@ -2034,7 +2062,7 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
     };
     let header = header
         .children(reconnecting.then(|| {
-            text("Reconnecting")
+            text(offline_word(cx.model, "Reconnecting"))
                 .font(medium(11.5))
                 .color(rgb(p.warning_on_chip))
         }))

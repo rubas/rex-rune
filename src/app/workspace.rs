@@ -11,7 +11,8 @@ use super::{
 };
 use rex_rune::{
     connection::{
-        Command, HostCommand, HostConnection, HostModel, HumanClose, NewSession, Options, OwnMode,
+        AutoRetry, Command, HostCommand, HostConnection, HostModel, HumanClose, NewSession,
+        Options, OwnMode, blocks,
         quiet_close::{self, Closing},
         session_close::{self, Blocks},
     },
@@ -166,6 +167,7 @@ pub struct Workspace {
     /// Rune's wheel precision lock is window-scoped.
     pub(super) last_ticked_wheel: Option<(f64, f32)>,
     pub panel: Option<Panel>,
+    pub clipboard_read: super::clipboard_read::State,
     pub(super) ports_watch: Option<super::ports::Watch>,
     pub(super) program_resume_watch: Option<super::program_resume::Watch>,
     pub(super) pairing_watch: Option<(HostId, u64)>,
@@ -458,7 +460,7 @@ impl Workspace {
             handle,
             terminal_family,
             env_endpoint().as_deref(),
-            Self::connect_host,
+            Self::launch_host,
         )
     }
 
@@ -513,6 +515,7 @@ impl Workspace {
                 endpoint,
                 remote_control: false,
                 prompts: true,
+                pause_retries: false,
                 collapsed: false,
                 shell: None,
                 session_directory: None,
@@ -602,6 +605,7 @@ impl Workspace {
             full_width_panes: HashSet::new(),
             last_ticked_wheel: None,
             panel: None,
+            clipboard_read: Default::default(),
             ports_watch: None,
             program_resume_watch: None,
             pairing_watch: None,
@@ -813,6 +817,13 @@ impl Workspace {
         this
     }
 
+    /// A launch connects every saved host, except that one with paused retries (#506) waits
+    /// for Retry unless it is the host in front.
+    pub(super) fn launch_host(&mut self, index: usize, explicit: bool) {
+        let state = self.spawn_host_with(index, explicit, index != self.active);
+        self.hosts.push(state);
+    }
+
     pub(super) fn connect_host(&mut self, index: usize, explicit: bool) {
         let state = self.spawn_host(index, explicit);
         self.hosts.push(state);
@@ -844,6 +855,17 @@ impl Workspace {
 
     /// A connection to saved host `index` under a fresh id, with its wake thread.
     pub(super) fn spawn_host(&mut self, index: usize, explicit: bool) -> HostState {
+        self.spawn_host_with(index, explicit, false)
+    }
+
+    /// [`Self::spawn_host`]; `unasked` when no person asked for this connection, which a host
+    /// with paused retries then leaves to Retry.
+    pub(super) fn spawn_host_with(
+        &mut self,
+        index: usize,
+        explicit: bool,
+        unasked: bool,
+    ) -> HostState {
         let host = &self.settings.hosts[index];
         let watch_shared = self.settings.sync_shared_hosts && self.is_shared_source(index);
         let cli = explicit && index == self.active;
@@ -859,6 +881,11 @@ impl Workspace {
             self.ssh_agent_socket(),
             host.prompts,
             self.tailnet_relay.dial_for(&host.endpoint),
+            match (host.pauses_retries(), unasked) {
+                (false, _) => AutoRetry::On,
+                (true, false) => AutoRetry::Paused,
+                (true, true) => AutoRetry::PausedUntilAsked,
+            },
         );
         connection.set_window_focus(self.window_focused, self.focus_generation);
         let _ = connection
@@ -931,6 +958,7 @@ impl Workspace {
         self.shared_hosts.last_reconciled.remove(&id);
         self.shared_hosts.last_host_id.remove(&id);
         self.forget_host_prompts(id);
+        self.forget_host_clipboard_read(id);
         self.sync_presence();
     }
 
@@ -1051,6 +1079,19 @@ impl Workspace {
             }
             self.update_visibility();
         }
+        self.save();
+    }
+
+    /// Pause or resume automatic retries for a saved `ssh://` host. Local to this client.
+    pub(super) fn set_pause_retries(&mut self, index: usize, pause: bool) {
+        let Some(host) = self.settings.hosts.get_mut(index) else {
+            return;
+        };
+        if host.pause_retries == pause {
+            return;
+        }
+        host.pause_retries = pause;
+        self.send(index, HostCommand::PauseRetries(pause));
         self.save();
     }
 
@@ -1423,6 +1464,7 @@ impl Workspace {
         }
         self.reconcile_copy_mode();
         self.reconcile_focus_history(index, tx);
+        self.reconcile_clipboard_read(tx);
         if let Some(request) = auto_close {
             self.finish_auto_close(index, request);
         }
@@ -1595,7 +1637,11 @@ impl Workspace {
     /// Take size ownership of the panes on screen, as the native Rex apps and multiplexers
     /// do: once per pane while this window has focus, and again each time it comes forward.
     /// Another client taking a pane back is left alone until then (or until input here).
+    /// A block we can't draw has nothing to own, and one that is down is claimed once it is back.
     pub fn claim_visible(&mut self) {
+        let claimable = |b: &rexrs::api::session::LayerBlock| {
+            (blocks::draws_terminal(b) || !blocks::is_foreign(b)) && blocks::takes_calls(b)
+        };
         if !self.window_focused {
             return;
         }
@@ -1619,6 +1665,7 @@ impl Workspace {
                         layer.blocks.iter().filter_map(|block| {
                             let id = block.block_id.as_ref()?;
                             (block.owner.is_none()
+                                && claimable(block)
                                 && cx.model.terminals.contains_key(id)
                                 && rex_rune::layout::block_visible(window, layer, id)
                                 && !self.claimed.contains(&cx.key(id)))
@@ -1661,6 +1708,7 @@ impl Workspace {
             .layers
             .iter()
             .flat_map(|l| &l.blocks)
+            .filter(|b| claimable(b))
             .filter_map(|b| b.block_id.clone())
             .filter(|b| !self.claimed.contains(&(id, b.clone())))
             .collect();
@@ -1884,8 +1932,12 @@ impl Workspace {
             self.pane_follow.forget();
         }
         if !focused {
+            self.revoke_in_flight_clipboard_replies();
             if self.panel.as_ref().is_some_and(Panel::is_context_menu) {
                 self.cancel_panel_quiet();
+            }
+            if self.is_clipboard_read_open() {
+                self.dismiss_clipboard_read(None);
             }
             self.cancel_layer_drag();
             self.cancel_slot_drag();
@@ -2586,6 +2638,32 @@ impl Workspace {
     }
 
     pub fn send(&mut self, index: usize, command: HostCommand) {
+        if matches!(
+            &command,
+            HostCommand::Navigate { .. }
+                | HostCommand::Select(_)
+                | HostCommand::RestoreSelected(_)
+                | HostCommand::FocusActivityPane(_)
+                | HostCommand::ReverseFocusHistory { .. }
+                | HostCommand::Close { .. }
+                | HostCommand::Reconnect
+                | HostCommand::NewTerminal { .. }
+                | HostCommand::CreateSession { .. }
+        ) || matches!(
+            &command,
+            HostCommand::Request { method, .. }
+                if method.starts_with("session.focus")
+                    || matches!(
+                        method.as_str(),
+                        "session.new_window"
+                            | "session.new_split"
+                            | "session.new_layer"
+                            | "session.zoom_block"
+                            | "session.move_block"
+                    )
+        ) {
+            self.revoke_in_flight_clipboard_replies();
+        }
         if matches!(command, HostCommand::Reconnect) {
             // Asked to connect: from now on a failure says so.
             self.end_first_run();
@@ -2593,6 +2671,14 @@ impl Workspace {
         if self.hosts[index].connection.commands.send(command).is_err() {
             self.notify("Host worker stopped. Restart Rex to reconnect.");
         }
+    }
+
+    /// Focuses `key` on its host and revokes any in-flight clipboard replies first.
+    pub(super) fn focus_terminal(&mut self, key: &(HostId, String)) -> bool {
+        self.revoke_in_flight_clipboard_replies();
+        self.terminals
+            .get(key)
+            .is_some_and(|t| t.connection.commands.focus().is_ok())
     }
 
     pub fn request(&mut self, method: &str, mut payload: Value) {
@@ -2817,6 +2903,14 @@ impl Workspace {
     }
 
     pub fn terminal_command(&mut self, key: &(HostId, String), command: Command) {
+        // A pane's Retry has no stream to resume while its host waits to be asked.
+        if matches!(command, Command::Reconnect)
+            && let Some(host) = self.host_index(key.0)
+            && self.hosts[host].model.awaits_retry()
+        {
+            self.send(host, HostCommand::Reconnect);
+            return;
+        }
         if let Some(term) = self.terminals.get_mut(key) {
             term.send(command);
         }
@@ -2827,6 +2921,7 @@ impl Workspace {
     }
 
     pub fn activate_host(&mut self, host: usize, tx: &mut Tx) {
+        self.revoke_in_flight_clipboard_replies();
         self.leave_for_server(tx);
         self.clear_focus_history_walk();
         self.exit_copy_mode();
@@ -2849,6 +2944,7 @@ impl Workspace {
     /// on, so it ends here rather than at the next key: switching away and back must not bring
     /// back a mode nobody entered again.
     pub fn update_visibility(&mut self) {
+        self.reconcile_in_flight_clipboard_replies();
         self.sync_presence();
         self.cancel_rearrange();
         self.revalidate_key_modes();
@@ -3162,6 +3258,11 @@ impl Workspace {
                 self.open_panel(PanelKind::Hosts(query), &title, &[])
             }
             Intent::RetryHost(host) => self.send(host, HostCommand::Reconnect),
+            Intent::PauseRetries(id, pause) => {
+                if let Some(host) = self.host_index(id) {
+                    self.set_pause_retries(host, pause);
+                }
+            }
             Intent::MoveHost(id, delta) => {
                 if let Some(onto) = self
                     .host_index(id)
@@ -3366,6 +3467,7 @@ impl Workspace {
             }
             Intent::Sidebar => self.toggle_sidebar(),
             Intent::Settings => {
+                self.revoke_in_flight_clipboard_replies();
                 self.cancel_slot_drag();
                 self.exit_copy_mode();
                 self.cancel_layer_drag();
@@ -3443,6 +3545,7 @@ impl Workspace {
                 );
                 if let Some(panel) = &mut self.panel {
                     panel.opened_shared_id = opened_shared_id;
+                    panel.pause_retries = h.pause_retries;
                 }
             }
             Intent::RemoveHost(host) => {
@@ -3526,7 +3629,11 @@ impl Workspace {
     pub fn host_menu(&mut self, host: usize, anchor: (f32, f32)) {
         let mut title = self.settings.hosts[host].label.clone();
         if !self.hosts[host].model.connected {
-            title.push_str(" · Offline");
+            title.push_str(" · ");
+            title.push_str(super::widgets::offline_word(
+                &self.hosts[host].model,
+                "Offline",
+            ));
         }
         let scale = self.ui_scale();
         self.open_panel(PanelKind::Host(host), &title, &[]);
@@ -4111,6 +4218,7 @@ impl Workspace {
     pub(super) fn confirm(&mut self, title: &str, method: &str, payload: Value, description: &str) {
         self.cancel_slot_drag();
         self.clear_focus_history_walk();
+        self.revoke_in_flight_clipboard_replies();
         self.exit_copy_mode();
         self.cancel_layer_drag();
         self.cancel_rearrange();
@@ -4168,6 +4276,7 @@ impl Workspace {
     }
 
     pub fn open_panel(&mut self, kind: PanelKind, title: &str, fields: &[(&str, &str, &str)]) {
+        self.revoke_in_flight_clipboard_replies();
         self.cancel_slot_drag();
         self.clear_focus_history_walk();
         self.exit_copy_mode();
@@ -4273,6 +4382,18 @@ impl Workspace {
     pub(super) fn take_panel(&mut self) -> Option<Panel> {
         self.leave_projects();
         let panel = self.panel.take();
+        if let Some(Panel {
+            kind: PanelKind::ClipboardRead(pending),
+            ..
+        }) = &panel
+            && !self.clipboard_read.take_suppress_cooldown()
+        {
+            let now = self.clipboard_read_now(std::time::Instant::now());
+            self.clipboard_read.record_cooldown(
+                (pending.capture.host_id, pending.capture.block.clone()),
+                now,
+            );
+        }
         if let Some(PanelKind::PairingSheet(sheet)) = panel.as_ref().map(|p| &p.kind) {
             self.forget_pairing_link(sheet.host, sheet.epoch);
         }
@@ -4308,6 +4429,10 @@ impl Workspace {
             self.cancel_open_prompt(None);
             return;
         }
+        if self.is_clipboard_read_open() {
+            self.deny_clipboard_read(None);
+            return;
+        }
         if self.leave_folder_field() {
             return;
         }
@@ -4326,6 +4451,10 @@ impl Workspace {
     pub fn cancel_panel(&mut self, tx: &mut Tx) {
         if self.is_prompt_open() {
             self.cancel_open_prompt(Some(tx));
+            return;
+        }
+        if self.is_clipboard_read_open() {
+            self.deny_clipboard_read(Some(tx));
             return;
         }
         if self.leave_folder_field() {
@@ -4630,6 +4759,12 @@ impl Workspace {
                 let save_shared = self.panel.as_ref().is_some_and(|p| p.save_shared);
                 let highlight = self.panel.as_ref().is_some_and(|p| p.highlight);
                 let opened_name = self.panel.as_ref().map(|p| p.tab_name.clone());
+                // Hidden for other endpoints, so a choice made before the endpoint changed
+                // away from SSH is not saved.
+                let pause_retries = self
+                    .panel
+                    .as_ref()
+                    .is_some_and(|p| p.pause_retries && p.edits_ssh_host());
                 let target = self.panel.as_ref().and_then(|p| p.target.clone());
                 let tab = self.panel.as_ref().and_then(|p| p.tab.clone());
                 let back = self.settings_back();
@@ -4698,9 +4833,11 @@ impl Workspace {
                         ),
                     },
                     Form::AddHost if save_shared => {
-                        if let Err(reason) =
-                            self.start_shared_add(values[0].clone(), values[1].clone())
-                        {
+                        if let Err(reason) = self.start_shared_add(
+                            values[0].clone(),
+                            values[1].clone(),
+                            pause_retries,
+                        ) {
                             self.notify(reason);
                         }
                     }
@@ -4710,6 +4847,7 @@ impl Workspace {
                             endpoint: values[1].clone(),
                             remote_control: false,
                             prompts: true,
+                            pause_retries,
                             collapsed: false,
                             shell: None,
                             session_directory: None,
@@ -4729,6 +4867,7 @@ impl Workspace {
                                 endpoint,
                                 remote_control: false,
                                 prompts: true,
+                                pause_retries,
                                 collapsed: false,
                                 shell: None,
                                 session_directory: None,
@@ -4749,14 +4888,24 @@ impl Workspace {
                                 host,
                                 values[0].clone(),
                                 values[1].clone(),
-                                shell,
-                                true,
+                                Some(super::shared_hosts::LocalEdit {
+                                    shell,
+                                    pause_retries,
+                                }),
                                 None,
                             ) {
                                 self.notify(reason);
                             }
                         } else {
+                            // A new endpoint gets a new connection, which starts with the
+                            // choice; otherwise the running one is told.
+                            if let Some(saved) = self.settings.hosts.get_mut(host)
+                                && saved.endpoint != values[1]
+                            {
+                                saved.pause_retries = pause_retries;
+                            }
                             self.edit_host(host, values[0].clone(), values[1].clone(), shell);
+                            self.set_pause_retries(host, pause_retries);
                         }
                     }
                 }

@@ -37,6 +37,8 @@
 - **Font smoothing.** Choose Default or Hinted in Settings → Interface → Appearance. It stays on Default until you switch. Hinted fits letters to whole pixels, which keeps some fonts sharper at display scales such as 150%. Your choice updates the open window at once.
 - **Shift+middle-click paste.** This switch appears in Settings → Terminal → Selection once Primary selection is on. It's off by default. Turn it on and Shift+middle-click pastes your selected text even in a program that uses the mouse, such as vim or htop. The program doesn't see that click. A plain middle-click still goes to the program.
 - **Git branch symbols.** Rex Rune now draws the 62 symbols Kitty made for Git branches as lines that join up. Some Git log tools use them. Before, they were empty boxes unless your font had them.
+- **Clipboard read access.** A program in a terminal, such as Neovim on a remote machine, can now read your clipboard through OSC 52 to paste what you copied on this computer. Access stays on Deny until you choose Ask or Allow in Settings → Terminal → Permissions → Clipboard read access. With Ask, a question names the host and pane. It says the clipboard may hold passwords and starts with Deny selected. The question closes by itself after 30 seconds or when you leave the window. Only the pane you're typing in can ask for your clipboard, never a pane drawn by a plugin. Text over 1 MiB is refused.
+- **Pause automatic retries for an SSH host.** Turn this on for a host whose key needs a touch on a hardware security key. When the host disconnects, Rex Rune connects again only when you press Retry, so your key doesn't blink all day. It's off by default, with one switch per `ssh://` host. You'll find it in Settings → Remote Hosts → Edit…, in the host's sidebar menu or when you add a host. A paused host says "Paused" instead of "Offline". At launch, it connects by itself only if it's the host in front.
 
 ### Changed
 
@@ -60,6 +62,7 @@
 - **New tabs and sessions.** Rex Rune no longer sends "Shell" to the server for each new tab, so other Rex clients show the folder or program instead of keeping "Shell" as a name you chose. In Rex Rune, an unnamed tab's rename field now starts empty while the tab still shows the program's title or "Shell" until there is one. Tabs made before the update keep the name "Shell" in other clients.
 - **Saved list order.** If your hosts, pinned tabs or workspaces get a new item and the list is reordered before settings are saved, the new item now stays where you put it. Before, it could land beside the wrong neighbour.
 - **App icon on KDE Plasma.** If you installed Rex Rune as a package and picked another icon in Settings → Interface → App icon, the Plasma panel kept showing the default icon. Now it shows your choice at once and keeps it after a package update. Switching back to the default Rex icon shows the package's own icon again.
+- **Plugin panes.** Panes drawn by a plugin, such as Rex's file browser, now get no typing or requests while the plugin starts or is down. A slow plugin no longer cuts off the other panes on that host. The pane shows "Starting · input paused" or why the plugin isn't running. When the plugin is up, the pane comes back by itself at the right size and in your colours.
 
 ## 0.23.1 - 2026-12-20
 

@@ -304,6 +304,10 @@ impl Workspace {
         let Some((_, block)) = self.overlay_focused_block() else {
             return;
         };
+        let listed = self.hosts[host].model.block(&block);
+        if !listed.is_none_or(rex_rune::connection::blocks::takes_calls) {
+            return;
+        }
         if let Some(overlay) = &mut self.overlay {
             overlay.claimed = true;
         }

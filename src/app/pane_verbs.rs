@@ -58,18 +58,23 @@ impl Workspace {
                 let block = self.hosts[target.host].model.block(&target.block);
                 !block.is_some_and(rex_rune::connection::blocks::is_foreign)
             }
+            // A block that is starting or down comes back by itself.
+            PaneAction::Reconnect => {
+                let block = self.hosts[target.host].model.block(&target.block);
+                block.is_none_or(rex_rune::connection::blocks::takes_calls)
+            }
             _ => true,
         }
     }
 
     /// Give `target` the keyboard when it is another pane than the focused one, so what is
     /// typed after a Paste or copied after a Select all goes where the menu pointed.
-    fn focus_pane(&self, target: &PaneTarget) {
-        if (self.active != target.host
-            || self.focused_block().as_deref() != Some(target.block.as_str()))
-            && let Some(term) = self.pane_term(target)
+    fn focus_pane(&mut self, target: &PaneTarget) {
+        if self.active != target.host
+            || self.focused_block().as_deref() != Some(target.block.as_str())
         {
-            let _ = term.connection.commands.focus();
+            let key = (self.hosts[target.host].id, target.block.clone());
+            self.focus_terminal(&key);
         }
     }
 

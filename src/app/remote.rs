@@ -384,17 +384,7 @@ impl Workspace {
             && tx
                 .focused()
                 .is_some_and(|key| key != super::input::TERMINAL_FOCUS))
-            || self.model().window().is_some_and(|window| {
-                rex_rune::layout::placements(window, None)
-                    .0
-                    .iter()
-                    .any(|p| {
-                        self.terminals
-                            .get(&self.term_key(&p.block))
-                            .and_then(|t| t.search.as_ref())
-                            .is_some_and(|edit| edit.focused)
-                    })
-            });
+            || self.typing_in_find_bar();
         let outcome = match self.remote_view_policy(host, &pending, field_focused, navigation) {
             Err(outcome) => outcome,
             Ok(()) => {
