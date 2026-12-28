@@ -139,9 +139,9 @@ and on a private Wayland compositor, and through a private `ssh://` login).
     Only Rex's own terminals can ask, never a pane that a plugin draws.
     Ineligible panes and global **Deny** drop the query silently with zero
     clipboard reads and zero PTY writes.
-  - Under **Ask**, a modal dialog names the saved host, the session, the labels
-    of tab and pane and the program that the server sees there, but never the
-    terminal's title, which the program sets itself. It warns that the clipboard may contain passwords or private text
+  - Under **Ask**, a modal dialog names the saved host, the session and the
+    labels of tab and pane, but never the terminal's title, its program or its
+    directory, which the program chooses itself. It warns that the clipboard may contain passwords or private text
     without previewing its contents, focuses **Deny** as the safe default and
     guards **Allow** for 300 ms. Only a click presses **Allow**, because a program
     can ask while someone types and Tab and Enter may be meant for the shell. Pressing **Deny**, Escape or clicking the scrim

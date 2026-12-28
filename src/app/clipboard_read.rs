@@ -322,8 +322,8 @@ impl Workspace {
             || self.layer_drag.is_some()
             || self.slot_drag.is_some()
             || self.rearrange.gesture.is_some()
-            || self.has_focused_find_bar()
-            || self.focus_rail_filter.focused
+            || self.typing_in_find_bar()
+            || self.typing_in_rail_filter()
             || super::input::awaiting_terminal(self)
         {
             return None;
@@ -433,10 +433,9 @@ impl Workspace {
                     .find(|s| s.session_id == session)
                     .map(|s| s.label.as_str())
             })
-            .map(|s| sanitize_text(s, 64))
-            .filter(|s| !s.is_empty());
-        // A program sets its own title, so the question names tab and pane only by labels that a
-        // person or the server gave, and then the program that the server sees.
+            .map(str::to_owned);
+        // A program chooses its title, its process name and its directory, so the question names
+        // tab and pane only by labels that a person or the server gave.
         let window = model.window();
         let tab_label = window
             .filter(|w| !activity::default_title(w))
@@ -448,21 +447,14 @@ impl Workspace {
             .find(|b| b.block_id.as_deref() == Some(block))
             .filter(|b| !activity::default_pane_label(b))
             .and_then(|b| b.label.clone());
-        let [tab_label, pane_label, program] =
-            [tab_label, pane_label, model.generated_title(block)].map(|name| {
-                name.map(|name| sanitize_text(&name, 64))
-                    .filter(|name| !name.is_empty())
-            });
 
-        let mut parts: Vec<String> = Vec::new();
-        for part in [session_label, tab_label, pane_label, program]
+        let mut parts: Vec<String> = [session_label, tab_label, pane_label]
             .into_iter()
             .flatten()
-        {
-            if parts.last().is_none_or(|prev| prev != &part) {
-                parts.push(part);
-            }
-        }
+            .map(|label| sanitize_text(&label, 64))
+            .filter(|label| !label.is_empty())
+            .collect();
+        parts.dedup();
         let source_label = if parts.is_empty() {
             "Focused pane".to_owned()
         } else {

@@ -394,6 +394,20 @@ impl Workspace {
         self.prompts.waiting().next().is_some()
     }
 
+    /// Whether typing goes to a find bar of the tab on screen. One in a tab behind it keeps its
+    /// flag, because Rune only writes back to fields that are drawn.
+    pub(super) fn typing_in_find_bar(&self) -> bool {
+        self.model().window().is_some_and(|window| {
+            let panes = rex_rune::layout::placements(window, None).0;
+            panes.iter().any(|p| {
+                self.terminals
+                    .get(&self.term_key(&p.block))
+                    .and_then(|t| t.search.as_ref())
+                    .is_some_and(|edit| edit.focused)
+            })
+        })
+    }
+
     pub(super) fn has_focused_find_bar(&self) -> bool {
         self.terminals
             .values()
