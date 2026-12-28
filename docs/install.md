@@ -4,6 +4,12 @@ Rex Rune is a desktop client, not a Rex server. Every install method here instal
 only the `rex-rune` client binary, its `.desktop` launcher and icons. It never
 installs, replaces or shadows the `rex` server.
 
+The repositories, the installer and the downloads on this page are upstream's
+(`shuv1337/rex-rune`). Our own builds are the `by-state-` prereleases described in
+[Our releases](releases.md#our-releases). The updater also reads upstream's
+releases, so **Update now** or an upgrade from upstream's pacman repository
+replaces our build with upstream's.
+
 Stable binary releases are Linux-only, for **x86_64** (amd64) and **aarch64**
 (arm64). The current release is **0.23.1**. macOS is a source
 build: see [Building and development](building.md#macos).

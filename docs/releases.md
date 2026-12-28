@@ -138,7 +138,7 @@ workflow, with optional `exclude=X.Y.Z`; its `rebuild` job runs in the
 `release` environment (`v*` tags only, with no required reviewer currently
 configured). It never
 modifies releases. Before the first pacman release, its explicit `bootstrap`
-mode on `terminal-sidebar` serves only the certificate and a not-yet-available landing page.
+mode on `master` serves only the certificate and a not-yet-available landing page.
 The walkthrough has the exact pacman setup and hosting health checks.
 
 Official builds embed `REX_RUNE_CHANNEL=official`, and source

@@ -33,7 +33,7 @@ import hashlib
 import http.client
 import json
 import os
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -201,8 +201,8 @@ def fetch_tarball(lock, work_dir, attempts, delay, fetch=download, sleep=time.sl
 def entry_parts(name, root):
     """The path components of a tarball entry below `root`, or `Fatal`.
 
-    Names are checked raw on every platform as Windows would read them too: a backslash, a
-    drive (`C:`) or any other colon, `.`, `..`, empty segment or leading `/` is refused.
+    Names are checked raw: a backslash, a colon, `.`, `..`, an empty segment or a leading
+    `/` is refused.
     """
     if '\\' in name:
         raise Fatal(f'tarball entry {name!r} has a backslash')
@@ -212,7 +212,7 @@ def entry_parts(name, root):
     if not raw_parts or raw_parts[0] != root:
         raise Fatal(f'tarball entry {name!r} is outside {root}/')
     for part in raw_parts:
-        if not part or part in ('.', '..') or ':' in part or PureWindowsPath(part).drive:
+        if not part or part in ('.', '..') or ':' in part:
             raise Fatal(f'tarball entry {name!r} is outside {root}/')
     return tuple(raw_parts[1:])
 

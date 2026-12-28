@@ -6,7 +6,7 @@ on:
         description: 'Withdraw these versions (comma-separated X.Y.Z)'
         default: ''
       bootstrap:
-        description: 'Publish certificate/landing page only, before first pacman release (terminal-sidebar only)'
+        description: 'Publish certificate/landing page only, before first pacman release (master only)'
         type: boolean
         default: false
 
@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   bootstrap:
-    if: inputs.bootstrap && github.ref == 'refs/heads/terminal-sidebar'
+    if: inputs.bootstrap && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

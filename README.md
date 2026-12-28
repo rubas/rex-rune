@@ -19,6 +19,11 @@ with, endorsed by or supported by Superlogical or the Rex authors.
 Rex Rune is a desktop client, not a Rex server: every method installs only the
 client, launcher and icons, never the `rex` server.
 
+The Linux packages below are upstream's (`shuv1337/rex-rune`) and don't have the
+features in [Our own app](docs/fork.md). Ours are the `by-state-` prereleases on
+the [releases page](https://github.com/rubas/rex-rune/releases). See
+[Our releases](docs/releases.md#our-releases).
+
 - **Linux.** Arch and Omarchy: `sudo pacman -Syu rex-rune-bin` after the one-time
   [repository and key setup](docs/install.md#arch-linux-and-omarchy-pacman).
   Fedora, Enterprise Linux 10 and openSUSE can use the [signed RPM repository](docs/install.md#signed-rpm-repository)

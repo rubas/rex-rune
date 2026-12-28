@@ -1083,25 +1083,24 @@ fn hosts(s: &Workspace) -> El {
         Pill::Neutral,
         |s, tx| s.perform(Intent::AddHost, tx),
     );
-    let mut sections = vec![
+    page([
         section_with_action("Hosts", Some(add), cards.chain([footnote(
             "Removing a local host only stops this app connecting to it; removing a shared host also removes it from Rex's shared host list. Sessions keep running.",
         )])),
         super::shared_hosts::section(s),
-    ];
-    sections.push(super::ssh_agent::section(s));
-    sections.push(section(
-        "This client",
-        [card([disclosure(
-            s,
-            "client-label",
-            "Client label",
-            "Its name on every host. Takes effect when you reopen the app.",
-            &s.settings.client_label(),
-            |s, tx| s.perform(Intent::ClientLabel, tx),
-        )])],
-    ));
-    page(sections)
+        super::ssh_agent::section(s),
+        section(
+            "This client",
+            [card([disclosure(
+                s,
+                "client-label",
+                "Client label",
+                "Its name on every host. Takes effect when you reopen the app.",
+                &s.settings.client_label(),
+                |s, tx| s.perform(Intent::ClientLabel, tx),
+            )])],
+        ),
+    ])
 }
 
 pub(super) const MULTI_SERVER: &str = "Multi-server workspaces";

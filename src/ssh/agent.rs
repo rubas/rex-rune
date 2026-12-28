@@ -87,9 +87,9 @@ pub fn candidates_for(
     gnupg_home: Option<&Path>,
 ) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
-    let home = home.filter(|p| !p.as_os_str().is_empty() && p.is_absolute());
-    let runtime_dir = runtime_dir.filter(|p| !p.as_os_str().is_empty() && p.is_absolute());
-    let gnupg_home = gnupg_home.filter(|p| !p.as_os_str().is_empty() && p.is_absolute());
+    let home = home.filter(|p| p.is_absolute());
+    let runtime_dir = runtime_dir.filter(|p| p.is_absolute());
+    let gnupg_home = gnupg_home.filter(|p| p.is_absolute());
 
     let push = |out: &mut Vec<Candidate>, name: &'static str, saved: String, path: PathBuf| {
         if !out.iter().any(|existing| existing.path == path) {

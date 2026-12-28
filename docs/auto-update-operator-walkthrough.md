@@ -1,5 +1,7 @@
 # Operating the update system
 
+This is upstream's release process, kept as a record. We don't publish this way. Our steps are in [Our releases](releases.md#our-releases).
+
 A walkthrough for whoever runs Rex Rune releases and update channels: the owner, or an agent working for them. It follows the [approved auto-update plan](https://github.com/shuv1337/rex-rune/blob/plan/auto-update/docs/plans/auto-update.md) as re-ordered in [the roadmap](plans/roadmap-0.5.2.md), and the scripts and workflow in this repository. [`docs/releases.md`](releases.md) stays the reference for the signing pipeline; this document is the order of work.
 
 Written 2026-11-10 (PST) at `61e0f2a`. **Only signed releases exist today.** Every step that depends on something not yet built is marked with the piece that builds it: "(after PR U1)" and so on, using the roadmap's names:
