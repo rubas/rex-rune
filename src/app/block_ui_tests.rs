@@ -121,6 +121,33 @@ fn only_blocks_that_can_be_drawn_and_reached_are_claimed() {
 }
 
 #[test]
+fn quick_preview_claims_a_plugin_only_once_it_takes_calls() {
+    let (ws, host) = tabbed_workspace("single");
+    let target = crate::app::overlay::Target {
+        host: ws.hosts[0].id,
+        session: "s".into(),
+        window: ws.hosts[0].model.views["s"].windows[0]
+            .window_id
+            .clone()
+            .expect("window"),
+    };
+    let mut rt = runtime(ws);
+    let claimed = || {
+        host.try_iter()
+            .any(|c| matches!(c, HostCommand::Claim { .. }))
+    };
+    for (state, claims) in [(Some("starting"), false), (None, true)] {
+        rt.update(|s, tx| {
+            set_block(s, PLUGIN, &["terminal"], state);
+            s.open_quick_preview(target.clone(), tx);
+        });
+        claimed();
+        rt.state.claim_overlay_terminal();
+        assert_eq!(claimed(), claims, "{state:?}");
+    }
+}
+
+#[test]
 fn a_plugin_pane_never_echoes_locally() {
     use rex_rune::settings::terminal::LocalEcho;
     let (mut ws, _host, _sent) = plugin_pane();

@@ -488,6 +488,15 @@ impl ClipboardPayload {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// What ends the reply's sequence: the bell or `ESC \`, as the program asked.
+    fn end(&self) -> &str {
+        if self.0.ends_with('\x07') {
+            "\x07"
+        } else {
+            "\x1b\\"
+        }
+    }
 }
 
 pub enum Command {
@@ -1088,15 +1097,18 @@ impl HostModel {
         }
     }
 
-    /// Whether this client owns `block` in `session`'s current view.
-    fn owns(&self, session: &str, block: &str) -> bool {
+    /// Whether this client sets the size of `block` in `session`'s current view: it owns the
+    /// block, and the block takes calls.
+    fn sizes(&self, session: &str, block: &str) -> bool {
         self.views.get(session).is_some_and(|view| {
             view.windows
                 .iter()
                 .flat_map(|w| &w.layers)
                 .flat_map(|l| &l.blocks)
                 .find(|b| b.block_id.as_deref() == Some(block))
-                .is_some_and(|b| b.owner.as_deref() == Some(&self.client_id))
+                .is_some_and(|b| {
+                    blocks::takes_calls(b) && b.owner.as_deref() == Some(&self.client_id)
+                })
         })
     }
 
@@ -6956,20 +6968,25 @@ async fn handle_command(
                         });
                         return Ok(CommandEffect::None);
                     }
-                    for chunk in chunks {
+                    const WRITE: &str = "com.superlogical.terminal.write";
+                    let args = |data: &str| {
+                        json!({
+                            "session_id": session,
+                            "block_id": block,
+                            "args": { "data": data }
+                        })
+                    };
+                    for (sent, chunk) in chunks.into_iter().enumerate() {
                         if !still_authorized() {
+                            if sent > 0 {
+                                // Without its end, the program would take what is typed next as
+                                // part of the sequence it has the start of. A pane that is gone
+                                // needs none, so an error says nothing.
+                                let _ = request(control, WRITE, args(payload.end())).await;
+                            }
                             return Ok(CommandEffect::None);
                         }
-                        request(
-                            control,
-                            "com.superlogical.terminal.write",
-                            json!({
-                                "session_id": session,
-                                "block_id": block,
-                                "args": { "data": chunk }
-                            }),
-                        )
-                        .await?;
+                        request(control, WRITE, args(chunk)).await?;
                     }
                     return Ok(CommandEffect::None);
                 }
@@ -7130,11 +7147,13 @@ async fn replay_sizes(
         let Some((cols, rows, w, h)) = worker.size else {
             continue;
         };
+        if !shared
+            .model
+            .lock()
+            .expect("host model")
+            .sizes(&worker.session, block)
         {
-            let m = shared.model.lock().expect("host model");
-            if !m.owns(&worker.session, block) || m.holds_calls(block) {
-                continue;
-            }
+            continue;
         }
         match resize(control, shared, &worker.session, block, cols, rows, w, h).await {
             Ok(()) => {}
@@ -7680,27 +7699,13 @@ async fn open_data(
     }
 }
 
-/// Splits `text` into non-empty UTF-8 slices each at most `max_bytes` long.
+/// Splits `text` into non-empty slices, each at most `max_bytes` long unless one character is
+/// longer.
 fn utf8_chunks(mut text: &str, max_bytes: usize) -> Vec<&str> {
-    if text.is_empty() || max_bytes == 0 {
-        return Vec::new();
-    }
     let mut chunks = Vec::new();
-    while !text.is_empty() {
-        let split = if text.len() <= max_bytes {
-            text.len()
-        } else {
-            let mut end = max_bytes;
-            while end > 0 && !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            if end == 0 {
-                text.chars().next().map_or(text.len(), char::len_utf8)
-            } else {
-                end
-            }
-        };
-        let (head, tail) = text.split_at(split);
+    while let Some(first) = text.chars().next() {
+        let end = text.floor_char_boundary(max_bytes).max(first.len_utf8());
+        let (head, tail) = text.split_at(end);
         chunks.push(head);
         text = tail;
     }

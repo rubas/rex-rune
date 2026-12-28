@@ -427,9 +427,11 @@ async fn clipboard_reply_aborts_remaining_chunks_on_mid_reply_revocation() {
         let writes: Vec<_> = seen.iter().filter(|(m, _)| m == WRITE).collect();
         assert_eq!(
             writes.len(),
-            1,
+            2,
             "mid-reply revocation must abort chunks 2..N immediately: {writes:?}"
         );
+        // Without its end, the program would take what is typed next as part of the reply.
+        assert_eq!(writes[1].1["args"]["data"], "\x1b\\");
         drop(host);
     }
 }

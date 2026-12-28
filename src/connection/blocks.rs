@@ -113,6 +113,9 @@ pub(super) async fn dir_of(
     session: &str,
     block: &str,
 ) -> Option<String> {
+    if shared.model.lock().expect("host model").holds_calls(block) {
+        return None;
+    }
     let method = shared.member_on(block, "pwd");
     if method == "com.superlogical.terminal.pwd" {
         return shell_dir_of(control, session, block).await;

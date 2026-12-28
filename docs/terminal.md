@@ -131,16 +131,20 @@ and on a private Wayland compositor, and through a private `ssh://` login).
     only selectors `""`, `c`, `s` and `p` are accepted (cut-buffers `0`–`7`, `q`
     and multi-letter targets such as `cp` are dropped).
   - A query is eligible only from the focused, live, owned pane of the selected
-    session on the active host while the Rex window has keyboard focus and no
-    dialog, Answer Stack, Quick Preview, page, question, copy mode, find bar,
-    shortcut recorder or pointer drag is active.
+    session on the active host while the Rex window has keyboard focus, no tab
+    switch is on its way and no dialog, Answer Stack, Quick Preview, page,
+    question, copy mode, find bar, sidebar filter, shortcut recorder or pointer
+    drag is active. A reply still on its way ends as soon as one of them opens;
+    if part of it is already written, only the end of its sequence follows.
     Only Rex's own terminals can ask, never a pane that a plugin draws.
     Ineligible panes and global **Deny** drop the query silently with zero
     clipboard reads and zero PTY writes.
-  - Under **Ask**, a modal dialog attributes the saved host and sanitized pane
-    context, warns that the clipboard may contain passwords or private text
+  - Under **Ask**, a modal dialog names the saved host, the session, the labels
+    of tab and pane and the program that the server sees there, but never the
+    terminal's title, which the program sets itself. It warns that the clipboard may contain passwords or private text
     without previewing its contents, focuses **Deny** as the safe default and
-    guards **Allow** for 300 ms. Pressing **Deny**, Escape or clicking the scrim
+    guards **Allow** for 300 ms. Only a click presses **Allow**, because a program
+    can ask while someone types and Tab and Enter may be meant for the shell. Pressing **Deny**, Escape or clicking the scrim
     sends an empty OSC 52 reply (`ESC ] 52 ; <sel> ; <term>`) if the pane is
     still eligible so programs such as Neovim unblock immediately without
     receiving clipboard data, and starts a 10-second per-pane cooldown. Window

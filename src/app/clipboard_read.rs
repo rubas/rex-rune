@@ -258,45 +258,24 @@ impl Workspace {
         self.clipboard_read.revoke_all_replies();
     }
 
+    /// Ends each reply on its way whose pane may no longer ask.
     pub(super) fn reconcile_in_flight_clipboard_replies(&mut self) {
-        if self.clipboard_read.in_flight.is_empty() {
-            return;
-        }
-        if !self.window_focused
-            || self.settings.terminal.clipboard_read == ClipboardReadAccess::Deny
-        {
-            self.clipboard_read.revoke_all_replies();
-            return;
-        }
-        let active_host = self.hosts.get(self.active).map(|h| h.id);
-        let active_session = self
-            .hosts
-            .get(self.active)
-            .and_then(|h| h.model.selected.as_deref());
-        let active_block = self.hosts.get(self.active).and_then(|h| h.model.focused());
-        let active_connected = self
-            .hosts
-            .get(self.active)
-            .is_some_and(|h| h.model.connected && h.model.visible && !h.model.clipboard_background);
-        self.clipboard_read.in_flight.retain(|entry| {
+        let mut in_flight = std::mem::take(&mut self.clipboard_read.in_flight);
+        in_flight.retain(|entry| {
             if Arc::strong_count(&entry.authorized) <= 1 {
                 return false;
             }
             let key = (entry.host_id, entry.block.clone());
-            let still_live_pane = active_connected
-                && active_host == Some(entry.host_id)
-                && active_session == Some(entry.session.as_str())
-                && active_block == Some(entry.block.as_str())
+            let eligible = self.settings.terminal.clipboard_read != ClipboardReadAccess::Deny
                 && self
-                    .terminals
-                    .get(&key)
-                    .is_some_and(|term| term.status().live);
-            if !still_live_pane {
+                    .eligible_clipboard_read_capture(&key, false)
+                    .is_some_and(|now| now.session == entry.session);
+            if !eligible {
                 entry.authorized.store(false, Ordering::Release);
-                return false;
             }
-            true
+            eligible
         });
+        self.clipboard_read.in_flight = in_flight;
     }
 
     #[cfg(test)]
@@ -344,6 +323,8 @@ impl Workspace {
             || self.slot_drag.is_some()
             || self.rearrange.gesture.is_some()
             || self.has_focused_find_bar()
+            || self.focus_rail_filter.focused
+            || super::input::awaiting_terminal(self)
         {
             return None;
         }
@@ -454,15 +435,30 @@ impl Workspace {
             })
             .map(|s| sanitize_text(s, 64))
             .filter(|s| !s.is_empty());
-        let tab_label = model
-            .window()
-            .map(|w| sanitize_text(&activity::tab_name(model, w, self.generated_titles()), 64))
-            .filter(|s| !s.is_empty());
-        let pane_label = sanitize_text(&self.pane_name(block), 64);
-        let pane_label = (!pane_label.is_empty()).then_some(pane_label);
+        // A program sets its own title, so the question names tab and pane only by labels that a
+        // person or the server gave, and then the program that the server sees.
+        let window = model.window();
+        let tab_label = window
+            .filter(|w| !activity::default_title(w))
+            .and_then(|w| w.label.clone());
+        let pane_label = window
+            .into_iter()
+            .flat_map(|w| &w.layers)
+            .flat_map(|l| &l.blocks)
+            .find(|b| b.block_id.as_deref() == Some(block))
+            .filter(|b| !activity::default_pane_label(b))
+            .and_then(|b| b.label.clone());
+        let [tab_label, pane_label, program] =
+            [tab_label, pane_label, model.generated_title(block)].map(|name| {
+                name.map(|name| sanitize_text(&name, 64))
+                    .filter(|name| !name.is_empty())
+            });
 
         let mut parts: Vec<String> = Vec::new();
-        for part in [session_label, tab_label, pane_label].into_iter().flatten() {
+        for part in [session_label, tab_label, pane_label, program]
+            .into_iter()
+            .flatten()
+        {
             if parts.last().is_none_or(|prev| prev != &part) {
                 parts.push(part);
             }
@@ -630,10 +626,7 @@ impl Workspace {
         let now = self.clipboard_read_now(now);
         self.clipboard_read.prune_cooldowns(now);
         self.reconcile_in_flight_clipboard_replies();
-        let Some(pending) = self.panel.as_ref().and_then(|p| match &p.kind {
-            PanelKind::ClipboardRead(pending) => Some(pending.clone()),
-            _ => None,
-        }) else {
+        let Some(PanelKind::ClipboardRead(pending)) = self.panel.as_ref().map(|p| &p.kind) else {
             return false;
         };
         let must_dismiss = pending.expired(now)
@@ -841,7 +834,9 @@ pub(super) fn dialog_body(s: &Workspace, pending: &PendingClipboardRead) -> El {
         32.,
         |s, tx| s.allow_clipboard_read(tx),
     )
-    .tab_index(2);
+    // Only a click allows. The question can open while someone types, and the host sees each key,
+    // so a Tab and an Enter meant for the shell must not reach this button.
+    .tab_index(-1);
     let allow = if ready {
         allow
     } else {

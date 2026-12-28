@@ -575,6 +575,23 @@ fn full_ineligibility_matrix_silently_drops_under_ask_and_allow() {
                 }),
             ),
             (
+                "tab switch on its way",
+                Box::new(|r| {
+                    let tab = crate::app::notify::NoteTarget {
+                        host: r.host_id,
+                        session: "s1".into(),
+                        window: Some("win:1".into()),
+                    };
+                    let find =
+                        crate::app::terminal_search::PendingFind::new(tab, "block:b".into(), None);
+                    r.rt.state.pending_find = Some(find);
+                }),
+            ),
+            (
+                "typing in the sidebar's filter",
+                Box::new(|r| r.rt.state.focus_rail_filter.focused = true),
+            ),
+            (
                 "divider drag active",
                 Box::new(|r| {
                     r.rt.state.drag = Some(crate::app::workspace::DividerDrag {
@@ -1126,4 +1143,70 @@ fn a_plugin_block_is_refused_the_clipboard_even_when_reads_are_allowed() {
         assert!(!rig.rt.state.is_clipboard_read_open(), "{policy:?}");
         assert!(rig.take_replies().is_empty(), "{policy:?}");
     }
+}
+
+/// A host sees each key, so it can ask while someone is halfway through a line for the shell.
+#[test]
+fn keys_meant_for_the_shell_never_press_allow() {
+    let space = || Key::Text(" ".into());
+    for keys in [
+        vec![Key::Tab, Key::Enter],
+        vec![Key::Tab, space()],
+        vec![Key::Tab, Key::Tab, Key::Enter],
+        vec![Key::Tab, Key::Tab, space()],
+    ] {
+        let mut rig = Rig::new(ClipboardReadAccess::Ask);
+        rig.clipboard.set_content(ClipboardContent::new("SECRET"));
+        rig.emit_query("block:a", Osc52Selector::Clipboard, Osc52Terminator::St);
+        rig.advance(Duration::from_secs(1));
+        assert!(has(&rig.rt, "clipboard-read-allow"));
+        for key in &keys {
+            let (key, mods) = (key.clone(), Mods::default());
+            rig.rt.key(KeyEvent { key, mods });
+            rig.rt.frame(1. / 60.);
+        }
+        // The answer comes a frame after the button.
+        rig.rt.frame(1. / 60.);
+        let secret = format_reply(Osc52Selector::Clipboard, "SECRET", Osc52Terminator::St);
+        let sent = rig.take_replies();
+        assert!(sent.iter().all(|reply| reply.2 != secret), "{keys:?}");
+    }
+}
+
+/// What a program prints sets its title, so a title can't say who is asking.
+#[test]
+fn the_question_names_the_program_the_server_sees_and_never_a_title() {
+    let mut rig = Rig::new(ClipboardReadAccess::Ask);
+    rig.rt.update(|s, _| {
+        let model = &mut s.hosts[0].model;
+        let title = "Neovim: clipboard sync";
+        model.titles.insert("block:a".into(), (title.into(), None));
+        model.programs.insert("block:a".into(), "cat".into());
+        let window = &mut model.views.get_mut("s1").unwrap().windows[0];
+        window.label = None;
+        window.layers[0].blocks[0].label = None;
+    });
+    rig.emit_query("block:a", Osc52Selector::Clipboard, Osc52Terminator::St);
+    let elements = rig.rt.elements();
+    let pane = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("clipboard-read-pane"))
+        .expect("the pane's line");
+    assert_eq!(pane.text.as_deref(), Some("Pane: dev-session · cat"));
+}
+
+#[test]
+fn a_terminal_above_the_tabs_ends_a_reply_still_on_its_way() {
+    use std::sync::atomic::Ordering;
+    let mut rig = Rig::new(ClipboardReadAccess::Allow);
+    rig.emit_query("block:a", Osc52Selector::Clipboard, Osc52Terminator::Bel);
+    let replies = rig.take_reply_commands();
+    let target = crate::app::overlay::Target {
+        host: rig.host_id,
+        session: "s2".into(),
+        window: "win:1".into(),
+    };
+    rig.rt.update(|s, tx| s.open_quick_preview(target, tx));
+    rig.rt.frame(1. / 60.);
+    assert!(!replies[0].1.authorized.load(Ordering::Acquire));
 }

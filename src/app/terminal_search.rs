@@ -16,7 +16,7 @@ use super::{
     workspace::{HostId, Workspace},
 };
 use rex_rune::{
-    connection::{Command, HostCommand},
+    connection::{Command, HostCommand, blocks},
     terminal_text::Line,
 };
 use rune::{Cursor, El, TextEdit, TextHighlight, Tx, row, text};
@@ -156,7 +156,7 @@ impl Workspace {
                     .filter(|w| w.window_id.is_some())
                     .flat_map(|w| &w.layers)
                     .flat_map(|l| &l.blocks)
-                    .filter(|b| rex_rune::connection::blocks::draws_terminal(b))
+                    .filter(|b| blocks::draws_terminal(b) && blocks::takes_calls(b))
                     .filter_map(|b| b.block_id.as_ref())
                 {
                     if !asked.contains(block) {
