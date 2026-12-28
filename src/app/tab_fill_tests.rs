@@ -849,6 +849,33 @@ fn the_selected_tab_stays_in_view_when_titles_first_overflow_the_strip() {
     }
 }
 
+/// The arrows come a layout after the title that overflows the row, and take their room from
+/// a selected tab that is not the last one too: by then its own place no longer changes.
+#[test]
+fn a_selected_tab_before_the_last_stays_in_view_when_a_title_brings_the_arrows() {
+    let mut came = 0;
+    for width in (912..=1020).step_by(12) {
+        let (mut ws, _host) = tabbed_workspace("single");
+        five_tabs(&mut ws);
+        let view = ws.hosts[0].model.views.get_mut("s").unwrap();
+        view.active_window_id = Some("extra-1".into());
+        let mut rt = polled_runtime_at(ws, (width as f32, 480.));
+        rt.check_live_only(false);
+        frames(&mut rt, 60);
+        assert!(!has(&rt, "previous-tabs"), "{width}: the tabs fit");
+        rename(&mut rt, 0, "Building example project 0");
+        came += usize::from(has(&rt, "previous-tabs"));
+        assert!(in_view(&rt, "tab:extra-1"), "{width}");
+        let commits = rt.stats.commits;
+        frames(&mut rt, 60);
+        assert_eq!(
+            rt.stats.commits, commits,
+            "{width}: the strip comes to rest"
+        );
+    }
+    assert!(came > 0, "the title brought the arrows");
+}
+
 #[test]
 fn a_selected_tab_wider_than_a_narrow_strip_comes_to_rest() {
     let (mut ws, _host) = tabbed_workspace("single");

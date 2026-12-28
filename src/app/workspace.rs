@@ -292,8 +292,9 @@ pub struct Workspace {
     #[cfg(test)]
     pub(super) url_opener_result: Option<fn() -> Result<(), super::platform::open::LaunchUrlError>>,
     /// (active tab positions, pane width, sidebar open, chips in the bar, what the window
-    /// buttons take of the bar's two ends) when the active tab was last revealed.
-    pub last_tab: (super::tabs::TabPlaces, i32, bool, u8, [i32; 2]),
+    /// buttons take of the bar's two ends, scroll arrows shown) when the active tab was last
+    /// revealed.
+    pub last_tab: (super::tabs::TabPlaces, i32, bool, u8, [i32; 2], bool),
     pub reveal_tab_again: bool,
     pub tab_strip: TabStrip,
     pub sidebar_fx: ScrollFx,
@@ -653,7 +654,7 @@ impl Workspace {
             opened_links: Vec::new(),
             #[cfg(test)]
             url_opener_result: None,
-            last_tab: ([None, None], 0, false, 0, [0; 2]),
+            last_tab: ([None, None], 0, false, 0, [0; 2], false),
             reveal_tab_again: false,
             tab_strip: TabStrip::default(),
             sidebar_fx: ScrollFx::default(),
