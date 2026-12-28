@@ -12,10 +12,8 @@ struct Sidebar: View {
             list.safeAreaInset(edge: .bottom, spacing: 0) {
                 if workspace.query.isEmpty { counts(scroll) }
             }
-            .task(id: workspace.selection) {
-                // The dock takes its new height first, or it covers the row.
-                try? await Task.sleep(for: .milliseconds(250))
-                if let id = workspace.selection { withAnimation { scroll.scrollTo(id) } }
+            .onChange(of: workspace.selection) { _, id in
+                if let id { withAnimation { scroll.scrollTo(id) } }
             }
         }
     }
@@ -256,8 +254,7 @@ private struct TaskRow: View {
         .background(selected ? Color.raised : .clear, in: .rect(cornerRadius: 10))
         .contentShape(Rectangle())
         .onTapGesture {
-            // The second tap goes from the dock to the terminal.
-            if selected { workspace.full = true } else { workspace.selection = item.id }
+            workspace.open(item)
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)

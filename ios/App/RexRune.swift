@@ -24,8 +24,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         if CommandLine.arguments.contains("-sample") {
             let workspace = Workspace()
             workspace.loadSample()
-            if let id = UserDefaults.standard.string(forKey: "open") { workspace.selection = id }
-            workspace.full = UserDefaults.standard.bool(forKey: "full")
+            workspace.arrive()
+            if let id = UserDefaults.standard.string(forKey: "open"),
+               let item = workspace.terminals.first(where: { $0.id == id }) { workspace.open(item) }
             return workspace
         }
         #endif
@@ -139,7 +140,7 @@ struct RootView: View {
             }
             .toolbar {
                 Button("New Task", systemImage: "plus") { workspace.compose() }
-                // Folded, the glass of a third button would cover the dock.
+                // Folded, the list has it beside its counters.
                 if width == .regular {
                     Button("Servers", systemImage: "server.rack") { workspace.showsServers = true }
                 }

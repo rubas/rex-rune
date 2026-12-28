@@ -46,6 +46,7 @@ final class Workspace {
                 opening = nil
                 awaiting.removeAll()
                 held = nil
+                if selection == nil { full = false }
                 show()
             }
         }
@@ -69,9 +70,21 @@ final class Workspace {
     var file: RemoteFile?
     var showsServers = false
     private var shown: Terminal.ID?
-    /// Whether the selected task has the whole screen of the folded phone.
+    /// Whether the folded phone shows the terminal of the selected task, not the list.
     var full = false { didSet { if full != oldValue { show() } } }
-    var wide = false { didSet { if wide != oldValue { show() } } }
+    /// Folded, the phone goes on with the terminal that was beside the list.
+    var wide = false {
+        didSet {
+            guard wide != oldValue else { return }
+            arrive()
+            full = selection != nil
+        }
+    }
+    /// The servers whose tasks still load. The first question among them opens by itself. A later
+    /// one never takes the list from under his thumb.
+    var arriving: Set<UUID> = []
+    /// Whether the terminal on the screen still has the lines of its last size.
+    private var resizing = false
     static let changed = "The question changed, so we didn’t send your answer."
     /// The questions he answered here, and whether the agent had long enough to take the answer.
     private var answered: [Asked: Bool] = [:]
@@ -188,6 +201,7 @@ final class Workspace {
             self.error = Identity.message(for: error)
             return
         }
+        arriving = Set(servers.map(\.id))
         for server in servers {
             status[server.id] = .connecting
             workers[server.id] = Task { [generation] in
@@ -207,6 +221,7 @@ final class Workspace {
                 }
                 guard generation == self.generation else { return }
                 links[server.id] = nil
+                arriving.remove(server.id)
                 composer.capability(nil, for: server.id)
                 status[server.id] = .offline
                 if selected?.server == server.id { frame = nil }
@@ -219,16 +234,16 @@ final class Workspace {
 
     func handle(_ event: Event, from server: Server) {
         func identity(_ block: String) -> String { server.id.uuidString + "/" + block }
-        // A question that came or went covers or uncovers the terminal.
-        defer { if toShow?.id != shown { show() } }
         switch event {
         case .file(let id, let bytes):
             reads.removeValue(forKey: id)?.resume(returning: bytes)
         case .inventory(let online, let tasks, let complete, let epoch, let version):
+            defer { if toShow?.id != shown { show() } }
             api[server.id] = version
             let selectedServerChanged = composer.capability(online ? epoch : nil, for: server.id)
             guard online else {
                 status[server.id] = .offline
+                arriving.remove(server.id)
                 if selected?.server == server.id { frame = nil }
                 return
             }
@@ -251,6 +266,8 @@ final class Workspace {
             terminals.insert(contentsOf: list, at: terminals.firstIndex { $0.server.map(later.contains) == true }
                              ?? terminals.endIndex)
             if openStartedTask() { return }
+            if wide || !arriving.isEmpty { arrive() }
+            if complete { arriving.remove(server.id) }
             guard let previous, previous.server == server.id else { return }
             if selected == nil {
                 // During discovery, keep a restored selection until its session has loaded.
@@ -275,6 +292,7 @@ final class Workspace {
         case .frame(let snapshot):
             if status[server.id] == .online && selected?.server == server.id && selected?.block == snapshot.target.id {
                 frame = snapshot
+                resizing = false
             }
         case .paused:
             if selected?.server == server.id { frame = nil }
@@ -305,7 +323,7 @@ final class Workspace {
         }) else { return false }
         self.opening = nil
         query = ""
-        selection = task.id
+        open(task)
         return true
     }
 
@@ -339,9 +357,17 @@ final class Workspace {
         }
     }
 
-    /// The task whose terminal is on the screen. A question covers it on the folded phone.
-    private var toShow: Terminal? {
-        selected.flatMap { wide || full || question(of: $0) == nil ? $0 : nil }
+    /// The task whose terminal is on the screen.
+    private var toShow: Terminal? { wide || full ? selected : nil }
+
+    func open(_ item: Terminal) {
+        selection = item.id
+        full = true
+    }
+
+    /// Goes to the first question, unless he already chose a task.
+    func arrive() {
+        if selection == nil, let first = asking.first { open(first) }
     }
 
     private func show() {
@@ -349,11 +375,13 @@ final class Workspace {
         if isSample {
             shown = toShow?.id
             frame = selection.flatMap { sampleFrame($0) }
+            resizing = false
             return
         }
         #endif
-        frame = nil
         let shown = toShow
+        // A terminal that only changes its size keeps its lines until the new ones are here.
+        if shown?.id != self.shown { frame = nil }
         self.shown = shown?.id
         for (id, link) in links {
             var request = Request(op: .show, id: shown?.server == id ? shown?.block : nil)
@@ -371,14 +399,19 @@ final class Workspace {
     func fit(_ next: Grid) {
         guard next != grid else { return }
         grid = next
-        if fits { show() }
+        guard fits else { return }
+        resizing = frame != nil
+        show()
     }
+
+    /// Whether the lines on the screen are those of its size now.
+    var settled: Bool { frame != nil && !resizing }
 
     /// Whether the open terminal has the phone's width, so nothing lies beyond its edge.
     var fitted: Bool {
         guard fits, let grid, let cols = frame?.cols,
               isSample || selected?.server.map(current) == true else { return false }
-        return cols <= grid.cols
+        return resizing || cols <= grid.cols
     }
 
     func scroll(_ item: Terminal, lines: Int) {

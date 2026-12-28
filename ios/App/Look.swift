@@ -13,20 +13,6 @@ extension Color {
     static let action = Color(rgb: 0x7cc4ff)
 }
 
-/// A small command beside what it acts on, with a full-height target.
-struct SmallButton: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(Color.action)
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .background(Color.raised.opacity(configuration.isPressed ? 0.5 : 1), in: .capsule)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-    }
-}
-
 /// The project's mark on a square of its own colour, as in the desktop's list.
 struct ProjectBadge: View {
     let project: String

@@ -22,8 +22,8 @@ extension Workspace {
         guard let item = terminals.first(where: { $0.id == id }), composer.hosts.contains(where: { $0.id == item.server })
         else { return nil }
         let columns = fits ? grid?.cols ?? 45 : 150
-        let rows = id == "export" ? Self.agentScreen(columns: columns) : Self.agentScreen(
-            columns: columns, asked: item.topic, said: Self.said[id] ?? "I’m on it.")
+        let rows = id == "export" ? Self.agentScreen(columns: columns, question: item.question) : Self.agentScreen(
+            columns: columns, asked: item.topic, said: Self.said[id] ?? "I’m on it.", question: item.question)
         return Snapshot(target: Target(id: id, host: 0, stream: 0), rows: rows, bg: 0x0a1a29,
                         cursor: [2, rows.count - 3], cols: columns)
     }

@@ -3,7 +3,7 @@ import Foundation
 
 extension Workspace {
     /// A coding agent's screen as it draws it for a terminal of this width.
-    static func agentScreen(columns: Int, asked: String? = nil, said: String = "") -> [[Run]] {
+    static func agentScreen(columns: Int, asked: String? = nil, said: String = "", question: Question? = nil) -> [[Run]] {
         let ink: UInt32 = 0xd7dae0, dim: UInt32 = 0x8b93a1, blue: UInt32 = 0x7aa2f7, green: UInt32 = 0x9ece6a, bg: UInt32 = 0x0a1a29
         typealias Word = (text: String, fg: UInt32, bold: Bool, link: String?)
         var rows: [[Run]] = []
@@ -46,7 +46,15 @@ extension Workspace {
             gap()
             say("● ", green, text("All 214 tests pass. The preview is at") + link("https://preview.example.com/calendar", "https://preview.example.com/calendar") + text("and the change is in") + link("https://github.com/demo/atlas/pull/128", "https://github.com/demo/atlas/pull/128"))
             gap()
-            say("● ", green, text("Which zone should shared events use? Local time reads naturally in each calendar. UTC keeps every export identical."))
+        }
+        if let question {
+            say("● ", green, text(question.text, nil, bold: true))
+            gap()
+            if let why = question.why {
+                say("  ", ink, text(why))
+                gap()
+            }
+            for (index, choice) in question.choices.enumerated() { say("  \(index + 1). ", ink, text(choice)) }
             gap()
         }
         rows.append([run((String(repeating: "─", count: columns), dim, false, nil))])

@@ -1,100 +1,17 @@
 import SwiftUI
 
-/// The folded phone: the list above, and what he deals with now under his thumb.
+/// The folded phone: the list, and the open terminal over it.
 struct Home: View {
     @Bindable var workspace: Workspace
 
-    @State private var typing = false
-
     var body: some View {
-        GeometryReader { bounds in
-            content.modifier(FitsTerminal(workspace: workspace, size: bounds.size, typing: typing))
-        }
-    }
-
-    private var content: some View {
-        VStack(spacing: 0) {
-            Sidebar(workspace: workspace, split: false)
-            if let item = workspace.selected {
-                Dock(workspace: workspace, item: item, typing: $typing)
-                    .ignoresSafeArea(.container, edges: .trailing)
-                    .transition(.move(edge: .bottom))
-            }
-        }
-        .background(Color.canvas.ignoresSafeArea())
-        .animation(.snappy(duration: 0.2), value: workspace.selected == nil)
-        .navigationDestination(isPresented: $workspace.full) {
-            if let item = workspace.selected {
-                TerminalView(workspace: workspace, item: item)
-            }
-        }
-        // Above the keyboard, the glass of these buttons would cover the dock.
-        .toolbarVisibility(typing ? .hidden : .automatic, for: .navigationBar)
-        .sheet(item: $workspace.file) { FileView(workspace: workspace, file: $0) }
-        .onChange(of: workspace.asking.first?.id, initial: true) { _, first in
-            if workspace.selection == nil { workspace.selection = first }
-        }
-    }
-}
-
-private struct Dock: View {
-    let workspace: Workspace
-    let item: Terminal
-    @Binding var typing: Bool
-    @FocusState private var replying: Bool
-    @State private var recording = false
-    @AppStorage("terminalPoints") private var points = 13.0
-
-    var body: some View {
-        let question = workspace.question(of: item)
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    ProjectBadge(project: item.project, side: 22)
-                    Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.strong).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                if let page = question?.page {
-                    Button("Page") { workspace.file = RemoteFile(item: item, path: page) }
-                }
-                Button("Terminal") { workspace.full = true }
-            }
-            .buttonStyle(SmallButton())
-            .padding(.leading, 14)
-            .padding(.trailing, 10)
-            .frame(height: 48)
-            .dynamicTypeSize(...DynamicTypeSize.xLarge)
-            if let question {
-                if !recording || !question.choices.isEmpty {
-                    QuestionCard(workspace: workspace, item: item, question: question,
-                                 typing: replying || recording, limit: 266)
-                }
-            } else if !replying {
-                if let frame = workspace.frame {
-                    Screen(workspace: workspace, item: item, snapshot: frame, points: $points, brief: true)
-                        .frame(height: 224)
-                        .mask {
-                            LinearGradient(stops: [.init(color: .clear, location: 0),
-                                                   .init(color: .black, location: 0.14)],
-                                           startPoint: .top, endPoint: .bottom)
-                        }
-                        .background(Color(rgb: frame.bg))
-                        .environment(\.openURL, OpenURLAction { workspace.open($0, from: item) })
-                        .onTapGesture { workspace.full = true }
-                } else if workspace.held == item.id {
-                    // The list above must not move twice while his answer goes out.
-                    Color.clear.frame(height: 224)
+        Sidebar(workspace: workspace, split: false)
+            .background(Color.canvas.ignoresSafeArea())
+            .navigationDestination(isPresented: $workspace.full) {
+                if let item = workspace.selected {
+                    TerminalView(workspace: workspace, item: item)
                 }
             }
-            Composer(workspace: workspace, item: item, lines: 5, recording: $recording,
-                     replying: $replying)
-        }
-        .onChange(of: replying) { typing = replying }
-        .background(alignment: .top) {
-            UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16)
-                .fill(Color.dock)
-                .ignoresSafeArea(edges: .bottom)
-        }
     }
 }
 

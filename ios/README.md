@@ -1,23 +1,33 @@
 # Rex Rune for iPhone and iPad
 
-The app stays dark in both light and dark appearance. When iPhone Duo is
-folded, the task list sits above a dock that shows the selected task's
-question or the end of its terminal, with a reply field. Tap Terminal in the
-dock to go full screen, where tasks that need you, pinned tasks and ready ones
-are tabs along the top. When the phone is unfolded, the list stays beside the
-terminal. Your selection, draft and connection survive folding.
+The app stays dark in both light and dark appearance. On a folded iPhone Duo
+and other iPhones, the app opens full screen on the terminal of the first
+question. If no question is waiting, it shows the task list. A question that
+arrives later does not take you out of the list. Tap a task to open its
+terminal. Tasks that need you, pinned tasks and ready ones are tabs along the
+top. Tap Back to return to the task list.
+
+On an unfolded iPhone Duo and on iPad, the list stays beside the terminal.
+Folding the phone keeps the open terminal on screen. Your selection, draft and
+connection survive folding.
 
 Tasks that need an answer come first in the list, followed by pinned and ready
 ones. On the desktop, pinned tasks come first. Running, watching and snoozed
 tasks sit at the bottom as counters that open with a tap.
 
-A question shows its choices. Tap a choice to send it. The app stays on that
-task and shows its terminal so you see the agent take the answer. The task
-keeps its place in the list, marked "Answered", until you go to another task.
-The previous and next arrows step through the questions in list order and wrap
-from the last back to the first. If the agent replaced the question in the
-meantime, the app sends nothing and says so. Page opens the web page an agent
-made for its question.
+You read a question in the terminal. Its choices sit in one row of buttons
+under the terminal. Each button shows a number and the first words of the
+choice. If the question's text has scrolled off the screen, it appears above
+the choices. While a question is open or the keyboard is up, the app hides the
+agent's own empty prompt and status lines to leave room for its text.
+
+Tap a choice to send it. The app stays on that task so you see the agent take
+the answer. The task keeps its place in the list, marked "Answered", until you
+go to another task. The previous and next arrows step through the questions in
+list order and wrap from the last back to the first. If the agent replaced the
+question in the meantime, the app sends nothing and says so. Tap Page in the
+toolbar to open the web page an agent made for its question. It does not open
+on its own.
 
 ## Set up the server
 
@@ -100,7 +110,9 @@ field spans the screen. Tap an arrow or Enter on the right. When the keyboard
 opens, the arrows move into the menu with Page up, Page down and task actions.
 A longer draft moves Enter there too. While a question is open, the arrows and
 Enter are in the menu. On other displays, the keyboard menu also offers
-Escape, Tab, Backspace and Ctrl+C.
+Escape, Tab, Backspace and Ctrl+C. To hide the keyboard, tap the button beside
+the reply field or tap the terminal. While the keyboard is up, the app hides
+the top tabs so more lines fit.
 
 Tap the plus beside the reply field to add up to four photos from the library
 or the camera. The app shrinks them to 2048 pixels. Hold the microphone to
@@ -118,10 +130,12 @@ transcribe.
 
 While the phone shows a terminal, that terminal uses the phone's width and
 height on the server so no line is cut off. A desktop viewing the same
-terminal sees that size too. The terminal returns to its previous size when
-you leave the task, close the app or lose the connection, unless someone else
-resized it in the meantime. Turn off Fit to screen in the menu to stop
-resizing and scroll in both directions.
+terminal sees that size too. The terminal takes the new size after you fold,
+unfold or turn the device. The keyboard never changes the size of the program.
+The terminal returns to its previous size when you leave the task, close the
+app or lose the connection, unless someone else resized it in the meantime.
+Turn off Fit to screen in the menu to stop resizing and scroll in both
+directions.
 
 Pinch to change the text size. Drag to scroll, including inside programs that
 scroll themselves. Web links open in Safari. Paths to files on the server open
