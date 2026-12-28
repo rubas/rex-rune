@@ -113,6 +113,8 @@ fn the_row_is_searchable_fits_the_smallest_window_and_lists_default_first() {
 #[test]
 fn choosing_hinted_draws_the_open_window_hinted_at_once_and_saves_it() {
     let (mut rt, sent, host) = panes_under_settings();
+    // Known already, or its timer writes the file in the middle of a slow run.
+    rt.update(|s, _| s.settings.window_size = Some(s.viewport.map(f32::round)));
     let platform = rune::FontSmoothing::default();
     assert_ne!(platform, rune::FontSmoothing::Hinted);
     assert_eq!(rt.font_smoothing(), platform);

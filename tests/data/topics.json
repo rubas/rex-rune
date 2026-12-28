@@ -1,0 +1,89 @@
+{
+  "terminals": [
+    {
+      "title": "Shop: checkout",
+      "repo": "acme/shop"
+    },
+    {
+      "title": "Shop: search",
+      "repo": "acme/shop"
+    },
+    {
+      "title": "Boat: new sails",
+      "repo": "home/boat"
+    },
+    {
+      "title": "Garden: raised beds",
+      "repo": "home/garden"
+    },
+    {
+      "title": "Car: tyres until November",
+      "repo": "home/car"
+    },
+    {
+      "title": "Shop: invoices",
+      "repo": "acme/shop"
+    },
+    {
+      "title": "Cabin: heating",
+      "repo": "home/cabin"
+    },
+    {
+      "title": "Parser: speed",
+      "repo": "acme/parser"
+    },
+    {
+      "title": "Road salt or grit",
+      "repo": "home/cabin"
+    },
+    {
+      "title": "Release notes",
+      "repo": "acme/site"
+    },
+    {
+      "title": "Camera backup",
+      "repo": "home/photos"
+    },
+    {
+      "title": "Shop: warehouse map",
+      "repo": "acme/shop"
+    }
+  ],
+  "searches": [
+    {
+      "search": "plan for snow",
+      "found": [
+        {
+          "terminal": 8,
+          "score": 0.61,
+          "reason": "The drive to the cabin freezes. What do we put down before the first snow?"
+        },
+        {
+          "terminal": 4,
+          "score": 0.22,
+          "reason": "Find winter tyres that are quiet and good in deep snow."
+        },
+        {
+          "terminal": 6,
+          "score": 0.08,
+          "reason": "Keep the pipes from freezing while nobody is there."
+        }
+      ]
+    },
+    {
+      "search": "shop",
+      "found": [
+        {
+          "terminal": 1,
+          "score": 0.5,
+          "reason": "Find a product by its colour."
+        },
+        {
+          "terminal": 9,
+          "score": 0.3,
+          "reason": "Say what is new for our customers this month."
+        }
+      ]
+    }
+  ]
+}
