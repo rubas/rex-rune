@@ -100,7 +100,6 @@ mod widgets;
 mod window_controls;
 mod workspace;
 
-// Ours, apart from upstream's list so that a module added there never meets one of these.
 mod block_panes;
 mod focus_rail;
 mod machine_icons;

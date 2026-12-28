@@ -999,7 +999,7 @@ fn empty_downloads_offers_only_a_live_supported_pane_and_waits_for_a_click() {
         let mut rt = runtime_at(ws, (640., 480.));
         press(&mut rt, Key::Enter);
         assert!(has(&rt, "downloads-popover"));
-        let offered = live && revision >= 13 && rex_rune::platform::downloads::available().is_ok();
+        let offered = live && revision >= 13;
         assert_eq!(has(&rt, "download-file"), offered);
         if offered {
             click(&mut rt, "download-file");

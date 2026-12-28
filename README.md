@@ -9,7 +9,7 @@ also ends the server and its sessions unless lingering is enabled for that login
 It is written in Rust on [Rune](https://github.com/anomalyco/rune) with
 libghostty-vt for terminal emulation and the
 [`rexrs`](https://github.com/a10y/rexrs) control SDK. Published binaries are
-Linux-only; macOS and Windows build from source. Rex Rune is not affiliated
+Linux-only; macOS builds from source. Rex Rune is not affiliated
 with, endorsed by or supported by Superlogical or the Rex authors.
 
 ![Rex Rune in the default Midnight theme, with three tabs, the sessions sidebar and a three-pane split showing a fictional project's file tree, source code and checks](docs/screenshot.png)
@@ -31,13 +31,11 @@ client, launcher and icons, never the `rex` server.
   layering; Gear Lever adds them to the menu). Starting with the release after 0.22.0
   they are built on Ubuntu 22.04 and need only glibc 2.35. The installer needs no root
   there either.
-  `.deb`, tarball, Nix, signatures and uninstall are in
+  `.deb`, tarball, signatures and uninstall are in
   [Installing Rex Rune](docs/install.md).
 - **macOS: source build only.** Build with the Xcode command-line tools and Zig;
   an optional local ad-hoc `Rex Rune.app` wrapper enables notifications. See
   [macOS](docs/building.md#macos).
-- **Windows: MSVC source build only.** CI builds and tests it; native UI and
-  server attachment are untested. See [Windows](docs/building.md#windows).
 
 ## Capabilities
 
@@ -207,21 +205,20 @@ never creates or destroys sessions or invents server layout.
 
 ## Platform support
 
-Published binaries are Linux-only. "CI" means automated build and tests, not
-hands-on acceptance on every desktop.
+Published binaries are Linux-only.
 
-| Area | Linux | macOS | Windows |
-| --- | --- | --- | --- |
-| Published builds | Stable x86_64 and aarch64 binaries, [latest release](https://github.com/shuv1337/rex-rune/releases/latest); pacman, `.deb`, `.rpm`, tarball, `install.sh`, Nix | Source only; no release, installer or notarization | Source only for MSVC; no release or installer |
-| Native UI and input | Exercised with private X11 and Wayland fixtures, not every desktop, compositor or input method | Title row and window checked by hand on macOS 27 Apple silicon; physical Option, dead keys and Finder-started acceptance not checked | Full unit/headless suite in CI (993 passed, 4 ignored); native window, physical input, clipboard, IME, HiDPI and server attachment untested |
-| Server attachment | Unix socket, HTTPS/WSS and SSH hosts | Local socket, HTTPS/WSS and SSH hosts checked from source builds | Network endpoints compile through the unchanged TCP/Rustls path; untested. Unix sockets and SSH hosts are refused; no named pipes |
-| Links and folders | `xdg-open` and the file manager | `open` and Finder | **Not available**: opening a link or Show in folder fails with the system's "program not found" |
-| Notifications | freedesktop service over D-Bus | Notification centre only from a bundled, signed, registered `Rex Rune.app`; permission is requested once. Posting, replacement, seen-close, click and foreground banners after permission are unverified by hand | Not available; Settings reports no service |
-| Sounds | Optional activity sounds through an installed freedesktop player | `afplay` and the system alert sounds; implementation and fake-player tests only, with no native playback or audio-receipt check | Not available |
-| Downloads and uploads | API 13 downloads and API 11 uploads | Downloads and uploads as on Linux, subject to the macOS `~/Downloads` privacy prompt | Downloads refused before creating a file; uploads compile but are untested end to end |
-| SSH hosts | Unix-socket forwarding with `ssh -L`, plus opt-in personal-server setup | As on Linux, with Rex found inside its app when not on `PATH` | Refused before starting SSH; no loopback forwarding |
-| Updates | pacman guidance and **Update now** where the helper is installed; signed installer updates for user installs | Settings reports a source build; nothing is installed | Source builds only; no installer or restart after an update |
-| Accessibility | AT-SPI tree on Linux; inspected with a client script, never with a screen reader | Not checked | Not checked |
+| Area | Linux | macOS |
+| --- | --- | --- |
+| Published builds | Stable x86_64 and aarch64 binaries, [latest release](https://github.com/shuv1337/rex-rune/releases/latest); pacman, `.deb`, `.rpm`, tarball, `install.sh` | Source only; no release, installer or notarization |
+| Native UI and input | Exercised with private X11 and Wayland fixtures, not every desktop, compositor or input method | Title row and window checked by hand on macOS 27 Apple silicon; physical Option, dead keys and Finder-started acceptance not checked |
+| Server attachment | Unix socket, HTTPS/WSS and SSH hosts | Local socket, HTTPS/WSS and SSH hosts checked from source builds |
+| Links and folders | `xdg-open` and the file manager | `open` and Finder |
+| Notifications | freedesktop service over D-Bus | Notification centre only from a bundled, signed, registered `Rex Rune.app`; permission is requested once. Posting, replacement, seen-close, click and foreground banners after permission are unverified by hand |
+| Sounds | Optional activity sounds through an installed freedesktop player | `afplay` and the system alert sounds; implementation and fake-player tests only, with no native playback or audio-receipt check |
+| Downloads and uploads | API 13 downloads and API 11 uploads | Downloads and uploads as on Linux, subject to the macOS `~/Downloads` privacy prompt |
+| SSH hosts | Unix-socket forwarding with `ssh -L`, plus opt-in personal-server setup | As on Linux, with Rex found inside its app when not on `PATH` |
+| Updates | pacman guidance and **Update now** where the helper is installed; signed installer updates for user installs | Settings reports a source build; nothing is installed |
+| Accessibility | AT-SPI tree on Linux; inspected with a client script, never with a screen reader | Not checked |
 
 Linux input fixtures are not a claim about every environment. The macOS app
 bundle is a local convenience, not a release. Synthetic events, private servers
@@ -273,7 +270,7 @@ block or detached block remains. The close goes through the normal session close
 path and closes only that empty, windowless session, so nothing is lost; it
 asks for no undo hold, and reconnect leaves the session alone. The Rex Rune
 window stays open. `--app-id` sets the window's app id or X11 class on Linux and
-the BSDs; macOS and Windows ignore it. Rex's own `--exec` and `--hold` terminal
+the BSDs; macOS ignores it. Rex's own `--exec` and `--hold` terminal
 exit behavior was checked against Rex 1.0.2-snapshot.3043 (API 37) and an older
 snapshot that negotiates API 21; Rex Rune's auto-close path is covered by the
 mock-server and headless UI tests.
@@ -337,8 +334,8 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-Rust 1.99+, Zig 0.17.x and the platform libraries are required. Mise and Nix
-recipes, macOS and Windows builds, private-server acceptance scripts and vendored
+Rust 1.99+, Zig 0.17.x and the platform libraries are required. Mise
+recipes, macOS builds, private-server acceptance scripts and vendored
 patches are in [Building and development](docs/building.md). The code layout,
 conventions and platform boundary rules are in [AGENTS.md](AGENTS.md). Release
 signing and verification are in [Publishing a binary release](docs/releases.md).
@@ -353,7 +350,7 @@ the IME purpose read-back used by tests.
 - [Docs index](docs/README.md) with every document and verification record.
 - [Installing](docs/install.md), [building and development](docs/building.md), [configuration](docs/configuration.md) and [shortcuts](docs/shortcuts.md).
 - [Hosts and connections](docs/hosts.md), [terminal and clipboard](docs/terminal.md) and [downloading files](docs/downloads.md).
-- [Accessibility](docs/accessibility.md), [renamed from Rex Linux](docs/legacy-rex-linux.md), [Nix](docs/nix.md), [self-updates](docs/self-updates.md) and [server compatibility](docs/README.md#server-compatibility).
+- [Accessibility](docs/accessibility.md), [renamed from Rex Linux](docs/legacy-rex-linux.md), [self-updates](docs/self-updates.md) and [server compatibility](docs/README.md#server-compatibility).
 
 ## Contributing
 

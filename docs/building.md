@@ -1,7 +1,7 @@
 # Building and development
 
-Rex Rune builds from source on Linux, macOS and Windows. Published binaries are
-Linux-only; macOS and Windows have no release or installer. This page holds the
+Rex Rune builds from source on Linux and macOS. Published binaries are
+Linux-only; macOS has no release or installer. This page holds the
 complete prerequisites, platform build recipes and development commands. For
 ownership of source files and deeper internals, see [AGENTS.md](../AGENTS.md).
 
@@ -13,8 +13,7 @@ ownership of source files and deeper internals, see [AGENTS.md](../AGENTS.md).
   library from a checksum-pinned source archive with Zig.
 - Linux with Wayland or X11, plus the usual graphics/input libraries: Vulkan,
   OpenGL/EGL for Rune's fallback, xkbcommon, fontconfig and the Wayland/X11
-  client libraries. For other platforms, see [macOS](#macos) and
-  [Windows](#windows).
+  client libraries. For macOS, see [macOS](#macos).
 - A running Rex server that supports an API revision from 0 through 64.
   Compatibility records cover Linux servers **1.1.0-preview.2 (`be7e4dfe`, API 64)**, **1.1.0-preview.1
   (`02a71f8d`, API 57)**, **1.0.2-preview.3 (`b74a3a36`, API 41)**,
@@ -46,10 +45,6 @@ Optionally, [mise](https://mise.jdx.dev/) can provide the toolchain:
 0.17.1, and `mise run build` runs the command above. Run `mise trust` and `mise
 install` once first. Mise does not provide the native Linux libraries listed in
 [Requirements](#requirements).
-
-The repository is also a Nix flake: `nix build .#rex-rune` builds a package with
-the desktop entry and icons, and `nix develop` gives a shell with the toolchain
-and libraries. See [Nix packaging](nix.md).
 
 ### musl (Alpine Linux)
 
@@ -171,100 +166,9 @@ checked by the headless tests, not by hand. While a list or dialog is open, a pr
 on the row closes it rather than moving the window. A window in full screen does
 not save its size, so the next start opens at the last windowed size.
 
-CI builds the app and runs the unit and headless UI tests on macOS for every pull
-request. Physical Option-key presses, dead-key composition, Finder-started
+CI builds the app and runs the unit and headless UI tests on macOS after every push
+to `terminal-sidebar`, not on pull requests. Physical Option-key presses, dead-key composition, Finder-started
 acceptance and every native macOS interaction are not checked by that CI job.
-
-## Windows
-
-A source build only, for `x86_64-pc-windows-msvc`. There is no Windows release or
-installer. A contributor reported opening a native window on Windows 11 x64.
-Attachment to a real server is still untested. CI on `windows-2025` compiles the
-probes and app, runs the full unit and headless UI suite (including platform and
-DirectWrite font tests), separately runs the no-UI Ghostty VT and keymap
-integration tests, and checks Clippy, `--version` and `--help`. On 2026-11-13
-(PST) that suite reported **993 passed, 0 failed, 4 ignored**. Headless tests do
-not validate a native window, real input, clipboard/IME, display scaling or
-server attachment. Existing platform exclusions remain: Unix download-store/SSH
-fixtures and the Linux installer do not run on Windows; tests that need a
-private display, bus or server, or special font setup remain opt-in.
-
-Install [Visual Studio Build
-Tools](https://visualstudio.microsoft.com/downloads/) with the **Desktop
-development with C++** workload and its Windows SDK. Install
-[rustup](https://rustup.rs/) and [Zig](https://ziglang.org/) 0.17.x (CI uses
-0.17.1). Put Zig on `PATH`, then open a Developer PowerShell for Visual Studio
-in the checkout. To build and open the app:
-
-```powershell
-rustup toolchain install 1.99.1-x86_64-pc-windows-msvc
-rustup override set 1.99.1-x86_64-pc-windows-msvc
-cargo run --locked --bin rex-rune
-```
-
-The two `rustup` steps are one-time setup. After the build you can launch
-`target\debug\rex-rune.exe` directly. No Rex server is needed to open Settings.
-To use a terminal pane, attach to an existing session on a network host as
-shown below.
-
-If the `ghostty-vt-sys` build script cannot download its source because TLS
-verification fails, fetch and verify the archive yourself. These are the exact URL
-and SHA-256 from the crate's `GHOSTTY.lock`. Stop if the hash does not match. Use a
-new, empty extraction folder:
-
-```powershell
-$archive = Join-Path $env:TEMP "rex-ghostty.tar.gz"
-$source = Join-Path $env:TEMP ("rex-ghostty-" + [guid]::NewGuid())
-curl.exe --proto '=https' --tlsv1.2 -fsSLo $archive https://tip.files.ghostty.org/83fb95624b0439ee660c2679b43b38c8b63769cd/libghostty-vt-source.tar.gz
-if ($LASTEXITCODE -ne 0) { throw "Ghostty download failed" }
-$expected = "ed57ae9b95581c88f2614e976c1d3f146c02d443a3c26139200eb9de6e645eb4"
-if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLower() -ne $expected) { throw "Ghostty hash mismatch" }
-New-Item -ItemType Directory $source | Out-Null
-tar.exe -xzf $archive -C $source --strip-components=1
-if ($LASTEXITCODE -ne 0) { throw "Ghostty extraction failed" }
-$env:GHOSTTY_SOURCE_DIR = $source
-cargo build --locked --bin rex-rune
-```
-
-[`scripts/prefetch-ghostty.py`](../scripts/prefetch-ghostty.py), which CI runs on
-all three platforms, does the same with retries and also fetches Ghostty's Zig
-packages; it reads the URL and hash from `GHOSTTY.lock` itself. Run it with
-`python scripts/prefetch-ghostty.py --work-dir <folder> --zig-cache <folder>`
-and set the `GHOSTTY_SOURCE_DIR` and `ZIG_GLOBAL_CACHE_DIR` it prints before
-building.
-
-For contributors, the probe and test commands are separate from app setup:
-
-```powershell
-cargo build --locked --no-default-features --bins
-cargo test --locked --no-default-features --test cursor_policy --test prompt_navigation --test keymap_fixture
-cargo test --locked --all-features --no-fail-fast
-.\target\debug\rex-rune.exe --version
-.\target\debug\rex-rune.exe --help
-```
-
-| Area | On Windows |
-| --- | --- |
-| VT decoding and command-line startup | Linked and run in CI; no native window check |
-| `https://`, `wss://`, `http://`, `ws://` hosts | The unchanged TCP and Rustls path compiles; real server attachment is untested |
-| Local host and `unix://` | Refused with a message suggesting an `https://` host. Use `--endpoint` or `REX_SERVER` to choose a network host. Once another host is saved, the unsupported `unix://` placeholder can be removed and will not be added back unless explicitly requested. Named pipes are not implemented |
-| `ssh://` hosts | Refused before starting SSH; no loopback TCP forwarding |
-| Downloads | Refused before creating a file or asking the server for a ticket; CI tests the refusal boundary, not a working download store |
-| Uploads | Compile with portable random IDs; end-to-end uploads are untested |
-| Folders | Settings in `%APPDATA%\rex-rune`, state in `%LOCALAPPDATA%\rex-rune`, home from `USERPROFILE`, else `HOMEDRIVE` with `HOMEPATH`. Missing AppData variables fall back to `<home>\AppData\Roaming` and `<home>\AppData\Local`. The default download folder is `<home>\Downloads`, though downloads are refused |
-| Fonts | Listed and resolved through DirectWrite by the code macOS uses with Core Text; a missing family falls back to Cascadia Mono, then Consolas. CI lists and resolves Consolas through DirectWrite and runs the headless UI suite; native window rendering remains untested |
-| Window chrome, input, clipboard and IME | Headless UI behavior is tested in CI; native interaction is not tested on Windows |
-| Primary selection | Windows has none; the setting is not shown |
-| Notifications, sounds, opening links, Show in folder | Not available yet. Opening a link or a folder fails with the system's "program not found"; Settings reports no notification service and no sound player |
-| Updates | Source builds only; no installer or restart after an update |
-
-To try a host, run:
-
-```powershell
-.\target\debug\rex-rune.exe --endpoint https://my-host.example.ts.net --session work
-```
-
-This is not a verified Windows attachment recipe.
 
 ## Development
 

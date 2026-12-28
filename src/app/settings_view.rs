@@ -1051,11 +1051,7 @@ fn host_card(s: &Workspace, i: usize, last: bool) -> El {
     }
     rows.push(setting(
         "Remote control",
-        if super::platform::open::URL_SUPPORTED {
-            "Let rex commands and other clients on this host change the view, mute tabs, and open web links on this computer."
-        } else {
-            "Let rex do and other clients on this host change the view and mute tabs in this window."
-        },
+        "Let rex commands and other clients on this host change the view, mute tabs, and open web links on this computer.",
         Switch::new(host.remote_control)
             .flat()
             .label(format!("Remote control for {}", host.label))
@@ -1093,7 +1089,7 @@ fn hosts(s: &Workspace) -> El {
         )])),
         super::shared_hosts::section(s),
     ];
-    sections.extend(super::ssh_agent::section(s));
+    sections.push(super::ssh_agent::section(s));
     sections.push(section(
         "This client",
         [card([disclosure(

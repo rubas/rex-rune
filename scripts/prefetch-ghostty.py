@@ -21,7 +21,7 @@ it lists the build's steps with the `-D` options the build script passes, which 
 fetch the lazy packages that configuration asks for (about 7 MB). `--fetch all` runs
 `zig build --fetch=all` instead, every package Ghostty names (about 106 MB from more hosts).
 
-Standard library only; runs on Linux, macOS and Windows (from Git Bash or PowerShell).
+Standard library only; runs on Linux and macOS.
 
     python3 scripts/prefetch-ghostty.py --work-dir "$RUNNER_TEMP/ghostty-prefetch" \\
         --zig-cache "$RUNNER_TEMP/zig-global-cache"
@@ -137,10 +137,9 @@ def retry(action, attempts, delay, what, sleep=time.sleep, log=print):
 
 
 def download(url, destination):
-    """Download `url` to `destination`, raising `Transient` on any network failure.
+    """Download `url` to `destination` with curl if it is there, else urllib.
 
-    curl is preferred where it is on PATH: on Windows that is Git's own curl, whose TLS
-    accepts the host's certificate chain where the system stack has refused it.
+    Any network failure raises `Transient`.
     """
     curl = shutil.which('curl')
     if curl:

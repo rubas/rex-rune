@@ -144,7 +144,7 @@ impl DialContext {
     /// The relay to use for `endpoint` now, and where it leads: only for a saved host on a
     /// tailnet address while the local server publishes one.
     pub fn route(&self, endpoint: &str) -> Option<(TailnetRelay, TailnetTarget)> {
-        if !self.saved || !crate::platform::local::TAILNET_RELAY {
+        if !self.saved {
             return None;
         }
         let target = TailnetTarget::parse(endpoint)?;
@@ -269,9 +269,7 @@ impl DialContext {
 
     /// Whether a relay appearing should end `endpoint`'s reconnect wait.
     pub fn may_relay(&self, endpoint: &str) -> bool {
-        self.saved
-            && crate::platform::local::TAILNET_RELAY
-            && TailnetTarget::parse(endpoint).is_some()
+        self.saved && TailnetTarget::parse(endpoint).is_some()
     }
 
     /// A receiver for relay changes, with the current one already seen.
@@ -735,8 +733,7 @@ async fn connect(
     Ok(client)
 }
 
-// socket2 exposes the keepalive time and interval getters only on Unix.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

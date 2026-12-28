@@ -108,10 +108,6 @@ fn managed_forward_actions_follow_the_remote_port_and_stay_out_of_the_pty() {
     for _ in 0..30 {
         rt.frame(1. / 60.);
     }
-    if !rex_rune::platform::local::SSH_AVAILABLE {
-        assert!(!has(&rt, "Forward"));
-        return;
-    }
     click(&mut rt, "Forward");
     assert!(matches!(
         rx.try_recv(),
@@ -221,7 +217,7 @@ fn managed_forward_toggle_only_applies_to_eligible_rows_and_filters_by_local_por
         let mut rt = runtime(ws);
         port_shortcut(&mut rt, true);
         assert!(rt.state.opened_links.is_empty());
-        if endpoint != SSH || address != "0.0.0.0" || !rex_rune::platform::local::SSH_AVAILABLE {
+        if endpoint != SSH || address != "0.0.0.0" {
             assert!(rx.is_empty());
             assert!(!has(&rt, "Forward"));
             continue;
@@ -729,9 +725,7 @@ fn ports_remote_ssh_draw() {
 
 #[test]
 fn ports_managed_draw() {
-    if rex_rune::platform::local::SSH_AVAILABLE {
-        draw("managed", SSH, 21);
-    }
+    draw("managed", SSH, 21);
 }
 
 #[test]

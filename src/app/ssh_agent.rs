@@ -22,31 +22,15 @@ pub enum ProbeState {
     Ready(Report),
 }
 
+#[derive(Default)]
 pub struct SshAgentState {
     pub generation: u64,
     pub pending_wake: bool,
     pub state: ProbeState,
-    /// Mirrors `platform::local::ssh_available()`; mutable in tests to exercise Windows omission.
-    pub available: bool,
     #[cfg(test)]
     pub probe_requests: Vec<(u64, SshAgent, bool)>,
     #[cfg(test)]
     pub sent_host_updates: Vec<(usize, Option<PathBuf>, bool)>,
-}
-
-impl Default for SshAgentState {
-    fn default() -> Self {
-        Self {
-            generation: 0,
-            pending_wake: false,
-            state: ProbeState::Idle,
-            available: rex_rune::platform::local::ssh_available(),
-            #[cfg(test)]
-            probe_requests: Vec::new(),
-            #[cfg(test)]
-            sent_host_updates: Vec::new(),
-        }
-    }
 }
 
 fn short_socket_label(socket: &str, max_chars: usize) -> String {
@@ -90,9 +74,6 @@ impl Workspace {
     /// Start an off-thread SSH agent discovery/probe pass. Never called on app startup;
     /// triggered only when opening Remote Hosts settings, picking an agent, or pressing Refresh.
     pub fn refresh_ssh_agents(&mut self, wake_on_ready: bool) {
-        if !self.ssh_agent.available {
-            return;
-        }
         self.ssh_agent.generation += 1;
         let generation = self.ssh_agent.generation;
         self.ssh_agent.pending_wake |= wake_on_ready;
@@ -348,14 +329,11 @@ pub fn validate_socket_form(input: &str) -> Result<String, String> {
     parse_socket(input).map_err(str::to_owned)
 }
 
-/// Settings → Remote Hosts → SSH group. Returns `None` on platforms without SSH (Windows).
-pub fn section(s: &Workspace) -> Option<El> {
-    if !s.ssh_agent.available {
-        return None;
-    }
+/// Settings → Remote Hosts → SSH group.
+pub fn section(s: &Workspace) -> El {
     let choice = selected_label(s);
     let (detail, chip_label, chip_tone, chip_why) = status_presentation(s);
-    Some(settings_kit::section(
+    settings_kit::section(
         "SSH",
         [
             card([
@@ -386,5 +364,5 @@ pub fn section(s: &Workspace) -> Option<El> {
             ]),
             footnote("IdentityAgent in ~/.ssh/config still chooses the agent for hosts it names."),
         ],
-    ))
+    )
 }

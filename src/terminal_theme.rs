@@ -522,8 +522,7 @@ selection-foreground = #1e1e2e
         let resources = root.path().join("resources");
         let data = root.path().join("share");
         let config = root.path().join("xdg");
-        // Drive-qualified absolute paths and the host's path-list separator on Windows;
-        // still include a relative entry to verify it is ignored on every platform.
+        // The relative entry must be ignored.
         let data_dirs = std::env::join_paths([data.as_path(), Path::new("relative")]).unwrap();
         let env = |config: &Path| {
             let config = config.as_os_str().to_owned();

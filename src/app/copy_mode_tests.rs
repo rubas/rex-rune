@@ -440,16 +440,10 @@ fn single_action_registration_keymap_shortcuts_and_entry_guards() {
 
 #[test]
 fn control_v_starts_block_selection_even_when_bound_to_paste() {
-    for platform in [
-        DefaultPlatform::Windows,
-        DefaultPlatform::Linux,
-        DefaultPlatform::Macos,
-    ] {
+    for platform in [DefaultPlatform::Linux, DefaultPlatform::Macos] {
         let (mut ws, _host_rx) = tabbed_workspace("single");
-        if platform != DefaultPlatform::Windows {
-            ws.settings.shortcut_file.overrides =
-                Overrides::parse(&json!([{"keys": "ctrl+v", "action": "pane.paste"}]));
-        }
+        ws.settings.shortcut_file.overrides =
+            Overrides::parse(&json!([{"keys": "ctrl+v", "action": "pane.paste"}]));
         ws.local_keymap = keymap::resolve(
             &[keymap::defaults_for(platform)],
             &ws.settings.shortcut_file.overrides,
@@ -967,7 +961,7 @@ fn layout_independent_symbols_and_modifier_preservation() {
         ]
     );
 
-    // macOS Option+4 (`$`) and Windows/Linux AltGr+4 (`$`, `^`) dispatch symbol motions,
+    // macOS Option+4 (`$`) and Linux AltGr+4 (`$`, `^`) dispatch symbol motions,
     // while Option/AltGr letters (`Alt+j`, `Ctrl+Alt+j`) stay swallowed without moving.
     send_key(
         &mut rt,

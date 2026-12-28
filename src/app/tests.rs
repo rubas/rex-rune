@@ -12,6 +12,8 @@ mod activity_list_tests;
 mod activity_sidebar_tests;
 #[path = "alternate_scroll_tests.rs"]
 mod alternate_scroll_tests;
+#[path = "own_tests/answer_stack.rs"]
+mod answer_stack_tests;
 #[path = "bindings_integration_tests.rs"]
 mod bindings_integration_tests;
 #[path = "blur_tests.rs"]
@@ -28,16 +30,6 @@ mod copy_mode_tests;
 mod cursor_blink_tests;
 #[path = "directory_tests.rs"]
 mod directory_tests;
-#[path = "hot_path_bench_tests.rs"]
-mod hot_path_bench_tests;
-#[path = "ports_tests.rs"]
-mod ports_tests;
-#[path = "program_resume_tests.rs"]
-mod program_resume_tests;
-// These fixtures exercise Unix process identity and the POSIX download store.
-#[path = "own_tests/answer_stack.rs"]
-mod answer_stack_tests;
-#[cfg(unix)]
 #[path = "downloads_tests.rs"]
 mod downloads_tests;
 #[path = "find_tests.rs"]
@@ -58,6 +50,8 @@ mod header_fading_tests;
 mod home_tests;
 #[path = "host_filter_tests.rs"]
 mod host_filter_tests;
+#[path = "hot_path_bench_tests.rs"]
+mod hot_path_bench_tests;
 #[path = "ime_tests.rs"]
 mod ime_tests;
 #[path = "independent_tab_tests.rs"]
@@ -92,8 +86,12 @@ mod pane_header_tests;
 mod pane_verb_tests;
 #[path = "polish_tests.rs"]
 mod polish_tests;
+#[path = "ports_tests.rs"]
+mod ports_tests;
 #[path = "program_icon_tests.rs"]
 mod program_icon_tests;
+#[path = "program_resume_tests.rs"]
+mod program_resume_tests;
 #[path = "prompt_tests.rs"]
 mod prompt_tests;
 #[path = "own_tests/question_card.rs"]
@@ -498,7 +496,7 @@ fn the_window_size_is_saved_once_a_resize_settles_but_not_when_maximized_or_full
     assert_eq!(ws.resized, None);
     assert_eq!(ws.save_window_size(), None);
     assert_eq!(relaunch(&ws).settings.window_size, Some([1100., 750.]));
-    // Full screen without traffic lights (Linux, Windows) is the screen's size, not one to keep.
+    // Full screen without traffic lights (Linux) is the screen's size, not one to keep.
     ws.window_resized([1000., 700.], false, false);
     ws.window_resized([1920., 1080.], false, true);
     assert_eq!(ws.resized, None);
@@ -2158,7 +2156,7 @@ fn tab_to_close_and_return_ends_the_programs_where_the_platform_presses_the_focu
     assert!(rt.state.panel.is_none(), "Return answered the dialog");
     let sent = requests(&rx);
     if super::platform::keys::RETURN_PRESSES_FOCUSED {
-        // Linux and Windows: Return presses the focused Close button, as their dialogs do.
+        // Linux: Return presses the focused Close button, as their dialogs do.
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!(sent[0].0, "session.close_window");
         assert_eq!(sent[0].2["window_id"], "a");
@@ -5040,9 +5038,6 @@ fn open_add_host(rt: &mut Runtime<Workspace>) {
 #[test]
 fn ssh_key_dialog_defaults_to_not_now_and_only_reconnects_after_self_check() {
     use rex_rune::ssh::Problem;
-    if rex_rune::platform::local::require_ssh().is_err() {
-        return;
-    }
     let mut ws = workspace();
     let endpoint = "ssh://work-alias";
     ws.settings.hosts[0].endpoint = endpoint.into();
@@ -5100,7 +5095,6 @@ pub(super) fn ssh_facts(os: &str, uid: u32, rex: bool) -> rex_rune::ssh::Problem
 #[test]
 fn ssh_install_offer_table_and_local_only_command_ids() {
     use rex_rune::ssh::Problem;
-    let allowed_here = rex_rune::platform::local::require_ssh().is_ok();
     for (problem, endpoint, key) in [
         (
             Some(ssh_facts("Linux", 1000, false)),
@@ -5125,7 +5119,7 @@ fn ssh_install_offer_table_and_local_only_command_ids() {
             ("start", "Start personal server…", "host.start_server"),
             ("key", "Check host key…", "host.check_key"),
         ] {
-            let expected = key == offer && allowed_here;
+            let expected = key == offer;
             let mut rt = runtime(ws_for_ssh_offer(endpoint, problem.clone()));
             assert_eq!(has(&rt, &format!("offer-ssh-{offer}")), expected);
             rt.update(|s, _| s.open_panel(PanelKind::Host(0), "Host menu", &[]));
@@ -5164,9 +5158,6 @@ fn ssh_install_dialog_histories_gate_answers_and_reconnect() {
         Problem,
         install::{Answer, Event},
     };
-    if rex_rune::platform::local::require_ssh().is_err() {
-        return;
-    }
     for approve in [false, true] {
         let mut ws = workspace();
         ws.settings.hosts[0].endpoint = "ssh://box".into();
@@ -5264,9 +5255,6 @@ fn ssh_install_closing_editing_or_removing_host_stops_the_run() {
         Problem,
         install::{Answer, Event},
     };
-    if rex_rune::platform::local::require_ssh().is_err() {
-        return;
-    }
     for action in ["close", "remove", "edit", "settings", "updates"] {
         let mut ws = workspace_hosts(if action == "remove" { 2 } else { 1 });
         ws.settings.hosts[0].endpoint = "ssh://box".into();
@@ -5305,9 +5293,6 @@ fn ssh_install_closing_editing_or_removing_host_stops_the_run() {
 #[test]
 fn ssh_install_unrecognized_prompt_has_only_stop_and_copy() {
     use rex_rune::ssh::{Problem, install::Event};
-    if rex_rune::platform::local::require_ssh().is_err() {
-        return;
-    }
     let problem = ssh_facts("Linux", 1000, false);
     let Problem::NoServer(facts) = problem.clone() else {
         unreachable!()
@@ -5351,9 +5336,6 @@ fn disconnected_host_recovery_names_the_host_and_opens_the_existing_controls() {
 
 #[test]
 fn ssh_start_is_explicit_one_shot_and_defaults_to_not_now() {
-    if rex_rune::platform::local::require_ssh().is_err() {
-        return;
-    }
     let mut ws = workspace();
     ws.settings.hosts[0].endpoint = "ssh://work-alias".into();
     ws.hosts[0].model.ssh_problem = Some(ssh_facts("Linux", 1000, true));
@@ -5448,9 +5430,6 @@ fn ssh_start_is_explicit_one_shot_and_defaults_to_not_now() {
 #[test]
 fn ssh_start_states_fit_at_minimum_size() {
     use rex_rune::ssh::setup::Attachment;
-    if rex_rune::platform::local::require_ssh().is_err() {
-        return;
-    }
 
     let mut camera = pane_verb_tests::Camera::new();
     let _families = camera
@@ -5548,9 +5527,6 @@ fn ssh_start_states_fit_at_minimum_size() {
 
 #[test]
 fn ssh_setup_offers_explicit_socket_without_reconnecting_or_starting_again() {
-    if rex_rune::platform::local::require_ssh().is_err() {
-        return;
-    }
     let mut ws = workspace();
     ws.settings.hosts[0].endpoint = "ssh://box".into();
     ws.hosts[0].model.ssh_problem = Some(ssh_facts("Linux", 1000, true));
@@ -5631,9 +5607,6 @@ fn ssh_setup_completion_does_not_reconnect_removed_or_connected_hosts() {
 
 #[test]
 fn ssh_setup_does_not_offer_for_auth_errors_custom_sockets_or_stale_hosts() {
-    if rex_rune::platform::local::require_ssh().is_err() {
-        return;
-    }
     let mut ws = workspace();
     ws.settings.hosts[0].endpoint = "ssh://box".into();
     assert!(
@@ -6555,7 +6528,6 @@ fn settings_updates_shows_channel_guidance_opt_out_and_silent_background_failure
             InstallChannel::Deb { custom_hint: None },
             "sudo apt install ./rex-rune_0.6.0_",
         ),
-        (InstallChannel::Nix, "nix flake update rex-rune"),
     ] {
         rt.update(|s, _| s.updates.channel = channel);
         rt.frame(1. / 60.);

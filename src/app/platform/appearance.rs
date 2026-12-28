@@ -4,11 +4,11 @@
 //! the desktop's own answer here so that, following the system, it can draw such a desktop
 //! light, as its other windows are, while a desktop that asks for dark still gets dark.
 //!
-//! Only Linux and the BSDs ask; macOS and Windows always state an appearance, so there this
+//! Only Linux and the BSDs ask; macOS always states an appearance, so there this
 //! stays [`Desktop::Unread`] and the system's answer is used as it is.
 
 /// What the desktop said about its appearance.
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Desktop {
     /// No answer yet, or a platform that is not asked.
@@ -21,7 +21,7 @@ pub enum Desktop {
 }
 
 /// The desktop's answer as Rune gives it: dark, light or neither.
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn desktop_from(dark: Option<bool>) -> Desktop {
     match dark {
         Some(true) => Desktop::Dark,
@@ -30,7 +30,7 @@ pub fn desktop_from(dark: Option<bool>) -> Desktop {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 mod watch {
     use super::Desktop;
     use std::sync::atomic::{AtomicU8, Ordering};
@@ -69,7 +69,7 @@ mod watch {
     }
 }
 
-#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[cfg(target_os = "macos")]
 mod watch {
     use super::Desktop;
 

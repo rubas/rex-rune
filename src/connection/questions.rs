@@ -271,7 +271,6 @@ impl Picture {
     /// joins no session the person hasn't opened. This connection takes no size or focus, and
     /// it goes as a command line client, as `rex cp` does, which `rex client ls` leaves out.
     async fn receive(&self, dial: &transport::DialContext, endpoint: &str) -> Result<Vec<u8>> {
-        crate::platform::downloads::available()?;
         let mut client = transport::control_for_kind(
             dial,
             endpoint,

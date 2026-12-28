@@ -326,7 +326,6 @@ fn launch(profile: &Path, fine: bool) -> Result<Child> {
             ]);
         }
     }
-    #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     command
         .arg(format!("--user-data-dir={}", profile.display()))
@@ -360,7 +359,6 @@ fn feed(
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    #[cfg(unix)]
     if matches!(child.try_wait(), Ok(None)) {
         // SAFETY: only sends a signal, to the group that this child leads. Nobody has waited
         // for the child yet, so the number is still its own.

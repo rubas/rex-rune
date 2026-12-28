@@ -96,7 +96,6 @@ impl Config {
 }
 
 async fn config(target: &Target, ssh: &OsStr, agent: Option<&Path>) -> Result<Config> {
-    crate::platform::local::require_ssh()?;
     let mut args = target.config_options();
     args.extend(["-G".into(), "--".into(), target.destination()]);
     let result = output(ssh, args, agent).await?;
@@ -311,7 +310,7 @@ async fn trust_with(
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ssh::fake_tool;

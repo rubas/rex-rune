@@ -165,6 +165,8 @@ impl Identity {
 struct Presence {
     #[serde(flatten)]
     owner: Identity,
+    /// Nothing reads it now. A client from before, still running beside this one, cannot
+    /// parse the file without it.
     updated_ms: u64,
     wake_socket: Option<String>,
     #[serde(flatten)]
@@ -206,10 +208,7 @@ struct State {
 impl State {
     fn sweep(&mut self, now: u64, dir: &Path) {
         self.windows.retain(|p| {
-            let alive = process_alive(p.owner.pid, p.owner.started).unwrap_or_else(|| {
-                now.checked_sub(p.updated_ms)
-                    .is_some_and(|age| age < 60_000)
-            });
+            let alive = process_alive(p.owner.pid, p.owner.started);
             if !alive && p.wake_socket.is_some() {
                 let _ = fs::remove_file(dir.join(p.owner.socket()));
             }
@@ -518,8 +517,8 @@ fn regular_or_absent(path: &Path) -> io::Result<()> {
 
 impl Shared {
     fn lock(&self) -> io::Result<File> {
-        prepare_runtime_dir(self.dir.parent().unwrap())?;
-        prepare_runtime_dir(&self.dir)?;
+        dirs::private(self.dir.parent().unwrap())?;
+        dirs::private(&self.dir)?;
         let path = self.dir.join("state.lock");
         regular_or_absent(&path)?;
         // A permanent inode beside the atomically replaced record.

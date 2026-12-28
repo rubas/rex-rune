@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
     actions::{self, Remote},
-    platform::open::{LaunchUrlError, URL_SUPPORTED},
+    platform::open::LaunchUrlError,
 };
 use rex_rune::connection::perform::{Outcome, Pending, Request};
 use serde_json::{Value, json};
@@ -126,7 +126,6 @@ fn remote_default_off_and_all_hazards_are_denied_without_side_effects() {
             };
             let expected = match spec.remote() {
                 Remote::Never(_) => "not_supported",
-                Remote::OpenUrl if enabled && !URL_SUPPORTED => "not_supported",
                 Remote::TabState | Remote::OpenUrl if enabled => "bad_request",
                 Remote::View { .. } | Remote::TabState | Remote::OpenUrl => "refused",
             };
@@ -141,27 +140,25 @@ fn remote_default_off_and_all_hazards_are_denied_without_side_effects() {
 }
 
 #[test]
-fn open_url_is_advertised_only_on_supported_platforms() {
+fn open_url_is_advertised_but_is_no_shortcut() {
     let ws = workspace_hosts(1);
     let declaration = ws
         .keymap_declaration()
         .request
         .actions
         .into_iter()
-        .find(|a| a.name == actions::OPEN_URL);
-    assert_eq!(declaration.is_some(), URL_SUPPORTED);
-    if let Some(declaration) = declaration {
-        assert_eq!(declaration.kind.as_deref(), Some("client"));
-        assert_eq!(
-            declaration.args.unwrap(),
-            json!({
-                "type": "object",
-                "properties": {"url": {"type": "string"}},
-                "required": ["url"],
-                "additionalProperties": false,
-            }),
-        );
-    }
+        .find(|a| a.name == actions::OPEN_URL)
+        .unwrap();
+    assert_eq!(declaration.kind.as_deref(), Some("client"));
+    assert_eq!(
+        declaration.args.unwrap(),
+        json!({
+            "type": "object",
+            "properties": {"url": {"type": "string"}},
+            "required": ["url"],
+            "additionalProperties": false,
+        }),
+    );
     assert!(
         actions::find(actions::OPEN_URL).is_none(),
         "not a shortcut or a returned action"
@@ -202,45 +199,32 @@ fn open_url_uses_requesting_host_consent_and_connection_epoch() {
     invalid.request.args = json!({"url": "file:///etc/passwd"});
     ws.remote_perform(1, invalid, &mut tx);
     let outcome = reply(&rx);
-    if URL_SUPPORTED {
-        assert!(
-            matches!(outcome, Outcome::Error { code: "refused", message }
+    assert!(
+        matches!(outcome, Outcome::Error { code: "refused", message }
             if message.contains("HTTP or HTTPS") && !message.contains("/etc/passwd"))
-        );
-    } else {
-        code(outcome, "not_supported");
-    }
+    );
     assert!(ws.opened_links.is_empty());
 
     ws.remote_perform(1, request, &mut tx);
-    if URL_SUPPORTED {
-        let HostCommand::PerformReply {
-            epoch,
-            call_id,
-            outcome,
-        } = rx.try_recv().unwrap()
-        else {
-            panic!("expected the reply to client.url.open");
-        };
-        assert_eq!(
-            (epoch, call_id.as_str(), outcome),
-            (2, "1", Outcome::Performed)
-        );
-        assert_eq!(ws.opened_links, [url]);
-    } else {
-        // An unsolicited event still gets a reply even without the keymap declaration.
-        code(reply(&rx), "not_supported");
-        assert!(ws.opened_links.is_empty());
-    }
+    let HostCommand::PerformReply {
+        epoch,
+        call_id,
+        outcome,
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("expected the reply to client.url.open");
+    };
+    assert_eq!(
+        (epoch, call_id.as_str(), outcome),
+        (2, "1", Outcome::Performed)
+    );
+    assert_eq!(ws.opened_links, [url]);
     assert!(rx.is_empty());
     assert_eq!(ws.active, 0, "opening a URL does not switch hosts");
 }
 
 #[test]
 fn remote_url_rate_is_enforced_per_host_and_invalid_urls_are_free() {
-    if !URL_SUPPORTED {
-        return;
-    }
     let mut ws = workspace_hosts(2);
     let first = capture_host(&mut ws, 0);
     let second = capture_host(&mut ws, 1);
@@ -270,9 +254,6 @@ fn remote_url_rate_is_enforced_per_host_and_invalid_urls_are_free() {
 
 #[test]
 fn remote_url_launch_errors_consume_the_budget_but_busy_slots_do_not() {
-    if !URL_SUPPORTED {
-        return;
-    }
     let mut ws = workspace_hosts(1);
     let rx = capture_host(&mut ws, 0);
     let mut tx = rune::Tx::default();

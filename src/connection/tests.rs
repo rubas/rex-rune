@@ -5,8 +5,6 @@ use super::*;
 mod cwd_tests;
 #[path = "directory_tests.rs"]
 mod directory_tests;
-// These fixtures use the POSIX download store and Unix symbolic links.
-#[cfg(unix)]
 #[path = "download_tests.rs"]
 mod download_tests;
 #[path = "event_order_tests.rs"]
@@ -31,7 +29,6 @@ mod layout_drop_tests;
 mod merged_keymap_tests;
 #[path = "navigation_tests.rs"]
 mod navigation_tests;
-#[cfg(unix)]
 #[path = "pairing_tests.rs"]
 mod pairing_tests;
 #[path = "perform_tests.rs"]
@@ -50,12 +47,10 @@ mod server_controls_tests;
 mod server_info_tests;
 #[path = "session_close_tests.rs"]
 mod session_close_tests;
-#[cfg(unix)]
 #[path = "ssh_agent_tests.rs"]
 mod ssh_agent_tests;
 #[path = "status_sweep_tests.rs"]
 mod status_sweep_tests;
-#[cfg(unix)]
 #[path = "tailnet_relay_tests.rs"]
 mod tailnet_relay_tests;
 #[path = "tailscale_tests.rs"]
@@ -2294,8 +2289,8 @@ async fn searching_needs_no_server_while_the_host_reconnects() {
             .unwrap();
     };
     let notice = || host.model.lock().unwrap().notice.clone();
-    // A refused TCP connection takes longer on Windows. Observe the retry state rather
-    // than assuming the first connection attempt has finished after 200 ms.
+    // Observe the retry state rather than assuming the first connection attempt has
+    // finished after 200 ms.
     until(&host, |m| m.status.starts_with("Disconnected")).await;
     send(Command::Search("needle".into()));
     send(Command::SearchStep(true));

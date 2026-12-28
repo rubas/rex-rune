@@ -18,7 +18,6 @@ pub struct Setup {
 
 impl Workspace {
     pub(super) fn ssh_offer(&self, host: usize) -> Option<SetupOffer> {
-        rex_rune::platform::local::require_ssh().ok()?;
         let state = &self.hosts.get(host)?.model;
         if state.connected {
             return None;
