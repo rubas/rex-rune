@@ -113,6 +113,8 @@ fn the_row_is_searchable_fits_the_smallest_window_and_lists_default_first() {
 #[test]
 fn choosing_hinted_draws_the_open_window_hinted_at_once_and_saves_it() {
     let (mut rt, sent, host) = panes_under_settings();
+    // Known already, or its timer writes the file in the middle of a slow run.
+    rt.update(|s, _| s.settings.window_size = Some(s.viewport.map(f32::round)));
     let platform = rune::FontSmoothing::default();
     assert_ne!(platform, rune::FontSmoothing::Hinted);
     assert_eq!(rt.font_smoothing(), platform);
@@ -141,10 +143,14 @@ fn choosing_hinted_draws_the_open_window_hinted_at_once_and_saves_it() {
     assert_eq!(built(again, choice), rune::FontSmoothing::Hinted);
 
     // Choosing what is already set changes nothing; Default leaves the file.
-    let written = std::fs::read(&rt.state.settings_path).unwrap();
+    // A slow run also saves the window meanwhile, which sorts the keys of a new file.
+    let file = |rt: &Runtime<Workspace>| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap()
+    };
+    let written = file(&rt);
     choose(&mut rt, ROW, "Hinted");
     assert_eq!(rt.font_smoothing(), rune::FontSmoothing::Hinted);
-    assert_eq!(std::fs::read(&rt.state.settings_path).unwrap(), written);
+    assert_eq!(file(&rt), written);
     choose(&mut rt, ROW, "Default");
     assert_eq!(rt.font_smoothing(), platform);
     assert_eq!(saved(&rt), None);
