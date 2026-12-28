@@ -1050,10 +1050,9 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        let listed: Vec<&Listed> = listed.iter().map(|(_, l)| l).collect();
         let rest = listed
             .iter()
-            .copied()
+            .map(|(_, l)| l)
             .filter(|l| !named.contains(&(self.hosts[l.host].id, l.terminal.window.as_str())));
         let lines = self.text_entries(query, rest);
         let topics = self.topic_entries(query, &listed, &entries, now);

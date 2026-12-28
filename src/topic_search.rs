@@ -7,6 +7,7 @@
 use crate::platform::group::Group;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
@@ -169,7 +170,9 @@ fn run(
     command: &[String],
     question: &Question,
 ) -> std::io::Result<(Group, flume::Receiver<Option<Vec<u8>>>)> {
-    let question = serde_json::to_vec(question)?;
+    let mut question = serde_json::to_vec(question)?;
+    // A shell's `read` fails on a line without its end.
+    question.push(b'\n');
     let mut running = Group::spawn(
         Command::new(&command[0])
             .args(&command[1..])
@@ -196,6 +199,9 @@ fn read(text: &[u8]) -> Outcome {
     })?;
     let found = &mut answer.terminals;
     found.sort_by(|a, b| b.score.total_cmp(&a.score));
+    // A command that scores each pane can name a terminal twice.
+    let mut named = HashSet::new();
+    found.retain(|f| named.insert(f.id.clone()));
     Ok(answer)
 }
 

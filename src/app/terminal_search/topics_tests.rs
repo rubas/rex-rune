@@ -256,33 +256,36 @@ fn a_failed_search_leaves_the_list_and_says_so_in_one_line() {
 #[test]
 fn topics_go_below_the_matching_lines_once_he_moved_to_one() {
     use rex_rune::{connection::texts::Texts, terminal_text::Text};
-    for moves in [false, true] {
+    // The search, and how often he moves down. "Release" also finds a name, so one move gets him
+    // to the first line.
+    for (search, moves) in [("disk full", 0), ("disk full", 1), ("release", 1)] {
         let Made {
             mut ws, searches, ..
         } = made_up();
         ws.find_terminals();
-        type_search(&mut ws, "disk full");
+        type_search(&mut ws, search);
         let id = ws.panel.as_ref().unwrap().text_reads.as_ref().unwrap().id;
         ws.hosts[1].model.texts = Texts {
             id,
             read: [0, 1]
                 .map(|i| {
-                    let text = Text::new("error: disk full".into());
+                    let text = Text::new("no release: disk full".into());
                     (format!("s-{i}-0"), std::sync::Arc::new(text))
                 })
                 .into(),
             ..Default::default()
         };
         ws.restore_row_selection();
-        if moves {
+        for _ in 0..moves {
             ws.navigate_panel(1);
         }
         let row = lit(&ws);
         ws.topics_answered(asked(&ws).unwrap(), Ok(searches[0].1.clone()));
         assert_eq!(lit(&ws), row, "the row he is on stays lit");
         let entries = ws.entries();
-        assert_eq!(entries[0].text_match.is_some(), moves);
-        assert!(entries.iter().any(|e| e.group == GROUP));
+        let line = entries.iter().position(|e| e.text_match.is_some());
+        let topic = entries.iter().position(|e| e.group == GROUP);
+        assert_eq!(line.unwrap() < topic.unwrap(), moves > 0);
     }
 }
 
@@ -290,13 +293,11 @@ fn topics_go_below_the_matching_lines_once_he_moved_to_one() {
 /// twice the scale. Run individually with REX_TEST_SNAP_DIR.
 #[test]
 fn topics_draw() {
-    use super::super::pane_verb_tests::{Camera, rect};
+    use super::super::pane_verb_tests::{Camera, rect, studio};
     use rex_rune::settings::ChromeTheme;
     let Some(mut camera) = Camera::new() else {
         return;
     };
-    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
-    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
     let Made {
         mut ws,
         rx: _rx,
@@ -305,13 +306,7 @@ fn topics_draw() {
     } = made_up();
     let size = (1024., 700.);
     ws.viewport = [size.0, size.1];
-    let mut rt = Runtime::with_text(
-        ws,
-        crate::app::view,
-        size,
-        Env::new(true, 2.),
-        rune::text::TextSystem::new(fonts.files, fonts.families),
-    );
+    let mut rt = studio(ws, size, Env::new(true, 2.), true);
     for (scheme, theme) in [
         ("dark", ChromeTheme::from_id("s2-dark")),
         ("light", ChromeTheme::light_default()),

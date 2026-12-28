@@ -5,6 +5,7 @@
 use crate::app::{
     panel::{Entry, Intent, Panel, PanelKind},
     project_icons,
+    terminal_list::Group,
     terminals::Listed,
     workspace::{HostId, Workspace},
 };
@@ -112,7 +113,8 @@ impl Workspace {
         let first_line = entries.iter().position(|e| e.text_match.is_some());
         let below_lines = first_line
             .zip(self.highlighted_row(&entries))
-            .is_some_and(|(line, at)| at > line);
+            // The first row of all is lit without a move of his.
+            .is_some_and(|(line, at)| at >= line && at > 0);
         let topics = self.panel.as_mut().and_then(|p| p.topics.as_mut()).unwrap();
         topics.outcome = Some(outcome);
         topics.below_lines = below_lines;
@@ -132,7 +134,7 @@ impl Workspace {
     pub(in crate::app) fn topic_entries(
         &self,
         query: &str,
-        listed: &[&Listed],
+        listed: &[(Group, Listed)],
         entries: &[Entry],
         now: Instant,
     ) -> Vec<Entry> {
@@ -158,9 +160,9 @@ impl Workspace {
         let row = |Found {
                        id: found, reason, ..
                    }: &Found| {
-            let Listed { host, terminal } = listed
+            let (_, Listed { host, terminal }) = listed
                 .iter()
-                .find(|l| id(self.hosts[l.host].id, &l.terminal.window) == *found)?;
+                .find(|(_, l)| id(self.hosts[l.host].id, &l.terminal.window) == *found)?;
             let host_id = self.hosts[*host].id;
             if named(host_id, &terminal.window) {
                 return None;

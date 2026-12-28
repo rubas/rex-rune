@@ -44,11 +44,13 @@ fn appears(path: &PathBuf) {
     }
 }
 
-const ANSWER: &str = r#"{"terminals":[{"id":"1:a","score":0.2},{"id":"1:b","score":0.7,"reason":"Sew the sails"}],"note":"All read","later":1}"#;
+const ANSWER: &str = r#"{"terminals":[{"id":"1:b","score":0.1},{"id":"1:a","score":0.2},{"id":"1:b","score":0.7,"reason":"Sew the sails"}],"note":"All read","later":1}"#;
 
 #[test]
 fn the_command_reads_the_question_and_its_best_answer_comes_first() {
-    let (mut search, answers, folder) = search(&format!("cat > $1/asked; echo '{ANSWER}'"));
+    let (mut search, answers, folder) = search(&format!(
+        "read -r line && echo \"$line\" > $1/asked && echo '{ANSWER}'"
+    ));
     let id = search.ask(question("canvas"));
     let (answered, answer) = next(&answers);
     let Answer {
