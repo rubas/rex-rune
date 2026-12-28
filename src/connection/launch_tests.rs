@@ -407,6 +407,7 @@ async fn a_session_created_from_the_app_leaves_its_tab_unlabelled() {
             .send(HostCommand::CreateSession {
                 label: label.map(str::to_owned),
                 shell: None,
+                cwd: None,
             })
             .unwrap();
         let sent = methods_until(&mut server, "session.create").await;

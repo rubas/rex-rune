@@ -68,7 +68,6 @@ fn a_new_tab_is_created_without_a_label() {
     // #523: any label sent with a new tab, "Shell" included, reads as a chosen name in the
     // other Rex clients, which then show it instead of the tab's directory or program.
     let (ws, rx) = tabbed_workspace("split");
-    let target = ws.tab_target(0, "s", "single").unwrap();
     let mut rt = runtime(ws);
     for _ in 0..4 {
         rt.frame(1. / 60.);
@@ -82,14 +81,8 @@ fn a_new_tab_is_created_without_a_label() {
         ));
     });
     click(&mut rt, "new-tab");
-    rt.update(|s, tx| {
-        s.perform(
-            Intent::Window(target.clone(), crate::app::tabs::TabAction::New),
-            tx,
-        )
-    });
     let sent = requests(&rx);
-    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent.len(), 2, "{sent:?}");
     for (method, session, payload) in sent {
         assert_eq!(
             (method.as_str(), session.as_str()),

@@ -8,7 +8,7 @@ use super::{
     workspace::{HostId, Workspace},
 };
 use rex_rune::connection::{
-    HostModel,
+    DEFAULT_TAB_LABEL, HostModel,
     activity::{BlockedKind, ProgramState, StatusRecord, TerminalProgress},
     perform::sanitize_text,
 };
