@@ -1,15 +1,15 @@
 //! Rex help: this version's guide, opened in the desktop's browser.
 use super::{
-    about::REPOSITORY,
+    about,
     panel::{Entry, Intent},
 };
 use serde_json::Value;
 
 pub const ACTION: &str = "client.help";
 
-/// The README of the release this build is, so the guide matches what is installed.
+/// The README of the commit this build is from, so the guide matches what is installed.
 pub fn url() -> String {
-    format!("{REPOSITORY}/blob/v{}/README.md", env!("CARGO_PKG_VERSION"))
+    about::file_url("README.md")
 }
 
 /// Commands' row.
