@@ -1177,6 +1177,39 @@ fn keys_meant_for_the_shell_never_press_allow() {
     }
 }
 
+/// Someone who drags off Allow changed their mind, so the button may not keep the keyboard.
+#[test]
+fn a_press_dragged_off_allow_leaves_nothing_for_a_key_to_press() {
+    for key in [Key::Enter, Key::Text(" ".into())] {
+        let mut rig = Rig::new(ClipboardReadAccess::Ask);
+        rig.clipboard.set_content(ClipboardContent::new("SECRET"));
+        rig.emit_query("block:a", Osc52Selector::Clipboard, Osc52Terminator::St);
+        rig.advance(Duration::from_secs(1));
+        let allow = rig.rt.elements().into_iter();
+        let [x, y, ..] = allow
+            .filter(|e| e.key.as_deref() == Some("clipboard-read-allow"))
+            .map(|e| e.rect)
+            .next()
+            .expect("Allow");
+        rig.rt.pointer_down(x + 4., y + 4.);
+        rig.rt.pointer_move(x + 4., y - 60.);
+        rig.rt.pointer_up(x + 4., y - 60.);
+        rig.rt.frame(1. / 60.);
+        assert!(rig.rt.state.is_clipboard_read_open());
+        let mods = Mods::default();
+        rig.rt.key(KeyEvent {
+            key: key.clone(),
+            mods,
+        });
+        for _ in 0..3 {
+            rig.rt.frame(1. / 60.);
+        }
+        let secret = format_reply(Osc52Selector::Clipboard, "SECRET", Osc52Terminator::St);
+        let sent = rig.take_replies();
+        assert!(sent.iter().all(|reply| reply.2 != secret), "{key:?}");
+    }
+}
+
 /// A program chooses its title and its process name, so neither can say who is asking.
 #[test]
 fn the_question_shows_no_name_the_program_chose() {

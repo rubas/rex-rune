@@ -6978,13 +6978,22 @@ async fn handle_command(
                     };
                     for (sent, chunk) in chunks.into_iter().enumerate() {
                         if !still_authorized() {
-                            if sent > 0 {
-                                // Without its end, the program would take what is typed next as
-                                // part of the sequence it has the start of. A pane that is gone
-                                // needs none, so an error says nothing.
-                                let _ = request(control, WRITE, args(payload.end())).await;
+                            if sent == 0 {
+                                return Ok(CommandEffect::None);
                             }
-                            return Ok(CommandEffect::None);
+                            // Without its end, the program would take what is typed next as part
+                            // of the sequence it has the start of. A pane that is gone needs none.
+                            return match request(control, WRITE, args(payload.end())).await {
+                                Err(error)
+                                    if !matches!(
+                                        error.downcast_ref::<rexrs::Error>(),
+                                        Some(rexrs::Error::Api(_))
+                                    ) =>
+                                {
+                                    Err(error)
+                                }
+                                _ => Ok(CommandEffect::None),
+                            };
                         }
                         request(control, WRITE, args(chunk)).await?;
                     }

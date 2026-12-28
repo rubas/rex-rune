@@ -324,7 +324,8 @@ impl Workspace {
             || self.rearrange.gesture.is_some()
             || self.typing_in_find_bar()
             || self.typing_in_rail_filter()
-            || super::input::awaiting_terminal(self)
+            || self.navigation.pending.is_some()
+            || self.pending_find.is_some()
         {
             return None;
         }
@@ -828,7 +829,7 @@ pub(super) fn dialog_body(s: &Workspace, pending: &PendingClipboardRead) -> El {
     )
     // Only a click allows. The question can open while someone types, and the host sees each key,
     // so a Tab and an Enter meant for the shell must not reach this button.
-    .tab_index(-1);
+    .focusable(false);
     let allow = if ready {
         allow
     } else {
