@@ -56,19 +56,28 @@ private struct RecordFace: View {
 struct RecordingActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DropActivity.self) { context in
-            HStack(spacing: 14) {
-                Status(context: context).font(.title3.weight(.medium))
-                Spacer()
-                if context.state.stage == .recording { SendButton(side: 52) }
+            // A tap anywhere on it sends, not only one on the arrow.
+            Sends(context: context) {
+                HStack(spacing: 14) {
+                    Status(context: context).font(.title3.weight(.medium))
+                    Spacer()
+                    if context.state.stage == .recording { SendArrow(side: 52) }
+                }
+                .padding(16)
+                .contentShape(Rectangle())
             }
-            .padding(16)
+            .widgetURL(context.link)
             .activityBackgroundTint(Color(red: 0.04, green: 0.1, blue: 0.16))
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { Status(context: context).font(.title3).padding(.leading, 6) }
+                DynamicIslandExpandedRegion(.leading) {
+                    Sends(context: context) { Status(context: context).font(.title3).padding(.leading, 6) }
+                }
                 DynamicIslandExpandedRegion(.trailing) {
-                    if context.state.stage == .recording { SendButton(side: 48) }
+                    if context.state.stage == .recording {
+                        Sends(context: context) { SendArrow(side: 48) }
+                    }
                 }
             } compactLeading: {
                 Image(systemName: context.symbol).foregroundStyle(Color.record)
@@ -79,6 +88,7 @@ struct RecordingActivity: Widget {
             } minimal: {
                 Image(systemName: context.symbol).foregroundStyle(Color.record)
             }
+            .widgetURL(context.link)
         }
     }
 }
@@ -99,21 +109,32 @@ private struct Status: View {
     }
 }
 
-private struct SendButton: View {
+private struct Sends<Content: View>: View {
+    let context: ActivityViewContext<DropActivity>
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if context.state.stage == .recording {
+            Button(intent: DropIntent()) { content }.buttonStyle(.plain).accessibilityLabel(DropText.send)
+        } else {
+            content
+        }
+    }
+}
+
+private struct SendArrow: View {
     let side: CGFloat
 
     var body: some View {
-        Button(intent: DropIntent()) {
-            Image(systemName: "arrow.up").font(.title3.weight(.bold)).foregroundStyle(.white)
-                .frame(width: side, height: side)
-                .background(Color.record, in: .circle)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(DropText.send)
+        Image(systemName: "arrow.up").font(.title3.weight(.bold)).foregroundStyle(.white)
+            .frame(width: side, height: side)
+            .background(Color.record, in: .circle)
     }
 }
 
 private extension ActivityViewContext<DropActivity> {
+    var link: URL? { state.stage == .recording ? DropActivity.send : nil }
+
     var symbol: String {
         switch state.stage {
         case .recording: "mic.fill"

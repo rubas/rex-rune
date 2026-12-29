@@ -61,6 +61,13 @@ final class TaskScene: NSObject, UIWindowSceneDelegate {
         if let shortcut = options.shortcutItem { _ = open(shortcut) }
     }
 
+    /// He tapped the Live Activity of his recording.
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        guard contexts.contains(where: { $0.url == DropActivity.send }), Recorder.shared.started != nil else { return }
+        Drops.shared.presented = true
+        Task { await Drops.shared.finish() }
+    }
+
     func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
                      completionHandler: @escaping (Bool) -> Void) {
         completionHandler(open(shortcutItem))
