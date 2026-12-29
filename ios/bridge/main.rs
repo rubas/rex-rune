@@ -6,6 +6,7 @@ mod fit;
 mod note;
 mod projects;
 mod screen;
+mod sync;
 use anyhow::{Context, Result, ensure};
 use fit::Fit;
 use note::Files;
@@ -33,8 +34,9 @@ use serde_json::json;
 use std::{
     io::{self, BufRead, Read, Write},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
+use sync::{Kind, Pace};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -79,6 +81,10 @@ enum Request {
     Key {
         target: Target,
         key: String,
+    },
+    /// The phone has the message with this number and all before it.
+    Took {
+        n: u64,
     },
 }
 
@@ -135,6 +141,16 @@ struct Entry {
     voice: bool,
     /// He started it by voice.
     spoken: bool,
+}
+
+/// What the list of the phone shows.
+#[derive(Default, PartialEq)]
+struct List {
+    online: bool,
+    complete: bool,
+    tasks: Vec<Entry>,
+    /// The catalog of projects that it may ask for.
+    projects: Option<u64>,
 }
 
 #[derive(Serialize, PartialEq)]
@@ -282,11 +298,17 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
 }
 
 fn emit(value: impl Serialize) -> Result<()> {
+    emit_sized(value).map(drop)
+}
+
+/// The same, and how many bytes it took.
+fn emit_sized(value: impl Serialize) -> Result<usize> {
+    let mut line = serde_json::to_vec(&value)?;
+    line.push(b'\n');
     let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, &value)?;
-    writeln!(out)?;
+    out.write_all(&line)?;
     out.flush()?;
-    Ok(())
+    Ok(line.len())
 }
 
 fn frame(host: &HostConnection, id: &str) -> Option<(Target, Arc<Frame>)> {
@@ -435,50 +457,71 @@ fn serve(
     });
     let mut showing: Option<String> = None;
     let mut displayed: Option<(Target, Arc<Frame>)> = None;
-    let mut entries = Vec::new();
-    let mut connected = None;
+    let mut pace = Pace::new(sync::asked());
+    let mut rows = vec![];
+    let mut list = Arc::new(List::default());
+    let mut told: Option<Arc<List>> = None;
+    // Whether Rex has said yet what it has.
+    let mut known = false;
     let mut overlay = None;
     let mut refresh = true;
     let mut projects = Projects::Empty;
     let mut project_epoch = None;
     loop {
+        // When something may go out that has to wait now.
+        let mut later: Option<Duration> = None;
         if refresh {
-            let (online, complete, tasks, connecting, epoch) = {
+            let (now, connecting) = {
                 let m = host.model.lock().expect("host");
                 let complete = !m.activity_reading
                     && (m.activity_incomplete
                         || m.sessions
                             .iter()
                             .all(|s| m.views.contains_key(&s.session_id)));
-                (
-                    m.connected,
+                let now = List {
+                    online: m.connected,
                     complete,
-                    inventory(&m),
-                    m.status == "Connecting…",
-                    m.offers_lua_action(rex_rune::connection::projects::ACTION)
+                    tasks: inventory(&m),
+                    projects: m
+                        .offers_lua_action(rex_rune::connection::projects::ACTION)
                         .then_some(m.connection_epoch),
-                )
+                };
+                (now, m.status == "Connecting…")
             };
-            if !connecting
-                && (connected != Some((online, complete))
-                    || entries != tasks
-                    || epoch != project_epoch)
-            {
-                emit(
-                    json!({"api":2, "online":online, "complete":complete, "tasks":tasks,"projects":epoch,
-                        "drops":drop::config().exists()}),
-                )?;
-                entries = tasks;
-                connected = Some((online, complete));
-            }
-            if project_epoch != epoch {
+            if project_epoch != now.projects {
                 projects = Projects::Empty;
-                project_epoch = epoch;
+                project_epoch = now.projects;
             }
-            if let Some(epoch) = epoch {
-                projects.poll(epoch)?;
+            if !connecting {
+                list = Arc::new(now);
+                known = true;
             }
         }
+        if known && told.as_ref() != Some(&list) {
+            let now = Instant::now();
+            match pace.wait(Kind::List, now) {
+                Some(Duration::ZERO) => {
+                    let mut message = json!({"api":3, "online":list.online, "complete":list.complete,
+                        "projects":list.projects, "drops":drop::config().exists()});
+                    if let Some(n) = pace.next() {
+                        let before = told.as_ref().map_or(&[][..], |told| &told.tasks);
+                        let (changed, order) = sync::tasks(before, &list.tasks);
+                        message["n"] = json!(n);
+                        message["tasks"] = json!(changed);
+                        message["order"] = json!(order);
+                    } else {
+                        message["tasks"] = json!(list.tasks);
+                    }
+                    pace.sent(Kind::List, now, emit_sized(message)?);
+                    told = Some(list.clone());
+                }
+                wait => later = wait,
+            }
+        }
+        if refresh && let Some(epoch) = project_epoch {
+            projects.poll(epoch)?;
+        }
+        let entries = &list.tasks;
         let pane = showing.as_ref().and_then(|id| {
             host.model
                 .lock()
@@ -517,18 +560,38 @@ fn serve(
             match (&displayed, &live) {
                 (Some((old, f)), Some((new, g))) if old == new && Arc::ptr_eq(f, g) => {}
                 (_, Some((target, frame))) => {
-                    let place = {
-                        let m = host.model.lock().expect("host");
-                        m.places.get(&target.id).cloned().unwrap_or_default()
-                    };
-                    emit(
-                        json!({"target":target,"rows":screen::rows(frame, &place),"bg":frame.bg,"cursor": frame.cursor_at, "cols": frame.cols}),
-                    )?;
+                    let now = Instant::now();
+                    match pace.wait(Kind::Frame, now) {
+                        Some(Duration::ZERO) => {
+                            let place = {
+                                let m = host.model.lock().expect("host");
+                                m.places.get(&target.id).cloned().unwrap_or_default()
+                            };
+                            let mut message = json!({"target":target, "bg":frame.bg,
+                                "cursor":frame.cursor_at, "cols":frame.cols});
+                            let next = screen::rows(frame, &place);
+                            if let Some(n) = pace.next() {
+                                let (new, same) = sync::rows(&rows, &next);
+                                message["n"] = json!(n);
+                                message["rows"] = json!(new);
+                                message["same"] = json!(same);
+                            } else {
+                                message["rows"] = json!(next);
+                            }
+                            pace.sent(Kind::Frame, now, emit_sized(message)?);
+                            rows = next;
+                            displayed = live;
+                        }
+                        // Only the newest goes out then.
+                        wait => later = later.into_iter().chain(wait).min(),
+                    }
                 }
-                (Some(_), None) => emit(json!({"paused":true}))?,
+                (Some(_), None) => {
+                    emit(json!({"paused":true}))?;
+                    displayed = None;
+                }
                 (None, None) => {}
             }
-            displayed = live;
         }
         enum Event {
             Host,
@@ -542,7 +605,7 @@ fn serve(
             Some(ch) => select.recv(ch, |_| Event::Pane),
             None => select,
         };
-        let event = match wait {
+        let event = match later.into_iter().chain(wait).min() {
             Some(wait) => select.wait_timeout(wait).unwrap_or(Event::Pane),
             None => select.wait(),
         };
@@ -550,6 +613,10 @@ fn serve(
         let Event::Message(req) = event else { continue };
         let Ok(req) = req else { break };
         let (target, parts) = match req {
+            Request::Took { n } => {
+                pace.took(n);
+                continue;
+            }
             Request::Projects { epoch } => {
                 if project_epoch == Some(epoch) {
                     projects.list(host, epoch)?;

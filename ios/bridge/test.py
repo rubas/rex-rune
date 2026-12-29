@@ -53,10 +53,13 @@ def fixture(projects=False):
 
 
 class Bridge:
-    def __init__(self, binary, env):
-        self.process = subprocess.Popen([binary], env=env, text=True, stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE)
+    """The phone. With `sync` it keeps a copy, as the app does now. Older apps get everything."""
+
+    def __init__(self, binary, env, sync=False):
+        self.process = subprocess.Popen([binary, *["sync"] * sync], env=env, text=True,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.epoch = None
+        self.sync, self.took, self.tasks, self.order, self.rows = sync, 0, {}, [], []
 
     def __enter__(self):
         return self
@@ -71,12 +74,32 @@ class Bridge:
 
     def receive(self, predicate):
         for line in self.process.stdout:
-            message = json.loads(line)
+            message = self.whole(json.loads(line))
+            if self.took:
+                self.send(op="took", n=self.took)
             if "tasks" in message:
                 self.epoch = message.get("projects")
             if predicate(message):
                 return message
         raise AssertionError("Premature EOF")
+
+    def whole(self, message):
+        """Fills in what the phone has already."""
+        assert ("n" in message) == (self.sync and ("tasks" in message or "rows" in message)), message
+        if "n" not in message:
+            return message
+        assert message["n"] == self.took + 1
+        self.took += 1
+        if "tasks" in message:
+            self.tasks.update((task["id"], task) for task in message["tasks"])
+            if message["order"] is not None:
+                self.order = message["order"]
+            message["tasks"] = [self.tasks[id] for id in self.order]
+        else:
+            new, count = iter(message["rows"]), len(message["rows"]) + sum(s[2] for s in message["same"])
+            old = {at + i: self.rows[row + i] for at, row, rows in message["same"] for i in range(rows)}
+            self.rows = message["rows"] = [old[y] if y in old else next(new) for y in range(count)]
+        return message
 
 
 # It asks, takes a line at a time and says what it got.
@@ -102,7 +125,7 @@ done
 """
 
 
-def test_agent(binary):
+def test_agent(binary, sync):
     with fixture() as (env, api):
         home = Path(env["HOME"])
         shutil.copy("/bin/bash", home / "claude")
@@ -123,7 +146,7 @@ def test_agent(binary):
             return found["columns"], found["rows"]
 
         before = size()
-        with Bridge(binary, env) as bridge:
+        with Bridge(binary, env, sync) as bridge:
             send, receive = bridge.send, bridge.receive
 
             def asks(text):
@@ -263,9 +286,35 @@ def test_drop(binary):
         assert len(api("session.list")["sessions"]) == 2
 
 
-def test(binary):
+def test_slow(binary):
+    """A phone that takes nothing for a while gets the newest picture next, not all of them."""
+    with fixture() as (env, api):
+        with Bridge(binary, env, True) as bridge:
+            tasks = bridge.receive(lambda m: len(m.get("tasks", [])) == 2)["tasks"]
+            bridge.send(op="show", id=tasks[0]["id"])
+            target = bridge.receive(lambda m: "rows" in m)["target"]
+            bridge.send(op="send", target=target, text="clear; for i in $(seq 1000 1100); do echo $i; done")
+            bridge.receive(lambda m: "1100" in str(m.get("rows")))
+            sent = 0
+            # Wide rows of text that never repeats, so that a picture is large.
+            loop = ("i=0; while [ $i -lt 40 ]; do i=$((i + 1)); sleep .05; clear; "
+                    "head -c 1500 /dev/urandom | base64 -w70; echo end-$i; done; echo $((29 * 131))")
+            bridge.send(op="send", target=target, text=loop)
+            time.sleep(4)
+            for line in bridge.process.stdout:
+                message = bridge.whole(json.loads(line))
+                sent += "rows" in message
+                if "3799" in str(message.get("rows")):
+                    break
+                # Only now does the phone take what waited in the pipe.
+                bridge.send(op="took", n=bridge.took)
+            assert sent < 15, sent
+            assert "end-40" in str(message["rows"])
+
+
+def test(binary, sync):
     with fixture(True) as (env, api):
-        with Bridge(binary, env) as bridge:
+        with Bridge(binary, env, sync) as bridge:
             send, receive = bridge.send, bridge.receive
             initial = receive(lambda m: "online" in m)
             assert initial["online"], "show connecting until Rex responds"
@@ -342,7 +391,9 @@ def test(binary):
 
 
 if __name__ == "__main__":
-    test(sys.argv[1])
-    test_agent(sys.argv[1])
+    for sync in (True, False):
+        test(sys.argv[1], sync)
+        test_agent(sys.argv[1], sync)
+    test_slow(sys.argv[1])
     test_drop(sys.argv[1])
     print("Passed")

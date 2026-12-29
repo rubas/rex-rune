@@ -97,8 +97,75 @@ nonisolated enum Event: Decodable, Sendable {
     }
 }
 
+/// What the bridge sends, put together with what the phone has already. A bridge from before that
+/// sends everything each time, without a number.
+nonisolated struct Copy {
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+    private var rows: [[Run]] = []
+    /// The last message, which the bridge waits to hear about.
+    private(set) var took: UInt64?
+
+    private struct Message: Decodable {
+        let event: Event
+        let n: UInt64?
+        let order: [String]?
+        /// Rows of the last picture: where they go, where they were and how many.
+        let same: [[Int]]?
+
+        private enum Keys: CodingKey { case n, order, same }
+        init(from decoder: any Decoder) throws {
+            event = try Event(from: decoder)
+            let data = try decoder.container(keyedBy: Keys.self)
+            n = try data.decodeIfPresent(UInt64.self, forKey: .n)
+            order = try data.decodeIfPresent([String].self, forKey: .order)
+            same = try data.decodeIfPresent([[Int]].self, forKey: .same)
+        }
+    }
+
+    mutating func take(_ line: Data) throws -> Event {
+        let message = try JSONDecoder().decode(Message.self, from: line)
+        guard let n = message.n else { return message.event }
+        var event = message.event
+        switch event {
+        case .inventory(let online, let changed, let complete, let projects, let api, let drops):
+            for entry in changed { entries[entry.id] = entry }
+            if let order = message.order {
+                self.order = order
+                let ids = Set(order)
+                entries = entries.filter { ids.contains($0.key) }
+            }
+            let tasks = order.compactMap { entries[$0] }
+            guard tasks.count == order.count else { throw ConnectionError.invalidResponse }
+            event = .inventory(online: online, tasks: tasks, complete: complete, projects: projects, api: api,
+                               drops: drops)
+        case .frame(let snapshot):
+            rows = try rows(with: snapshot.rows, same: message.same ?? [])
+            event = .frame(Snapshot(target: snapshot.target, rows: rows, bg: snapshot.bg, cursor: snapshot.cursor,
+                                    cols: snapshot.cols))
+        default: break
+        }
+        took = n
+        return event
+    }
+
+    private func rows(with new: [[Run]], same: [[Int]]) throws -> [[Run]] {
+        var next = new[...], all: [[Run]] = []
+        for part in same {
+            guard part.count == 3, part[0] >= all.count, part[0] - all.count <= next.count,
+                  part[1] >= 0, part[2] > 0, part[1] <= rows.count, part[2] <= rows.count - part[1]
+            else { throw ConnectionError.invalidResponse }
+            let between = part[0] - all.count
+            all += next.prefix(between)
+            next = next.dropFirst(between)
+            all += rows[part[1] ..< part[1] + part[2]]
+        }
+        return all + next
+    }
+}
+
 nonisolated struct Request: Encodable, Sendable {
-    enum Operation: String, Encodable { case show, scroll, send, key, projects, start, answer, read }
+    enum Operation: String, Encodable { case show, scroll, send, key, projects, start, answer, read, took }
     var op: Operation
     var target: Target?
     var id: String?
@@ -112,6 +179,7 @@ nonisolated struct Request: Encodable, Sendable {
     var question: Question?
     var path, folder: String?
     var file: UUID?
+    var n: UInt64?
 
     var line: Data? {
         let large = files != nil || launch?.files != nil
@@ -157,13 +225,19 @@ private nonisolated final class Authentication: NIOSSHClientUserAuthenticationDe
     }
 }
 
+nonisolated struct Batch: Sendable {
+    var events: [Event] = []
+    var took: UInt64?
+}
+
 private nonisolated final class Frames: ChannelInboundHandler {
     typealias InboundIn = SSHChannelData
-    let output: AsyncThrowingStream<[Event], Error>.Continuation
+    let output: AsyncThrowingStream<Batch, Error>.Continuation
     private var line = Data()
-    private var batch: [Event] = []
+    private var batch = Batch()
+    private var copy = Copy()
 
-    init(_ output: AsyncThrowingStream<[Event], Error>.Continuation) { self.output = output }
+    init(_ output: AsyncThrowingStream<Batch, Error>.Continuation) { self.output = output }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let message = unwrapInboundIn(data)
@@ -176,7 +250,8 @@ private nonisolated final class Frames: ChannelInboundHandler {
                 guard line.count + (end - start) <= 8 * 1024 * 1024 else { throw ConnectionError.invalidResponse }
                 line.append(contentsOf: input[start..<end])
                 guard end < input.endIndex else { break }
-                batch.append(try JSONDecoder().decode(Event.self, from: line))
+                batch.events.append(try copy.take(line))
+                batch.took = copy.took
                 line.removeAll(keepingCapacity: true)
                 start = end + 1
             }
@@ -188,7 +263,7 @@ private nonisolated final class Frames: ChannelInboundHandler {
 
     func channelReadComplete(context: ChannelHandlerContext) {
         output.yield(batch)
-        batch.removeAll()
+        batch = Batch()
     }
 
     func channelInactive(context: ChannelHandlerContext) { output.finish() }
@@ -201,12 +276,12 @@ private nonisolated final class Frames: ChannelInboundHandler {
 
 nonisolated struct Connection: Sendable {
     private static let group = NIOTSEventLoopGroup(loopCount: 1)
-    let batches: AsyncThrowingStream<[Event], Error>
+    let batches: AsyncThrowingStream<Batch, Error>
     private let transport: any Channel
     private let session: any Channel
 
     static func connect(to server: Server, identity: NIOSSHPrivateKey,
-                        command: String = "rex-rune-mobile") async throws -> Connection {
+                        command: String = "rex-rune-mobile sync") async throws -> Connection {
         let channel = try await NIOTSConnectionBootstrap(group: group)
             .connectTimeout(.seconds(8))
             .channelInitializer { channel in
@@ -221,7 +296,7 @@ nonisolated struct Connection: Sendable {
         let deadline = channel.eventLoop.scheduleTask(in: .seconds(12)) { channel.close(promise: nil) }
         defer { deadline.cancel() }
         do {
-            let (batches, continuation) = AsyncThrowingStream<[Event], Error>.makeStream()
+            let (batches, continuation) = AsyncThrowingStream<Batch, Error>.makeStream()
             let session: any Channel = try await channel.eventLoop.flatSubmit {
                 guard let handler = try? channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self) else { return channel.eventLoop.makeFailedFuture(ConnectionError.disconnected) }
                 let promise = channel.eventLoop.makePromise(of: (any Channel).self)

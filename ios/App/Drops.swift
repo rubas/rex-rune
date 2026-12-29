@@ -122,7 +122,7 @@ final class Drops {
         link.read()
         link.sendLine(line + [10])
         for try await batch in link.batches {
-            for case .dropped(id) in batch { return }
+            for case .dropped(id) in batch.events { return }
             link.read()
         }
         throw CocoaError(.fileWriteUnknown)

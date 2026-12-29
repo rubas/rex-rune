@@ -1,0 +1,211 @@
+//! What the phone has already. It gets only what changed, and no more than it can take, so that a
+//! slow network shows the newest state and not a queue of old ones.
+use super::{Entry, screen::Run};
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::{Duration, Instant},
+};
+
+/// Whether the phone keeps a copy and says what it took. Older apps get everything each time.
+pub fn asked() -> bool {
+    std::env::var("SSH_ORIGINAL_COMMAND").is_ok_and(|c| c.starts_with("rex-rune-mobile sync"))
+        || std::env::args().nth(1).is_some_and(|arg| arg == "sync")
+}
+
+/// How much may be on its way before the next message waits for the phone. Small changes keep
+/// coming over a long way, and even a slow network is through with this in a quarter of a second.
+const ROOM: usize = 8 * 1024;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    List,
+    Frame,
+}
+
+impl Kind {
+    /// The time between two.
+    fn apart(self) -> Duration {
+        Duration::from_millis(match self {
+            Self::List => 250,
+            Self::Frame => 50,
+        })
+    }
+}
+
+/// When the next message may go out.
+pub struct Pace {
+    /// Whether the phone says what it took.
+    pub sync: bool,
+    count: u64,
+    /// The number and the size of what it hasn't taken yet.
+    on_its_way: VecDeque<(u64, usize)>,
+    list: Option<Instant>,
+    frame: Option<Instant>,
+}
+
+impl Pace {
+    pub fn new(sync: bool) -> Self {
+        Self {
+            sync,
+            count: 0,
+            on_its_way: VecDeque::new(),
+            list: None,
+            frame: None,
+        }
+    }
+
+    fn last(&mut self, kind: Kind) -> &mut Option<Instant> {
+        match kind {
+            Kind::List => &mut self.list,
+            Kind::Frame => &mut self.frame,
+        }
+    }
+
+    /// How long to wait, or nothing while the phone has to take an earlier one first.
+    pub fn wait(&mut self, kind: Kind, now: Instant) -> Option<Duration> {
+        if self.on_its_way.iter().map(|(_, size)| size).sum::<usize>() >= ROOM {
+            return None;
+        }
+        let next = self.last(kind).map(|last| last + kind.apart());
+        Some(next.map_or(Duration::ZERO, |next| next.saturating_duration_since(now)))
+    }
+
+    /// The number of the next message, for a phone that says what it took.
+    pub fn next(&self) -> Option<u64> {
+        self.sync.then_some(self.count + 1)
+    }
+
+    pub fn sent(&mut self, kind: Kind, now: Instant, size: usize) {
+        *self.last(kind) = Some(now);
+        if self.sync {
+            self.count += 1;
+            self.on_its_way.push_back((self.count, size));
+        }
+    }
+
+    pub fn took(&mut self, n: u64) {
+        self.on_its_way.retain(|(sent, _)| *sent > n);
+    }
+}
+
+/// The tasks that the phone doesn't have like this, and all their ids if those or their order
+/// changed.
+pub fn tasks<'a>(before: &[Entry], now: &'a [Entry]) -> (Vec<&'a Entry>, Option<Vec<&'a str>>) {
+    let had: HashMap<&str, &Entry> = before.iter().map(|e| (e.id.as_str(), e)).collect();
+    let changed = now
+        .iter()
+        .filter(|e| had.get(e.id.as_str()) != Some(e))
+        .collect();
+    let ids = |entries: &'a [Entry]| entries.iter().map(|e| e.id.as_str()).collect();
+    let same = before.iter().map(|e| &e.id).eq(now.iter().map(|e| &e.id));
+    (changed, (!same).then(|| ids(now)))
+}
+
+/// Rows that the phone has: where they go, where they are in its last picture and how many.
+#[derive(Serialize, Debug, PartialEq, Clone, Copy)]
+pub struct Same(usize, usize, usize);
+
+/// The rows of a picture that the last one doesn't have, also not in another place, as after a
+/// line of output.
+pub fn rows<'a>(before: &[Vec<Run>], now: &'a [Vec<Run>]) -> (Vec<&'a Vec<Run>>, Vec<Same>) {
+    let wanted: HashSet<&Vec<Run>> = now.iter().collect();
+    let mut places = HashMap::new();
+    for (y, row) in before.iter().enumerate() {
+        if wanted.contains(row) {
+            places.entry(row).or_insert(y);
+        }
+    }
+    let (mut new, mut same) = (vec![], Vec::<Same>::new());
+    for (y, row) in now.iter().enumerate() {
+        if let Some(Same(at, from, count)) = same.last_mut()
+            && *at + *count == y
+            && before.get(*from + *count) == Some(row)
+        {
+            *count += 1;
+        } else if before.get(y) == Some(row) {
+            same.push(Same(y, y, 1));
+        } else if let Some(from) = places.get(row) {
+            same.push(Same(y, *from, 1));
+        } else {
+            new.push(row);
+        }
+    }
+    (new, same)
+}
+
+#[test]
+fn the_phone_can_put_every_picture_together() {
+    let row = |n: u32| vec![Run::plain(&n.to_string())];
+    // Small numbers, so that rows repeat, move, come and go.
+    let mut seed = 7u32;
+    let mut random = |below: u32| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) % below
+    };
+    let mut before = vec![];
+    for _ in 0..2_000 {
+        let now: Vec<Vec<Run>> = (0..random(9)).map(|_| row(random(6))).collect();
+        let (new, same) = rows(&before, &now);
+        let mut made = vec![None; now.len()];
+        for Same(at, from, count) in same {
+            for i in 0..count {
+                assert!(made[at + i].replace(before[from + i].clone()).is_none());
+            }
+        }
+        let mut new = new.into_iter();
+        for row in &mut made {
+            if row.is_none() {
+                *row = new.next().cloned();
+            }
+        }
+        assert_eq!(new.next(), None);
+        assert_eq!(
+            made.into_iter().map(Option::unwrap).collect::<Vec<_>>(),
+            now
+        );
+        before = now;
+    }
+}
+
+#[test]
+fn a_line_of_output_sends_one_row() {
+    let row = |n: usize| vec![Run::plain(&n.to_string())];
+    let before: Vec<_> = (0..40).map(row).collect();
+    let now: Vec<_> = (1..41).map(row).collect();
+    assert_eq!(rows(&before, &now), (vec![&now[39]], vec![Same(0, 1, 39)]));
+}
+
+#[test]
+fn nothing_more_goes_out_until_the_phone_took_it() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut pace = Pace::new(true);
+    assert_eq!(pace.wait(Kind::Frame, at(0)), Some(Duration::ZERO));
+    assert_eq!(pace.next(), Some(1));
+    pace.sent(Kind::Frame, at(0), ROOM - 1);
+    assert_eq!(
+        pace.wait(Kind::Frame, at(20)),
+        Some(Duration::from_millis(30))
+    );
+    assert_eq!(pace.wait(Kind::List, at(20)), Some(Duration::ZERO));
+    assert_eq!(pace.next(), Some(2));
+    pace.sent(Kind::List, at(50), 1);
+    for kind in [Kind::List, Kind::Frame] {
+        assert_eq!(pace.wait(kind, at(9_000)), None);
+    }
+    pace.took(1);
+    assert_eq!(pace.wait(Kind::Frame, at(9_000)), Some(Duration::ZERO));
+    assert_eq!(
+        pace.wait(Kind::List, at(100)),
+        Some(Duration::from_millis(200))
+    );
+
+    // An app that says nothing gets as much as before, only not faster than it can show it.
+    let mut pace = Pace::new(false);
+    for ms in [0, 50, 100] {
+        assert_eq!(pace.wait(Kind::Frame, at(ms)), Some(Duration::ZERO));
+        assert_eq!(pace.next(), None);
+        pace.sent(Kind::Frame, at(ms), ROOM);
+    }
+}
