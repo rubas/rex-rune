@@ -15,6 +15,8 @@ mod steady_rows;
 mod tab_names;
 #[path = "../terminal_search/topics_tests.rs"]
 mod topics_tests;
+#[path = "../voice_task_tests.rs"]
+mod voice_task_tests;
 #[path = "../own_tests/watching.rs"]
 mod watching;
 use crate::app::panel::Entry;

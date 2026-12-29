@@ -1,6 +1,6 @@
 //! Which bindings count on the view that is open.
 use super::*;
-use crate::app::{overlay, slots, voice_note};
+use crate::app::{overlay, slots, voice_note, voice_task};
 use rex_rune::keymap::Resolved;
 use rexrs::api::client::Binding;
 
@@ -11,6 +11,7 @@ pub(super) struct Offered {
     pub(super) answer_stack: bool,
     pastes: bool,
     voice_note: bool,
+    voice_task: bool,
 }
 
 impl Offered {
@@ -22,6 +23,7 @@ impl Offered {
             answer_stack: s.panel.is_none() && s.is_answer_stack_open(),
             pastes: s.answer_stack_lets_type(),
             voice_note: s.chooses_project() || s.records() || s.voice.recording(),
+            voice_task: s.recorded_task().is_some(),
         }
     }
 
@@ -29,12 +31,13 @@ impl Offered {
     /// What he records ends from anywhere.
     pub(super) fn in_panel(&self, action: &str) -> bool {
         self.voice_note && action == voice_note::ACTION
+            || self.voice_task && action == voice_task::ACTION
     }
 
     pub(super) fn includes(&self, binding: &Binding, local: &Resolved) -> bool {
         match binding.action.as_str() {
             // A host may bind client actions, but must never choose a microphone shortcut.
-            voice_note::ACTION => {
+            voice_note::ACTION | voice_task::ACTION => {
                 if !local.bindings.iter().any(|row| {
                     row.binding.action == binding.action
                         && row.binding.keys == binding.keys

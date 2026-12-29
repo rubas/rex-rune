@@ -192,6 +192,7 @@ specs! {
     "pane.copy" => Copy,
     "pane.paste" => Paste,
     super::voice_note::ACTION => Ours(VoiceNote),
+    super::voice_task::ACTION => Ours(VoiceTask),
     "pane.reconnect" => Reconnect,
     "pane.scroll" => Scroll,
     "client.tab.goto" => GotoTab,

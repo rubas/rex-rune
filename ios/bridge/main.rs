@@ -395,10 +395,7 @@ fn main() -> Result<()> {
         let Some(drop) = line::<drop::Drop>()? else {
             return Ok(());
         };
-        return drop.take(
-            &rex_rune::platform::dirs::state().join("drops"),
-            &drop::config(),
-        );
+        return drop.take(&rex_rune::drops::folder(), &drop::config());
     }
     let endpoint = transport::local_endpoint();
     ensure!(endpoint.starts_with("unix://"), "requires local socket");

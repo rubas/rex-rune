@@ -5,6 +5,7 @@ use super::{
     dialogs,
     overlay::look,
     platform::voice,
+    projects,
     theme::*,
     widgets::glyph,
     workspace::{NoticeTone, Workspace},
@@ -371,6 +372,7 @@ const MARK: f32 = 18.;
 const APART: f32 = 12.;
 const START: f32 = 18.;
 const END: f32 = 22.;
+const DISCARD: f32 = 32.;
 
 fn words() -> TextStyle {
     TextStyle::new(14., 620.).lh(20.)
@@ -406,9 +408,19 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
     // As wide with any digits.
     let long = wide(&time.replace(|c: char| c.is_ascii_digit(), "0"), figures);
     let said = said(hears);
+    // Nothing else shows how to cancel a task that he speaks from anywhere.
+    let discard = s.recorded_task().map(|_| {
+        projects::control("voice-discard", "Discard", |s, _| s.cancel_voice_task())
+            .help("Discard")
+            .size(DISCARD, DISCARD)
+            .center()
+            .radius(8.)
+            .child(glyph(&CLOSE, 14., rgb(on)))
+    });
+    let end = if discard.is_some() { DISCARD } else { 0. };
     let width = match said {
         Some(said) if !hears.is_fine() => {
-            (START + MARK + APART + wide(said, words()) + APART + long + END).max(SHORT)
+            (START + MARK + APART + wide(said, words()) + APART + long + end + END).max(SHORT)
         }
         _ => SHORT,
     };
@@ -450,13 +462,14 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
             .w_full()
             .h(HIGH)
             .pl(START)
-            .pr(END)
+            .pr(if discard.is_some() { APART } else { END })
             .gap(APART)
             .center_y()
             .child(row().key("voice-mark").w(MARK).center().child(mark))
             .children(wave)
             .children(said)
-            .child(time),
+            .child(time)
+            .children(discard),
     );
     Some((bar, size))
 }

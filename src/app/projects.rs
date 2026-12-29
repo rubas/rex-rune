@@ -24,6 +24,7 @@ use std::{
 mod choices;
 mod view;
 mod voice;
+pub(super) use view::control;
 pub use view::{dialog, server_buttons};
 
 pub const ACTION: &str = "client.project.open";

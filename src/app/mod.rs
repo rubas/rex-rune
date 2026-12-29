@@ -120,6 +120,7 @@ mod terminal_search;
 mod usage_events;
 mod voice_level;
 mod voice_note;
+mod voice_task;
 
 use rex_rune::{
     connection::Options, settings::Settings, terminal_theme::ThemeDirs, topic_search::TopicSearch,
@@ -503,7 +504,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     // After the navigation, whose arrival opens a matching line's find bar.
     changed |= s.poll_pending_find(now, tx);
     changed |= s.poll_projects(tx);
-    changed |= s.check_voice_note() | s.tick_voice_note(tx);
+    changed |= s.check_voice_note() | s.tick_voice_note(tx) | s.poll_voice_task(tx);
     changed |= s.poll_question(tx);
     s.poll_page(tx);
     changed |= s.sync_rearrange() | s.end_pointer_drag_outside(tx);
@@ -748,6 +749,7 @@ pub fn run(
             workspace.links.registration = links;
             workspace.usage_log = UsageLog::start(&workspace.settings_path);
             workspace.spoken = spoken::Spoken::start(&workspace.settings_path);
+            workspace.voice_task = voice_task::VoiceTask::start(&workspace.settings_path);
             let window = workspace.handle.clone();
             workspace.topic_search =
                 TopicSearch::start(&workspace.settings_path, move |id, outcome| {

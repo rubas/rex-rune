@@ -369,6 +369,9 @@ pub struct Workspace {
     /// Arrival-ordered `rex.ui` prompt queue and modal drafts (kept outside `Panel`).
     pub prompts: super::prompts::PromptStore,
     pub(super) voice: super::voice_note::VoiceNote,
+    pub(super) voice_task: super::voice_task::VoiceTask,
+    /// Where recordings for new tasks are saved.
+    pub(super) drops: std::path::PathBuf,
     /// The reads Find a terminal's searches asked for, counted.
     pub text_serial: u64,
     /// What Find a terminal's search found in each terminal's text, for the search typed last.
@@ -731,6 +734,8 @@ impl Workspace {
             downloads: Default::default(),
             prompts: Default::default(),
             voice: Default::default(),
+            voice_task: Default::default(),
+            drops: rex_rune::drops::folder(),
             text_serial: 0,
             text_memo: Default::default(),
             topic_search: None,

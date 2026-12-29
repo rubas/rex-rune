@@ -961,7 +961,7 @@ mod tests {
         let layer = defaults_on(false);
         assert_eq!(layer.name, "linux");
         assert!(layer.removals.is_empty());
-        assert_eq!(layer.bindings.len(), 63);
+        assert_eq!(layer.bindings.len(), 64);
         // The terminal font size actions have no default: Ctrl Alt + / - / 0 belong to the
         // program in the terminal until the user binds them.
         assert!(
@@ -976,6 +976,7 @@ mod tests {
         }
         for (key, action) in [
             ("ctrl+shift+m", "pane.voice_note"),
+            ("ctrl+alt+m", "client.voice_task"),
             ("ctrl+alt+b", "client.sidebar.mode"),
             ("ctrl+tab", "client.tab.next_global"),
             ("ctrl+shift+tab", "client.tab.previous_global"),
@@ -1045,12 +1046,13 @@ mod tests {
         // All shared Control bindings plus Select all and full
         // screen, whose Linux key (F11) programs use.
         let mut expected = actions(&control);
-        expected.retain(|(name, _)| name != "pane.voice_note");
+        expected
+            .retain(|(name, _)| !matches!(name.as_str(), "pane.voice_note" | "client.voice_task"));
         expected.push(("pane.select_all".into(), None));
         expected.push(("client.full_screen.toggle".into(), None));
         expected.sort_by_key(|(action, args)| format!("{action} {args:?}"));
         assert_eq!(actions(&command), expected);
-        assert_eq!(command.bindings.len(), control.bindings.len() + 3);
+        assert_eq!(command.bindings.len(), control.bindings.len() + 2);
         let mut seen = std::collections::HashSet::new();
         for binding in &command.bindings {
             let keys = binding.keys.join(">");

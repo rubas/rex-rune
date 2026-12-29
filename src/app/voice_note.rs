@@ -142,7 +142,9 @@ impl Workspace {
 
     /// How well he is heard, and the tab that he records for.
     pub(super) fn recorded_for(&self) -> Option<(&Level, String)> {
-        let r = self.voice.open()?;
+        let Some(r) = self.voice.open() else {
+            return self.recorded_task();
+        };
         let tab = self.voice_tab(&r.target);
         Some((&r.level, tab))
     }
@@ -209,6 +211,7 @@ impl Workspace {
     /// Closing the notice of a recording that wasn't sent drops it.
     pub(super) fn close_notice(&mut self, id: u64) {
         self.voice.kept.take_if(|k| k.notice == id);
+        self.close_voice_task_notice(id);
         self.dismiss_notice(id);
     }
 
@@ -260,6 +263,10 @@ impl Workspace {
             return;
         }
         if self.finish_voice_note() {
+            return;
+        }
+        if let Some((_, task)) = self.recorded_task() {
+            self.still_records(&task);
             return;
         }
         if self.voice.recording() || self.voice.sending.is_some() {

@@ -1,14 +1,13 @@
-//! What he said without choosing a project. `drop.json` beside the settings names the command that
-//! takes it from there. The phone keeps a drop until this says that the command has it, and a drop
-//! that arrives twice starts nothing twice.
+//! What he said without choosing a project, for [`rex_rune::drops`]. The phone keeps a drop until
+//! this says that the command has it, and a drop that arrives twice starts nothing twice.
 use super::{emit, note};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
+use rex_rune::drops::Taker;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[derive(Deserialize)]
@@ -16,11 +15,6 @@ use std::{
 pub struct Drop {
     drop: String,
     audio: String,
-}
-
-#[derive(Deserialize)]
-struct Config {
-    command: Vec<String>,
 }
 
 /// Without this file the server takes no drops.
@@ -45,8 +39,7 @@ impl Drop {
                     .all(|b| b.is_ascii_hexdigit() || b == b'-'),
             "invalid drop"
         );
-        let config: Config = serde_json::from_slice(&fs::read(config)?)?;
-        let (program, args) = config.command.split_first().context("no command")?;
+        let taker = Taker::read(config)?;
         let folder = drops.join(self.drop.to_lowercase());
         fs::create_dir_all(&folder)?;
         // The phone can try again while its last attempt still runs here.
@@ -56,12 +49,7 @@ impl Drop {
         if !taken.exists() {
             let audio = note::save_audio(&folder, &self.audio)?;
             fs::rename(audio, folder.join("note.m4a"))?;
-            let run = Command::new(program).args(args).arg(&folder).output()?;
-            ensure!(
-                run.status.success(),
-                "{}",
-                String::from_utf8_lossy(&run.stderr)
-            );
+            taker.take(&folder)?;
             fs::write(taken, "")?;
         }
         emit(json!({"dropped": self.drop}))
