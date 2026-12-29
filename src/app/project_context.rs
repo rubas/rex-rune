@@ -2,7 +2,10 @@
 //! reads a checkout or contacts GitHub. The checkout can be on another host.
 use super::{
     activity::{tab_activity, tab_facts},
-    project_icons, prompts, terminals,
+    dialogs::Toasts,
+    pane_header, project_icons, prompts,
+    terminal_list::close_tab,
+    terminals,
     theme::*,
     toolbar::chip_press,
     widgets::glyph,
@@ -167,10 +170,39 @@ fn running(s: &Workspace) -> Option<(String, String)> {
     })
 }
 
+/// Closes the tab under this line, as its row's middle-click does. The key names the tab, so
+/// a press that is held while another tab comes to the front closes neither.
+fn close(s: &Workspace) -> Option<El> {
+    let model = s.model();
+    let host = s.active;
+    let session = model.selected.clone()?;
+    let window = model.window()?.window_id.clone()?;
+    let key = format!("project-close:{host}:{window}");
+    let press = model
+        .connected
+        .then_some(move |s: &mut Workspace, tx: &mut Tx| {
+            close_tab(s, host, &session, &window, tx);
+            tx.blur();
+        });
+    Some(pane_header::button(
+        key,
+        &CLOSE,
+        "Close tab",
+        s.shortcut_help("Close tab", "client.tab.close"),
+        rgb(muted()),
+        true,
+        press,
+    ))
+}
+
 /// The panes, under this line of their own while the toolbar shows only on hover.
-pub(super) fn above(s: &Workspace, panes: El) -> El {
+pub(super) fn above(s: &Workspace, panes: El, toasts: &mut Option<Toasts>) -> El {
     if !separate(s) {
         return panes;
+    }
+    // A notice over the X would hide it and let a click beside Dismiss through to it.
+    if let Some(stack) = toasts {
+        stack.avoid([0., 0., s.viewport[0] / s.ui_scale(), TOOLBAR]);
     }
     // The hover toolbar covers this strip without moving the terminal.
     col()
@@ -178,7 +210,14 @@ pub(super) fn above(s: &Workspace, panes: El) -> El {
         .grow(1.)
         .h_full()
         .min_w(0.)
-        .child(context(s, true).w_full().pl(2.).pr(12.).window_drag())
+        .child(
+            context(s, true)
+                .children(close(s))
+                .w_full()
+                .pl(2.)
+                .pr(8.)
+                .window_drag(),
+        )
         .child(panes.h(0.).min_h(0.))
 }
 

@@ -198,7 +198,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let mut toasts = dialogs::toasts(s, viewport);
     let panes = panes::area(s, cx.env().scale * scale, &mut toasts);
     let voice = voice_level::over_panes(s, &mut toasts);
-    body = body.child(project_context::above(s, panes));
+    body = body.child(project_context::above(s, panes, &mut toasts));
     // A floating window only: one that is maximized, full screen or tiled against an edge
     // stays square, as does one whose corners the desktop would show as black.
     let rounded = s.rounds_window()

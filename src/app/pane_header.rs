@@ -418,7 +418,7 @@ pub(super) fn run(
 /// A header button: no fill at rest, a rounded one under the pointer, which also lights the
 /// icon. It never keeps Rune focus, so the next key still reaches the terminal. With no
 /// `action` it cannot run now: it stays in its place, dim, and says why.
-fn button(
+pub(super) fn button(
     key: String,
     icon: &'static Icon,
     label: &str,
