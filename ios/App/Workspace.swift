@@ -533,7 +533,7 @@ final class Workspace {
             // Without them the task stays a draft, and the next try goes on where this one stopped.
             let there = await upload(files, to: server)
             // On a new connection the projects come after the last part.
-            for _ in 0..<100 where there && composer.catalog == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            for _ in 0..<400 where there && composer.catalog == nil { try? await Task.sleep(for: .milliseconds(100)) }
             composer.uploading = false
             if there { start(on: server, inParts: true) }
         }
