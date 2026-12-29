@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             Drops.shared.presented = true
             if state == "recording" { Recorder.shared.pretend() }
             if state == "sent" { Drops.shared.pretend(.sent) }
-            if state == "offline" { Drops.shared.pretend(.offline, waiting: 1) }
+            if state == "offline" { Drops.shared.pretend(.offline) }
         }
         #endif
         return true

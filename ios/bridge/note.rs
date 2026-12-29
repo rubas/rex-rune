@@ -92,9 +92,7 @@ impl Files {
         }
         if let Some(audio) = &self.audio {
             let instruction = instruction.context("the agent can't take a voice note")?;
-            let path = save(folder, audio, "note-", ".m4a", |b| {
-                b.get(4..8) == Some(b"ftyp")
-            })?;
+            let path = save_audio(folder, audio)?;
             lines.push(format!("Voice note: {path}\n{instruction}"));
         }
         let parts = [text.trim().to_owned(), lines.join("\n")];
@@ -106,23 +104,10 @@ impl Files {
     }
 }
 
-impl Files {
-    /// For a drop, under names that its command knows.
-    pub fn keep(&self, folder: &Path) -> Result<()> {
-        if let Some(audio) = &self.audio {
-            let path = save(folder, audio, "note-", ".m4a", |b| {
-                b.get(4..8) == Some(b"ftyp")
-            })?;
-            std::fs::rename(path, folder.join("note.m4a"))?;
-        }
-        for (i, photo) in self.photos.iter().enumerate() {
-            let path = save(folder, photo, "photo-", ".jpg", |b| {
-                b.starts_with(&[0xff, 0xd8, 0xff])
-            })?;
-            std::fs::rename(path, folder.join(format!("photo-{}.jpg", i + 1)))?;
-        }
-        Ok(())
-    }
+pub fn save_audio(folder: &Path, audio: &str) -> Result<String> {
+    save(folder, audio, "note-", ".m4a", |b| {
+        b.get(4..8) == Some(b"ftyp")
+    })
 }
 
 fn save(

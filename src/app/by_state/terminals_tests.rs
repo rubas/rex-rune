@@ -3223,11 +3223,36 @@ fn what_he_started_by_voice_has_a_heading_of_its_own_until_he_pins_it() {
     let count = |listed: &[(&str, usize)]| listed.iter().map(|(_, n)| n).sum::<usize>();
     assert_eq!(count(&after), count(&before));
     let target = ws.tab_target(0, "s", &window_id("s", 0)).unwrap();
+    assert_eq!(ws.watch_label(&target), None);
+    let others: Vec<_> = ws
+        .terminals(0, Instant::now())
+        .into_iter()
+        .map(|t| t.blocks[0].clone())
+        .collect();
+    for block in others {
+        report(&mut ws, 0, &block, fact("voice", "1", 7));
+    }
+    let now = Instant::now();
+    let sections = ws.sidebar_sections(now);
+    let (_, voice) = sections.iter().find(|(g, _)| *g == Group::Voice).unwrap();
+    let ages: Vec<_> = voice
+        .iter()
+        .filter(|l| l.terminal.facts.opener.is_none())
+        .map(|l| crate::app::terminals::age(&l.terminal, now))
+        .collect();
+    assert!(ages.len() > 2 && ages.is_sorted(), "newest first: {ages:?}");
+    let voice_tabs = voice.len();
     ws.toggle_pin_in_rail(&target);
     let pinned = titles(&ws);
     assert_eq!(pinned[0], ("pinned", 1));
-    assert!(!pinned.iter().any(|(group, _)| *group == "voice"));
-    std::fs::remove_file(&ws.settings_path).ok();
+    assert_eq!(
+        pinned
+            .iter()
+            .find(|(group, _)| *group == "voice")
+            .unwrap()
+            .1,
+        voice_tabs - 1
+    );
 }
 
 /// The list by state with made-up terminals, at 1024x1180 and twice the scale.

@@ -12,25 +12,20 @@ final class Drops {
 
     var presented = false
     private(set) var stage = Stage.idle
-    private(set) var waiting = 0
-    @ObservationIgnored private let folder = URL.applicationSupportDirectory.appending(path: "Drops")
+    nonisolated static let folder: URL = {
+        var folder = URL.applicationSupportDirectory.appending(path: "Drops")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+        return folder
+    }()
+    @ObservationIgnored private var activity: String?
     @ObservationIgnored private var sending = false
     private var recorder: Recorder { .shared }
 
     init() {
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var folder = folder
-        try? folder.setResourceValues(values)
-        waiting = files.count
         recorder.interrupted = { [weak self] in Task { await self?.finish() } }
-    }
-
-    private var files: [URL] {
-        ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "json" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     func begin() async throws {
@@ -38,9 +33,9 @@ final class Drops {
         // Without a Live Activity, iOS stops a recording that a control started.
         await Self.close()
         do {
-            _ = try Activity.request(attributes: DropActivity(started: .now),
-                                     content: .init(state: .init(stage: .recording), staleDate: nil))
-            try await recorder.start(at: folder.appending(path: "recording.m4a"))
+            activity = try Activity.request(attributes: DropActivity(started: .now),
+                                            content: .init(state: .init(stage: .recording), staleDate: nil)).id
+            try await recorder.start(in: Self.folder)
             stage = .idle
         } catch {
             stage = error as? Recorder.Failure == .denied ? .refused : .failed
@@ -55,36 +50,24 @@ final class Drops {
     }
 
     func finish() async {
-        let started = recorder.started ?? .now
-        guard let url = recorder.stop() else { return await cancel() }
-        keep(url, id: UUID(), at: started)
+        let activity = activity
+        guard recorder.stop() != nil else { return await cancel() }
         await flush()
-        await Self.close(with: stage == .sent ? .sent : .waiting)
+        // He may be recording the next one by now.
+        await Self.close(activity, with: stage == .sent ? .sent : .waiting)
     }
 
     /// Also one that an earlier run of the app left.
-    @concurrent private nonisolated static func close(with stage: DropActivity.ContentState.Stage? = nil) async {
+    @concurrent private nonisolated static func close(_ id: String? = nil, with stage: DropActivity.ContentState.Stage? = nil) async {
         let last = stage.map { ActivityContent(state: DropActivity.ContentState(stage: $0), staleDate: nil) }
-        for activity in Activity<DropActivity>.activities {
+        for activity in Activity<DropActivity>.activities where id == nil || activity.id == id {
             await activity.end(last, dismissalPolicy: last == nil ? .immediate : .after(.now + 4))
         }
     }
 
-    /// Writes the message as it goes to the server, so that it also survives a crash.
-    func keep(_ audio: URL, id: UUID, at date: Date) {
-        guard let data = try? Data(contentsOf: audio) else { return }
-        let drop = Drop(drop: id, at: date.ISO8601Format(), files: Files(audio: data))
-        let name = "\(Int(date.timeIntervalSince1970))-\(id.uuidString).json"
-        guard let line = try? JSONEncoder().encode(drop),
-              (try? line.write(to: folder.appending(path: name), options: [
-                .atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return }
-        try? FileManager.default.removeItem(at: audio)
-        waiting = files.count
-    }
-
     /// Sends all that waits, the oldest first.
     func flush() async {
-        guard !sending, waiting > 0 else { return }
+        guard !sending, !Recorder.finished(in: Self.folder).isEmpty else { return }
         guard let server = AppDelegate.workspace.dropServer else { return stage = .offline }
         sending = true
         let background = UIApplication.shared.beginBackgroundTask()
@@ -97,10 +80,9 @@ final class Drops {
             // The key of the terminals needs an unlocked phone. The other one can only hand in notes.
             let key = try (UIApplication.shared.isProtectedDataAvailable ? Identity.terminals : .notes).load()
             // The watch can hand over another one meanwhile.
-            while let file = files.first {
-                try await Self.send(Data(contentsOf: file), to: server, key: key)
-                try FileManager.default.removeItem(at: file)
-                waiting = files.count
+            while let note = Recorder.finished(in: Self.folder).first {
+                try await Self.send(note, to: server, key: key)
+                try FileManager.default.removeItem(at: note)
             }
             stage = .sent
         } catch Identity.Failure.keychain(errSecInteractionNotAllowed) {
@@ -110,14 +92,16 @@ final class Drops {
         }
     }
 
-    private nonisolated struct Drop: Codable {
+    private nonisolated struct Drop: Encodable {
         let drop: UUID
-        let at: String
-        let files: Files
+        let audio: Data
     }
 
-    @concurrent private nonisolated static func send(_ line: Data, to server: Server, key: NIOSSHPrivateKey) async throws {
-        let id = try JSONDecoder().decode(Drop.self, from: line).drop
+    @concurrent private nonisolated static func send(_ note: URL, to server: Server, key: NIOSSHPrivateKey) async throws {
+        guard let id = UUID(uuidString: String(note.deletingPathExtension().lastPathComponent.suffix(36))) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let line = try JSONEncoder().encode(Drop(drop: id, audio: Data(contentsOf: note)))
         let link = try await Connection.connect(to: server, identity: key, command: "rex-rune-mobile drop")
         defer { link.disconnect() }
         let deadline = Task {
@@ -135,10 +119,7 @@ final class Drops {
     }
 
     #if DEBUG && targetEnvironment(simulator)
-    func pretend(_ stage: Stage, waiting: Int = 0) {
-        self.stage = stage
-        self.waiting = waiting
-    }
+    func pretend(_ stage: Stage) { self.stage = stage }
     #endif
 }
 
@@ -153,14 +134,11 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_: WCSession, didReceive file: WCSessionFile) {
-        // The system deletes its copy as soon as this returns.
-        let copy = URL.temporaryDirectory.appending(path: "\(UUID()).m4a")
-        guard (try? FileManager.default.moveItem(at: file.fileURL, to: copy)) != nil else { return }
-        let id = (file.metadata?["id"] as? String).flatMap(UUID.init) ?? UUID()
-        let at = file.metadata?["at"] as? Date ?? .now
-        // iOS can suspend the app once this returns, so the note is safe and its sending has begun by then.
+        guard let name = file.metadata?["name"] as? String else { return }
+        // The system deletes its copy as soon as this returns. One that is here already came twice.
+        try? FileManager.default.moveItem(at: file.fileURL, to: Drops.folder.appending(path: name))
+        // iOS can suspend the app once this returns, so its sending has begun by then.
         DispatchQueue.main.sync {
-            Drops.shared.keep(copy, id: id, at: at)
             let background = UIApplication.shared.beginBackgroundTask()
             Task {
                 await Drops.shared.flush()

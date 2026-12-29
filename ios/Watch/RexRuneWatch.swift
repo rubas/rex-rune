@@ -7,7 +7,10 @@ struct RexRuneWatch: App {
     @WKApplicationDelegateAdaptor(PhoneLink.self) private var link
 
     var body: some Scene {
-        WindowGroup { WatchScreen(link: link).onOpenURL { _ in link.start() } }
+        WindowGroup {
+            // The button to discard sits in its bar.
+            NavigationStack { WatchScreen(link: link) }.onOpenURL { _ in link.start() }
+        }
     }
 }
 
@@ -33,7 +36,7 @@ final class PhoneLink: NSObject, WKApplicationDelegate, WCSessionDelegate {
         handed = false
         Task {
             do {
-                try await Recorder.shared.start(at: .documentsDirectory.appending(path: "\(UUID()).m4a"))
+                try await Recorder.shared.start(in: .documentsDirectory)
                 refused = false
                 WKInterfaceDevice.current().play(.start)
             } catch { refused = true }
@@ -41,18 +44,28 @@ final class PhoneLink: NSObject, WKApplicationDelegate, WCSessionDelegate {
     }
 
     func finish() {
-        let started = Recorder.shared.started ?? .now
-        guard let url = Recorder.shared.stop() else { return }
-        WCSession.default.transferFile(url, metadata: ["id": UUID().uuidString, "at": started])
+        guard Recorder.shared.stop() != nil else { return }
+        handOver()
         handed = true
         WKInterfaceDevice.current().play(.success)
+    }
+
+    /// Also what an earlier try couldn't deliver.
+    private func handOver() {
+        guard WCSession.default.activationState == .activated else { return }
+        let underWay = Set(WCSession.default.outstandingFileTransfers.map(\.file.fileURL.lastPathComponent))
+        for note in Recorder.finished(in: .documentsDirectory) where !underWay.contains(note.lastPathComponent) {
+            WCSession.default.transferFile(note, metadata: ["name": note.lastPathComponent])
+        }
     }
 
     nonisolated func session(_: WCSession, didFinish transfer: WCSessionFileTransfer, error: (any Error)?) {
         if error == nil { try? FileManager.default.removeItem(at: transfer.file.fileURL) }
     }
 
-    nonisolated func session(_: WCSession, activationDidCompleteWith _: WCSessionActivationState, error _: (any Error)?) {}
+    nonisolated func session(_: WCSession, activationDidCompleteWith _: WCSessionActivationState, error _: (any Error)?) {
+        Task { @MainActor in handOver() }
+    }
 }
 
 struct WatchScreen: View {
@@ -73,6 +86,8 @@ struct WatchScreen: View {
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            // As big as the bar leaves it while recording, so it doesn't shrink under his finger.
+            .frame(maxWidth: 134, maxHeight: 134)
             .accessibilityLabel(recording ? DropText.send : DropText.name)
             Group {
                 if let started = recorder.started { Text(started, style: .timer).monospacedDigit() }

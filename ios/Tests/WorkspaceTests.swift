@@ -172,6 +172,9 @@ struct WorkspaceTests {
         #expect(workspace.dropServer == hosts[1])
         defaults.set(try? JSONEncoder().encode(hosts), forKey: "servers")
         #expect(Workspace(defaults: defaults).dropServer == hosts[1], "also after iOS starts the app in the background")
+        workspace.handle(.inventory(online: true, tasks: []), from: hosts[1])
+        #expect(workspace.dropServer == nil, "it takes none anymore")
+        workspace.handle(.inventory(online: true, tasks: [], drops: true), from: hosts[1])
         workspace.remove(hosts[1])
         #expect(workspace.dropServer == nil)
     }

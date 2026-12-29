@@ -17,7 +17,17 @@ final class Recorder {
     @ObservationIgnored private var meter: Task<Void, Never>?
     @ObservationIgnored private var observer: (any NSObjectProtocol)?
 
-    func start(at url: URL) async throws {
+    /// The recording under way. A finished one has a name of its own.
+    private static let unfinished = "recording.m4a"
+
+    /// The finished recordings in `folder`, the oldest first.
+    static func finished(in folder: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "m4a" && $0.lastPathComponent != unfinished }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    func start(in folder: URL) async throws {
         guard started == nil else { return }
         guard await AVAudioApplication.requestRecordPermission() else { throw Failure.denied }
         let session = AVAudioSession.sharedInstance()
@@ -25,7 +35,7 @@ final class Recorder {
             // From a control, iOS lets only a session start that leaves other sound alone.
             try session.setCategory(.playAndRecord, options: [.mixWithOthers, .allowBluetoothHFP])
             try session.setActive(true)
-            let mic = try AVAudioRecorder(url: url, settings: [
+            let mic = try AVAudioRecorder(url: folder.appending(path: Self.unfinished), settings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24000,
                 AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000
             ])
@@ -52,6 +62,8 @@ final class Recorder {
 
     private func measure() {
         guard let mic else { return }
+        // The bridge takes about 25 minutes at most, and he may have forgotten it.
+        if mic.currentTime > 15 * 60 { interrupted?() }
         mic.updateMeters()
         // Speech lies between about -50 and -10 dB.
         let level = CGFloat((mic.averagePower(forChannel: 0) + 50) / 40)
@@ -62,6 +74,9 @@ final class Recorder {
     func stop() -> URL? {
         guard let mic else { return nil }
         let length = mic.currentTime
+        // Sorted by name, the oldest comes first. The server knows a note by its id.
+        let name = "\(Int((started ?? .now).timeIntervalSince1970))-\(UUID().uuidString).m4a"
+        let url = mic.url.deletingLastPathComponent().appending(path: name)
         mic.stop()
         self.mic = nil
         started = nil
@@ -73,7 +88,8 @@ final class Recorder {
             try? FileManager.default.removeItem(at: mic.url)
             return nil
         }
-        return mic.url
+        do { try FileManager.default.moveItem(at: mic.url, to: url) } catch { return nil }
+        return url
     }
 
     func cancel() {

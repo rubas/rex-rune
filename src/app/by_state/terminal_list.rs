@@ -10,7 +10,7 @@ use super::{
     sidebar::Ends,
     tabs::{TabAction, target_ring},
     terminal_rows::{self, Helpers, arrange},
-    terminals::{Listed, Section, State, Terminal},
+    terminals::{self, Listed, Section, State, Terminal},
     theme::*,
     widgets::glyph,
     workspace::{HostId, Workspace},
@@ -1229,6 +1229,9 @@ impl Workspace {
             .filter(|(section, _)| awake(section))
             .flat_map(|(_, rows)| rows)
             .collect();
+        if self.settings.pinned_tabs.is_empty() && !rows.iter().any(|l| l.terminal.facts.voice) {
+            return sections;
+        }
         let roots = terminal_rows::family_roots(&rows, |l| (l.host, &l.terminal));
         let mut order = vec![None; rows.len()];
         for (l, &root) in rows.iter().zip(&roots) {
@@ -1236,9 +1239,14 @@ impl Workspace {
                 order[root] = Some(order[root].map_or(index, |other| index.min(other)));
             }
         }
+        let asked = terminals::asked(rows.iter().copied(), &roots, now);
         let mut places = roots
             .iter()
-            .map(|&root| (order[root], rows[root].terminal.facts.voice))
+            .map(|&root| {
+                let first = &rows[root].terminal;
+                let age = asked[root].unwrap_or(terminals::age(first, now));
+                (order[root], first.facts.voice.then_some((age, root)))
+            })
             .collect::<Vec<_>>()
             .into_iter();
         let mut pinned = Vec::new();
@@ -1247,13 +1255,16 @@ impl Workspace {
             for listed in std::mem::take(rows) {
                 match places.next() {
                     Some((Some(index), _)) => pinned.push((index, listed)),
-                    Some((None, true)) => voice.push(listed),
+                    Some((None, Some(place))) => voice.push((place, listed)),
                     _ => rows.push(listed),
                 }
             }
         }
         sections.retain(|(_, rows)| !rows.is_empty());
         if !voice.is_empty() {
+            // From several sections, so sort them again, newest first.
+            voice.sort_by_key(|(place, _)| *place);
+            let voice = voice.into_iter().map(|(_, row)| row).collect();
             let after = sections
                 .iter()
                 .take_while(|(section, _)| *section == Group::Activity(Section::NeedsYou))
