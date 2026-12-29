@@ -54,6 +54,8 @@ final class Workspace {
             }
         }
     }
+    /// The last voice note the server took, until the list has its task.
+    private(set) var starting: UUID?
     /// The task he just answered. It keeps its place until he goes to another one.
     private(set) var held: Terminal.ID?
     var pins: Set<String> = [] { didSet { if !isSample { defaults.set(Array(pins), forKey: "pins") } } }
@@ -193,6 +195,17 @@ final class Workspace {
         set { defaults.set(newValue?.id.uuidString, forKey: "dropServer") }
     }
 
+    /// The server took a voice note, and an agent there starts on it.
+    func tookNote() {
+        let note = UUID()
+        starting = note
+        Task {
+            // Long enough for a long recording. If nothing came by then, the row would only mislead.
+            try? await Task.sleep(for: .seconds(90))
+            if starting == note { starting = nil }
+        }
+    }
+
     func resume() {
         if composer.unreadable {
             composer.restore()
@@ -273,6 +286,10 @@ final class Workspace {
                          since: entry.since.flatMap { try? Date($0, strategy: .iso8601) },
                          agent: entry.agent == true, voice: entry.voice == true, works: entry.works == true,
                          spoken: entry.spoken == true)
+            }
+            if starting != nil, server == dropServer {
+                let known = Set(terminals.map(\.id))
+                if list.contains(where: { $0.spoken && !known.contains($0.id) }) { starting = nil }
             }
             // Each server keeps its place, or the list would change its order with every update.
             let later = servers.drop { $0.id != server.id }.dropFirst().map(\.id)

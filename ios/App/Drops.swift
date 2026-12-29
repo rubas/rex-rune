@@ -26,6 +26,8 @@ final class Drops {
         guard recorder.started == nil, !beginning else { return }
         beginning = true
         defer { beginning = false }
+        // What became of the last one no longer matters.
+        stage = .idle
         await Self.close()
         do {
             do {
@@ -36,12 +38,18 @@ final class Drops {
                 activity = nil
             }
             try await recorder.start()
-            stage = .idle
         } catch {
             stage = error as? Recorder.Failure == .denied ? .refused : .failed
             await Self.close()
             throw error
         }
+    }
+
+    /// Shows him for a moment that it's sent, then the list, where the task comes up.
+    func leave() async {
+        do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
+        AppDelegate.workspace.full = false
+        presented = false
     }
 
     func cancel() async {
@@ -83,6 +91,7 @@ final class Drops {
                 let key = try (UIApplication.shared.isProtectedDataAvailable ? Identity.terminals : .notes).load()
                 try await Self.send(note, to: server, key: key)
                 try FileManager.default.removeItem(at: note)
+                AppDelegate.workspace.tookNote()
             }
             stage = .sent
         } catch Identity.Failure.keychain(errSecInteractionNotAllowed) {
@@ -120,7 +129,10 @@ final class Drops {
     }
 
     #if DEBUG && targetEnvironment(simulator)
-    func pretend(_ stage: Stage) { self.stage = stage }
+    func pretend(_ stage: Stage) {
+        self.stage = stage
+        if stage == .sent { AppDelegate.workspace.tookNote() }
+    }
     #endif
 }
 

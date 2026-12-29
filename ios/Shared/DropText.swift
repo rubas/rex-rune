@@ -6,6 +6,7 @@ nonisolated enum DropText {
     static let locked = "Saved while locked. We’ll send it once you unlock your iPhone."
     static let refused = "Allow microphone access in Settings"
     static let failed = "Couldn’t start recording"
+    static let starting = "Got your note. Sorting it out…"
     static let handed = "Sent to your iPhone"
     static let discard = "Discard"
     static let send = "Send"
