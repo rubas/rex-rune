@@ -96,17 +96,17 @@ struct Sidebar: View {
             let count = group != .waiting ? families.count
                 : families.count { workspace.waits($0.root) || $0.children.contains(where: workspace.waits) }
             header(group, folded: folded, count: count)
-            if !folded {
-                if starting {
-                    HStack(spacing: 10) {
-                        ProgressView().frame(width: 26)
-                        Text(DropText.starting).font(.callout).foregroundStyle(Color.quiet)
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: 46)
-                    .accessibilityElement(children: .combine)
-                    .modifier(PlainRow())
+            if starting {
+                HStack(spacing: 10) {
+                    ProgressView().frame(width: 26)
+                    Text(DropText.starting).font(.callout).foregroundStyle(Color.quiet)
                 }
+                .padding(.horizontal, 8)
+                .frame(minHeight: 46)
+                .accessibilityElement(children: .combine)
+                .modifier(PlainRow())
+            }
+            if !folded {
                 ForEach(families) { family in
                     let open = workspace.expanded.contains(family.id)
                     TaskRow(workspace: workspace, item: family.root, hasChildren: !family.children.isEmpty)

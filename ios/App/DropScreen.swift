@@ -62,7 +62,10 @@ struct DropScreen: View {
         .sensoryFeedback(.impact, trigger: recording)
         .sensoryFeedback(.success, trigger: drops.stage == .sent) { _, sent in sent }
         .task(id: drops.stage == .sent && !recording) {
-            if drops.stage == .sent, !recording { await drops.leave() }
+            // For a moment he sees that it's sent. Then comes the list, where the task shows up.
+            guard drops.stage == .sent, !recording, (try? await Task.sleep(for: .seconds(1.2))) != nil else { return }
+            AppDelegate.workspace.full = false
+            dismiss()
         }
     }
 

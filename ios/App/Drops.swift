@@ -45,15 +45,10 @@ final class Drops {
         }
     }
 
-    /// Shows him for a moment that it's sent, then the list, where the task comes up.
-    func leave() async {
-        do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
-        AppDelegate.workspace.full = false
-        presented = false
-    }
-
     func cancel() async {
         recorder.cancel()
+        // An earlier one that is sent by now says nothing about this one.
+        if !sending { stage = .idle }
         await Self.close()
     }
 

@@ -108,9 +108,12 @@ struct WorkspaceTests {
             entry.spoken = true
             return entry
         }
+        workspace.servers = [host]
         workspace.handle(.inventory(online: true, tasks: [spoken("old")], drops: true), from: host)
         workspace.tookNote()
-        workspace.handle(.inventory(online: true, tasks: [spoken("old"), asking("other")], drops: true), from: host)
+        // A new task is in the list before its agent says that he started it by voice.
+        workspace.handle(.inventory(online: true, tasks: [asking("new")], drops: true), from: host)
+        workspace.handle(.inventory(online: true, tasks: [spoken("old"), asking("new")], drops: true), from: host)
         #expect(workspace.starting != nil, "neither an earlier note nor another task is his new one")
         workspace.handle(.inventory(online: true, tasks: [spoken("old"), spoken("new")], drops: true), from: host)
         #expect(workspace.starting == nil)
