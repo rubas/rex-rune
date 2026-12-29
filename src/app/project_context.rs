@@ -2,6 +2,7 @@
 //! reads a checkout or contacts GitHub. The checkout can be on another host.
 use super::{
     activity::{tab_activity, tab_facts},
+    dialogs::Toasts,
     pane_header, project_icons, prompts,
     terminal_list::close_tab,
     terminals,
@@ -195,9 +196,13 @@ fn close(s: &Workspace) -> Option<El> {
 }
 
 /// The panes, under this line of their own while the toolbar shows only on hover.
-pub(super) fn above(s: &Workspace, panes: El) -> El {
+pub(super) fn above(s: &Workspace, panes: El, toasts: &mut Option<Toasts>) -> El {
     if !separate(s) {
         return panes;
+    }
+    // A notice over the X would hide it and let a click beside Dismiss through to it.
+    if let Some(stack) = toasts {
+        stack.avoid([0., 0., s.viewport[0] / s.ui_scale(), TOOLBAR]);
     }
     // The hover toolbar covers this strip without moving the terminal.
     col()

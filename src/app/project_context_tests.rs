@@ -110,6 +110,7 @@ fn explicit_clicks_open_the_focused_checkout_and_project_chooser() {
 
 #[test]
 fn the_x_closes_the_tab_on_screen_through_the_close_setting() {
+    use super::super::pane_verb_tests::rect;
     use rex_rune::{connection::HumanClose, settings::interface::CloseConfirm};
     let window = window_id("s", 0);
     let key = format!("project-close:0:{window}");
@@ -146,6 +147,16 @@ fn the_x_closes_the_tab_on_screen_through_the_close_setting() {
     click(&mut rt, &key);
     assert!(rt.state.panel.is_none());
     assert_eq!(closed(&rx[0]), [tab]);
+
+    // A notice stays clear of it.
+    rt.update(|s, _| {
+        s.settings.pane_density = rex_rune::settings::PaneDensity::Compact;
+        s.settings.notice_position = rex_rune::settings::NoticePosition::TopRight;
+        s.inform("Reading sessions again");
+    });
+    settle(&mut rt);
+    let [_, y, _, h] = rect(&rt, &key);
+    assert!(rect(&rt, "toasts")[1] >= y + h);
 
     // It keeps its place while the host is away, and closes nothing.
     rt.update(|s, _| s.hosts[0].model.connected = false);
