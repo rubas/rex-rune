@@ -100,6 +100,26 @@ struct WorkspaceTests {
         }
     }
 
+    @Test func aVoiceNoteHoldsItsPlaceUntilItsTaskIsHere() {
+        let workspace = makeWorkspace()
+        let host = server()
+        func spoken(_ id: String) -> Entry {
+            var entry = Entry(id: id, project: "P", title: id, topic: "", state: .running, parent: nil)
+            entry.spoken = true
+            return entry
+        }
+        workspace.servers = [host]
+        workspace.handle(.inventory(online: true, tasks: [spoken("old")], drops: true), from: host)
+        workspace.tookNote()
+        // A new task is in the list before its agent says that he started it by voice.
+        workspace.handle(.inventory(online: true, tasks: [asking("new")], drops: true), from: host)
+        workspace.handle(.inventory(online: true, tasks: [spoken("old"), asking("new")], drops: true), from: host)
+        #expect(workspace.starting != nil, "neither an earlier note nor another task is his new one")
+        workspace.handle(.inventory(online: true, tasks: [spoken("old"), spoken("new")], drops: true), from: host)
+        #expect(workspace.starting == nil)
+        #expect(workspace.selection == nil, "it never opens by itself")
+    }
+
     @Test func anOfflineServerEndsTheLoading() {
         let workspace = makeWorkspace()
         let off = server(), on = server()

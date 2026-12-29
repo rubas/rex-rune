@@ -26,6 +26,15 @@ struct Sidebar: View {
             .onChange(of: workspace.selection) { _, id in
                 if let id { withAnimation { scroll.scrollTo(id) } }
             }
+            .onChange(of: workspace.starting) { _, note in
+                // Only from the big button, or the list would move under his thumb.
+                guard note != nil, Drops.shared.presented else { return }
+                Task {
+                    // The list knows the row only once it has drawn it.
+                    try? await Task.sleep(for: .milliseconds(50))
+                    scroll.scrollTo(Group.voice, anchor: .top)
+                }
+            }
         }
     }
 
@@ -80,12 +89,23 @@ struct Sidebar: View {
 
     @ViewBuilder private func section(_ group: Group) -> some View {
         let families = workspace.families(in: group)
-        if !families.isEmpty {
+        let starting = group == .voice && workspace.starting != nil
+        if starting || !families.isEmpty {
             let folded = workspace.folded.contains(group)
             // What he just answered stays in its place, but no longer counts.
             let count = group != .waiting ? families.count
                 : families.count { workspace.waits($0.root) || $0.children.contains(where: workspace.waits) }
             header(group, folded: folded, count: count)
+            if starting {
+                HStack(spacing: 10) {
+                    ProgressView().frame(width: 26)
+                    Text(DropText.starting).font(.callout).foregroundStyle(Color.quiet)
+                }
+                .padding(.horizontal, 8)
+                .frame(minHeight: 46)
+                .accessibilityElement(children: .combine)
+                .modifier(PlainRow())
+            }
             if !folded {
                 ForEach(families) { family in
                     let open = workspace.expanded.contains(family.id)
