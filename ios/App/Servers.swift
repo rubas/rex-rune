@@ -107,8 +107,9 @@ struct Servers: View {
             }
             .task {
                 do {
-                    publicKey = try [Identity.terminals, .notes].map {
-                        try String(openSSHPublicKey: $0.load().publicKey) + " \($0)"
+                    // As lines of authorized_keys. The options hold the second key to voice notes, also on an older bridge.
+                    publicKey = try [(Identity.terminals, ""), (.notes, #"restrict,command="REX_SERVER=none exec $HOME/.local/bin/rex-rune-mobile drop" "#)].map {
+                        try $1 + String(openSSHPublicKey: $0.load().publicKey) + " \($0)"
                     }.joined(separator: "\n")
                 } catch {
                     keyError = Identity.message(for: error)

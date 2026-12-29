@@ -130,9 +130,10 @@ A task gets into the group when its agent reports the status record
 `rex-rune/voice`.
 
 The key of the terminals needs an unlocked device. For notes from a locked
-iPhone, authorize the second key that Servers shows. Give it this command,
-which takes one recording and shows no terminal. `REX_SERVER=none` keeps an
-older bridge, which ignores `drop`, from opening the terminals with this key.
+iPhone, authorize the second key that Servers shares, with its options and the
+phone's address. Its command takes one recording and shows no terminal.
+`REX_SERVER=none` keeps an older bridge, which ignores `drop`, from opening the
+terminals with this key.
 
 ```text
 from="DEVICE_ADDRESS",restrict,command="REX_SERVER=none exec $HOME/.local/bin/rex-rune-mobile drop" ecdsa-sha2-nistp256 DEVICE_NOTES_KEY

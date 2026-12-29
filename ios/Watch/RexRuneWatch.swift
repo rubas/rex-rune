@@ -36,7 +36,7 @@ final class PhoneLink: NSObject, WKApplicationDelegate, WCSessionDelegate {
         handed = false
         Task {
             do {
-                try await Recorder.shared.start(in: .documentsDirectory)
+                try await Recorder.shared.start()
                 refused = false
                 WKInterfaceDevice.current().play(.start)
             } catch { refused = true }
@@ -54,7 +54,7 @@ final class PhoneLink: NSObject, WKApplicationDelegate, WCSessionDelegate {
     private func handOver() {
         guard WCSession.default.activationState == .activated else { return }
         let underWay = Set(WCSession.default.outstandingFileTransfers.map(\.file.fileURL.lastPathComponent))
-        for note in Recorder.finished(in: .documentsDirectory) where !underWay.contains(note.lastPathComponent) {
+        for note in Recorder.finished where !underWay.contains(note.lastPathComponent) {
             WCSession.default.transferFile(note, metadata: ["name": note.lastPathComponent])
         }
     }

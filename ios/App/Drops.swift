@@ -12,15 +12,8 @@ final class Drops {
 
     var presented = false
     private(set) var stage = Stage.idle
-    nonisolated static let folder: URL = {
-        var folder = URL.applicationSupportDirectory.appending(path: "Drops")
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? folder.setResourceValues(values)
-        return folder
-    }()
     @ObservationIgnored private var activity: String?
+    @ObservationIgnored private var beginning = false
     @ObservationIgnored private var sending = false
     private var recorder: Recorder { .shared }
 
@@ -30,13 +23,19 @@ final class Drops {
     }
 
     func begin() async throws {
-        guard recorder.started == nil else { return }
-        // Without a Live Activity, iOS stops a recording that a control started.
+        guard recorder.started == nil, !beginning else { return }
+        beginning = true
+        defer { beginning = false }
         await Self.close()
         do {
-            activity = try Activity.request(attributes: DropActivity(started: .now),
-                                            content: .init(state: .init(stage: .recording), staleDate: nil)).id
-            try await recorder.start(in: Self.folder)
+            do {
+                activity = try Activity.request(attributes: DropActivity(started: .now),
+                                                content: .init(state: .init(stage: .recording), staleDate: nil)).id
+            } catch where UIApplication.shared.applicationState == .active {
+                // Only a recording that a control started in the background stops without a Live Activity.
+                activity = nil
+            }
+            try await recorder.start()
             stage = .idle
         } catch {
             stage = error as? Recorder.Failure == .denied ? .refused : .failed
@@ -68,7 +67,7 @@ final class Drops {
 
     /// Sends all that waits, the oldest first.
     func flush() async {
-        guard !sending, !Recorder.finished(in: Self.folder).isEmpty else { return }
+        guard !sending, !Recorder.finished.isEmpty else { return }
         guard let server = AppDelegate.workspace.dropServer else { return stage = .offline }
         sending = true
         let background = UIApplication.shared.beginBackgroundTask()
@@ -78,10 +77,10 @@ final class Drops {
         }
         stage = .sending
         do {
-            // The key of the terminals needs an unlocked phone. The other one can only hand in notes.
-            let key = try (UIApplication.shared.isProtectedDataAvailable ? Identity.terminals : .notes).load()
-            // The watch can hand over another one meanwhile.
-            while let note = Recorder.finished(in: Self.folder).first {
+            // The watch can hand over another one meanwhile, and he can lock the phone.
+            while let note = Recorder.finished.first {
+                // The key of the terminals needs an unlocked phone. The other one can only hand in notes.
+                let key = try (UIApplication.shared.isProtectedDataAvailable ? Identity.terminals : .notes).load()
                 try await Self.send(note, to: server, key: key)
                 try FileManager.default.removeItem(at: note)
             }
@@ -138,7 +137,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
     nonisolated func session(_: WCSession, didReceive file: WCSessionFile) {
         guard let name = file.metadata?["name"] as? String else { return }
         // The system deletes its copy as soon as this returns. One that is here already came twice.
-        try? FileManager.default.moveItem(at: file.fileURL, to: Drops.folder.appending(path: name))
+        try? FileManager.default.moveItem(at: file.fileURL, to: Recorder.folder.appending(path: name))
         // iOS can suspend the app once this returns, so its sending has begun by then.
         DispatchQueue.main.sync {
             let background = UIApplication.shared.beginBackgroundTask()

@@ -45,6 +45,8 @@ impl Drop {
                     .all(|b| b.is_ascii_hexdigit() || b == b'-'),
             "invalid drop"
         );
+        let config: Config = serde_json::from_slice(&fs::read(config)?)?;
+        let (program, args) = config.command.split_first().context("no command")?;
         let folder = drops.join(self.drop.to_lowercase());
         fs::create_dir_all(&folder)?;
         // The phone can try again while its last attempt still runs here.
@@ -52,8 +54,6 @@ impl Drop {
         lock.lock()?;
         let taken = folder.join("taken");
         if !taken.exists() {
-            let config: Config = serde_json::from_slice(&fs::read(config)?)?;
-            let (program, args) = config.command.split_first().context("no command")?;
             let audio = note::save_audio(&folder, &self.audio)?;
             fs::rename(audio, folder.join("note.m4a"))?;
             let run = Command::new(program).args(args).arg(&folder).output()?;
