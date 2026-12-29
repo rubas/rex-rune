@@ -532,8 +532,10 @@ final class Workspace {
         Task {
             // Without them the task stays a draft, and the next try goes on where this one stopped.
             let there = await upload(files, to: server)
+            // On a new connection the projects come after the last part.
+            for _ in 0..<100 where there && composer.catalog == nil { try? await Task.sleep(for: .milliseconds(100)) }
             composer.uploading = false
-            if there, composer.plan.host == server { start(on: server, inParts: true) }
+            if there { start(on: server, inParts: true) }
         }
     }
 
@@ -711,6 +713,8 @@ final class Workspace {
             return
         }
         guard case .parts(let files) = request.files else { return deliver(item.id, ticket: ticket, to: server) }
+        // He can be at another terminal by the time they are there.
+        pending[item.id]?.target = nil
         uploading.insert(ticket)
         Task {
             let there = await upload(files, to: server)

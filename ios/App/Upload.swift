@@ -10,6 +10,8 @@ nonisolated struct Upload {
         /// How much the server has, once it said so on this connection.
         var has: Int?
         var sent = 0
+        /// The most it ever had, also on an earlier connection.
+        var most = 0
     }
 
     /// Together as much as a slow connection carries in a second or two.
@@ -41,7 +43,7 @@ nonisolated struct Upload {
     /// The server has this much of a file. The next parts go out.
     mutating func got(_ id: UUID, _ size: Int) -> [Request] {
         guard let index = files.firstIndex(where: { $0.id == id }) else { return [] }
-        if size > files[index].has ?? 0 { moved = .now }
+        if size > files[index].most { (files[index].most, moved) = (size, .now) }
         files[index].has = size
         files[index].sent = max(files[index].sent, size)
         var open = files.reduce(0) { $0 + $1.sent - ($1.has ?? $1.sent) }
@@ -60,7 +62,7 @@ nonisolated struct Upload {
 }
 
 /// The files of a message. A bridge from before the parts takes them whole.
-nonisolated enum Carried: Encodable, Equatable, Sendable {
+nonisolated enum Carried: Encodable, Sendable {
     case whole(Files), parts(Files)
 
     var files: Files {

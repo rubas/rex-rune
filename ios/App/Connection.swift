@@ -347,6 +347,7 @@ nonisolated struct Connection: Sendable {
             try Task.checkCancellation()
             let command = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)
             try await session.triggerUserOutboundEvent(command).get()
+            sign.withLock { $0 = .now }
             return Connection(batches: batches, transport: channel, session: session, sign: sign)
         } catch {
             channel.close(promise: nil)

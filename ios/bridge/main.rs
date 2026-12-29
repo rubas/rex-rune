@@ -457,6 +457,7 @@ fn read_requests(out: flume::Sender<Box<Request>>, heard: Arc<Mutex<Instant>>) -
 
 fn main() -> Result<()> {
     if drop::asked() {
+        phone::clean(&upload::folder());
         let mut input = io::stdin().lock();
         while let Some(message) = line(&mut input)? {
             match message {

@@ -159,6 +159,13 @@ talk and release to send. Slide away to cancel. A tap records hands-free until
 the next tap. Switching tasks cancels recording. An unsent reply keeps its
 text, photos and recording.
 
+Photos and voice notes upload in small parts so the terminal and your replies
+don't wait for a file to finish. An upload picks up where it left off after a
+lost connection or when you send the same photo again, but if nothing gets
+through for five minutes everything stays in the reply field. A voice note
+recorded without choosing a task needs the updated `rex-rune-mobile` helper on
+the server and stays on the phone until it arrives.
+
 Codex with Astra and Antigravity with Gemini listen to the recording
 themselves. For other agents, the bridge reads `note` from `voice.json` in Rex
 Rune's settings folder on the server, the same file the desktop uses for
