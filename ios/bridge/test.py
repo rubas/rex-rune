@@ -308,6 +308,8 @@ def test_slow(binary):
                     break
                 # Only now does the phone take what waited in the pipe.
                 bridge.send(op="took", n=bridge.took)
+            else:
+                raise AssertionError("no last picture")
             assert sent < 15, sent
 
 

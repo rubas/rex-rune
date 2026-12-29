@@ -18,7 +18,9 @@ struct ConnectionTests {
         var copy = Copy()
         #expect(texts(try copy.take(frame(1, rows: ["a", "b", "c"], same: "[]")).event) == ["a", "b", "c"])
         #expect(texts(try copy.take(frame(2, rows: ["d"], same: "[[0,1,2]]")).event) == ["b", "c", "d"])
-        #expect(texts(try copy.take(frame(3, rows: ["x", "y"], same: "[[1,0,1],[3,2,1]]")).event) == ["x", "b", "y", "d"])
+        let last = try copy.take(frame(3, rows: ["x", "y"], same: "[[1,0,1],[3,2,1]]"))
+        #expect(texts(last.event) == ["x", "b", "y", "d"])
+        #expect(last.n == 3, "the bridge waits to hear that it is here")
     }
 
     @Test(arguments: ["[[0,2,2]]", "[[2,0,1]]", "[[0,-1,1]]", "[[0,0]]", "[[1,0,1],[0,1,1]]", "[[0,0,9223372036854775807]]"])
