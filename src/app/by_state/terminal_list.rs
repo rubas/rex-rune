@@ -8,6 +8,7 @@ use super::{
     panel::{Entry, Intent, PanelKind},
     project_icons, projects,
     sidebar::Ends,
+    still::Still,
     tabs::{TabAction, target_ring},
     terminal_rows::{self, Helpers, arrange},
     terminals::{self, Listed, Section, State, Terminal},
@@ -57,6 +58,11 @@ pub struct List {
     pub snoozed_open: bool,
     /// The person's terminal while the sidebar lists terminals by state.
     pub screen_terminal: Option<ScreenTerminal>,
+    /// The rows stay where they are while the person aims at one.
+    pub still: Option<Still>,
+    /// The terminal on screen, when coming to the front is what marked its result as read. It
+    /// keeps its section until another terminal is on screen.
+    pub read_here: Option<Row>,
     /// The shortcut modifier temporarily replaces machine icons with jump keys.
     pub show_terminal_keys: bool,
     /// The row under the pointer can swap its machine icon for a tab action.
@@ -76,6 +82,8 @@ impl Default for List {
             running_hold_ends: None,
             snoozed_open: true,
             screen_terminal: None,
+            still: None,
+            read_here: None,
             show_terminal_keys: false,
             hovered_terminal: None,
             helpers_open: HashSet::new(),
@@ -161,7 +169,7 @@ struct TaskLayout<'a> {
     delegate: bool,
     /// A child that waits for the person, with its question under its name.
     asks: bool,
-    /// Its group holds tabs in any state, so the row says itself that it needs the person.
+    /// Its group doesn't tell its state, so the row says itself that it needs the person.
     mixed: bool,
     now: Instant,
     selected: bool,
@@ -201,7 +209,7 @@ impl<'a> TaskLayout<'a> {
             },
             delegate,
             asks,
-            mixed: matches!(section, Group::Pinned | Group::Voice),
+            mixed: section != Group::Activity(t.section),
             now,
             selected,
         }
@@ -243,6 +251,10 @@ pub fn modifiers(s: &mut Workspace, mods: rune::Mods, tx: &mut Tx) {
         tx.live_only();
     }
     s.terminal_list.show_terminal_keys = only_primary;
+    if only_primary {
+        // A digit goes to the row that shows it.
+        s.hold_rows(Instant::now(), tx);
+    }
 }
 
 fn jump_hint(s: &Workspace, n: usize) -> Option<String> {
@@ -392,7 +404,7 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
         }
     }
     let mut numbers = 1..=JUMPS;
-    let arranged = s.arrange(listed);
+    let arranged = s.arrange(listed, now);
     // The sections that stay put need their height.
     let section_key = |section| format!("terminal-section:{}", key(section));
     let heights: Vec<_> = (arranged.iter())
@@ -1215,6 +1227,14 @@ impl Workspace {
     /// status on each terminal for attention, snooze and search. Snooze wins
     /// until the family wakes. Host indices disambiguate identical window ids.
     pub(super) fn sidebar_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
+        let sections = self.sorted_sections(now);
+        match self.held(now) {
+            Some(still) => still.place(self, sections),
+            None => sections,
+        }
+    }
+
+    fn sorted_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
         let mut sections: Vec<_> = self
             .terminals_by_state(now)
             .into_iter()
@@ -1284,7 +1304,8 @@ impl Workspace {
         sections
     }
 
-    fn arrange(&self, listed: Vec<(Group, Vec<Listed>)>) -> Vec<Arranged> {
+    fn arrange(&self, listed: Vec<(Group, Vec<Listed>)>, now: Instant) -> Vec<Arranged> {
+        let held = self.held(now);
         listed
             .into_iter()
             .map(|(section, rows)| {
@@ -1298,7 +1319,10 @@ impl Workspace {
                 });
                 let mut entries = arrange(
                     &rows,
-                    |l| self.lights(l.host, &l.terminal.session, &l.terminal.window),
+                    |l| {
+                        self.lights(l.host, &l.terminal.session, &l.terminal.window)
+                            || held.map_or(l.terminal.waiting(), |still| still.drew(self, l))
+                    },
                     |l| {
                         self.terminal_list
                             .helpers_open
@@ -1349,7 +1373,7 @@ impl Workspace {
 
     /// The list's rows in the order it shows them; folded helpers are not among them.
     pub(super) fn shown_rows(&self, now: Instant) -> Vec<Row> {
-        self.arrange(self.sidebar_sections(now))
+        self.arrange(self.sidebar_sections(now), now)
             .iter()
             .flat_map(|a| self.rows_of(a))
             .collect()
@@ -1358,7 +1382,7 @@ impl Workspace {
     /// Compact rows keep their numbers. A selection left in an otherwise
     /// hidden section takes no number.
     pub(super) fn numbered_rows(&self, now: Instant) -> Vec<Row> {
-        self.arrange(self.sidebar_sections(now))
+        self.arrange(self.sidebar_sections(now), now)
             .iter()
             .filter(|a| compactable(a.section) || unfolded(self, a.section))
             .flat_map(|a| self.rows_of(a))
@@ -1432,9 +1456,15 @@ impl Workspace {
         });
     }
 
-    /// The person changed what the list shows: a close passes the screen on along its rows as
-    /// they stand now.
+    /// The person changed what the list shows, so it shows that at once. A close passes the
+    /// screen on along its rows as they stand now.
     pub(super) fn relist(&mut self) {
+        self.terminal_list.still = None;
+        self.keep_rows();
+    }
+
+    /// A close passes the screen on along the list's rows as they stand now.
+    pub(super) fn keep_rows(&mut self) {
         let rows = self.listed_rows();
         if let Some(screen) = &mut self.terminal_list.screen_terminal {
             screen.rows = rows;

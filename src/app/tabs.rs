@@ -640,10 +640,7 @@ impl Workspace {
                 self.toggle_tab_watched(&target);
                 tx.instant();
             }
-            TabAction::Pin => {
-                self.toggle_pin_in_rail(&target);
-                self.relist();
-            }
+            TabAction::Pin => self.toggle_pin_in_rail(&target),
             TabAction::MoveLeft | TabAction::MoveRight => {
                 let before = match action {
                     TabAction::MoveLeft => place.checked_sub(1),

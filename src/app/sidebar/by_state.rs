@@ -284,6 +284,7 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     if let Some(back) = back {
         body = body.child(back);
     }
+    let body = crate::app::still::watch(body);
     col()
         .w_full()
         .grow(1.)

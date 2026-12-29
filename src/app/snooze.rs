@@ -491,7 +491,7 @@ impl Workspace {
         let changed = count != marks.len();
         if changed {
             self.save();
-            self.relist();
+            self.keep_rows();
             self.restore_row_selection();
         }
         (changed, next.map(|end| end.duration_since(now).unwrap()))

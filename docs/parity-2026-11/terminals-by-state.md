@@ -21,6 +21,8 @@ Running, Watching and Snoozed stay in sight at the bottom if they fit. Running a
 stay put only while those bottom sections are no taller than half the list. Otherwise they
 scroll with the rest.
 
+While the pointer moves over the list, every tab stays in its place so you don't click the wrong tab. The list sorts itself again when the pointer leaves it or has rested for two seconds. It also keeps its order for two seconds after you press Ctrl (Command on macOS) to see the jump keys, so each digit opens the tab that shows it. While the list holds still, a tab that starts to need you gets an amber dot in its place. A new tab that appears meanwhile goes to the end of its section. What you do yourself, such as pinning or snoozing, shows at once. When you open a tab with a new result, it stays in Ready until you switch to another tab, instead of moving to Watching or Running right away. That also holds in the Focus sidebar, while the rest is only in By state.
+
 A chevron beside a tab opens or folds its helpers. The opener is a pane ID on the same
 machine. Helpers always stay under their parent. The parent's activity sets their place
 unless a helper waits for you. When a helper asks you a question, for an approval or for a
@@ -44,8 +46,8 @@ in the middle of a conversation, or a title an agent renames, shows at once.
 result to read, and `working` or `watching` for what still runs. Claude Code reports that it works
 as long as a background shell of it runs, so before this record a finished task with a dev server
 and an agent waiting for a message both looked like work. While the record stands, the working
-records of the same program don't count. A result shows under Ready until the tab was in front,
-then the tab goes to Watching or Running by what is left. When a message wakes an agent that only
+records of the same program don't count. A result shows under Ready until the tab was in front
+and another tab is on screen, then the tab goes to Watching or Running by what is left. When a message wakes an agent that only
 watches, the end of that turn is no news, and an unread result from before shows again. The agent
 removes the record when its next turn starts.
 

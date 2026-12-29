@@ -82,6 +82,8 @@ mod ssh_agent;
 mod ssh_install;
 mod ssh_setup;
 mod stats;
+#[path = "by_state/still.rs"]
+mod still;
 mod tab_icons;
 mod tab_rail;
 mod tabs;

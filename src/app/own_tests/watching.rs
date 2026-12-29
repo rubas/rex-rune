@@ -69,6 +69,8 @@ fn nothing_that_needs_the_person_hides_in_a_folded_section() {
         let mut does = vec![Does::Left(None); tabs.len()];
         let mut unread = vec![false; tabs.len()];
         let mut front = 0;
+        // The front tab stays in Ready when its result was read by coming here.
+        let mut read_here = false;
         let mut log = Vec::new();
         look_at(&mut ws, tabs[0].0, tabs[0].1);
         for step in 0..60 {
@@ -107,6 +109,8 @@ fn nothing_that_needs_the_person_hides_in_a_folded_section() {
                 }
                 6 | 7 => {
                     look_at(&mut ws, session, i);
+                    read_here &= at == front;
+                    read_here |= unread[at] && matches!(does[at], Does::Left(_));
                     front = at;
                     unread[at] = false;
                 }
@@ -118,7 +122,7 @@ fn nothing_that_needs_the_person_hides_in_a_folded_section() {
                     Does::Asks => Section::NeedsYou,
                     Does::Works => Section::Running,
                     Does::Left(None) => Section::Ready,
-                    Does::Left(_) if unread[n] => Section::Ready,
+                    Does::Left(_) if unread[n] || n == front && read_here => Section::Ready,
                     Does::Left(Some(activity::Left::Working)) => Section::Running,
                     Does::Left(Some(activity::Left::Watching)) => Section::Watching,
                 };
@@ -192,6 +196,36 @@ fn a_result_that_came_unnoticed_is_unread_until_the_tab_was_in_front() {
             assert_eq!(section_now(&ws, "s", 1), Section::Watching);
         }
     }
+}
+
+/// Opening a result reads it, and the row used to leave for a folded section at that moment.
+#[test]
+fn a_tab_stays_where_it_was_clicked_until_another_one_is_on_screen() {
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    look_at(&mut ws, "other", 0);
+    let rest = Some("finished watching");
+    agent(&mut ws, 0, "s-1-0", ProgramState::Working, rest);
+    assert_eq!(section_now(&ws, "s", 1), Section::Ready);
+    look_at(&mut ws, "s", 1);
+    assert!(!ws.unseen_on(0, &window_id("s", 1)));
+    assert_eq!(section_now(&ws, "s", 1), Section::Ready);
+    look_at(&mut ws, "other", 0);
+    assert_eq!(section_now(&ws, "s", 1), Section::Watching);
+    look_at(&mut ws, "s", 1);
+    assert_eq!(section_now(&ws, "s", 1), Section::Watching, "read before");
+    look_at(&mut ws, "other", 0);
+    let rest = Some("finished working");
+    agent(&mut ws, 0, "s-1-0", ProgramState::Working, rest);
+    look_at(&mut ws, "s", 1);
+    assert_eq!(section_now(&ws, "s", 1), Section::Ready);
+    let target = ws.tab_target(0, "s", &window_id("s", 1)).unwrap();
+    ws.toggle_tab_watched(&target);
+    assert_eq!(section_now(&ws, "s", 1), Section::Watching);
+    look_at(&mut ws, "other", 0);
+    agent(&mut ws, 0, "s-1-0", ProgramState::Working, rest);
+    look_at(&mut ws, "s", 1);
+    assert_eq!(section_now(&ws, "s", 1), Section::Ready);
 }
 
 /// Reports are read before the pane's processes, which tell that their agent has ended.
