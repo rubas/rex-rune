@@ -1,7 +1,7 @@
 //! The microphone at the foot of the sidebar. The recorder of the tests hands over a fixture once it
 //! ends.
 use super::*;
-use crate::app::{spoken::Spoken, theme, voice_task::VoiceTask};
+use crate::app::{theme, voice_task::VoiceTask};
 use rex_rune::{drops, settings::interface::SidebarMode};
 
 const BUTTON: &str = "voice-task";
@@ -13,9 +13,6 @@ fn speaking(size: (f32, f32), scale: f32, script: &str) -> (Runtime<Workspace>, 
     let settings = folder.path().join("workspace.json");
     let command = json!({"command": ["sh", "-c", script, "sh"]});
     std::fs::write(folder.path().join("drop.json"), command.to_string()).unwrap();
-    let recorder = json!({"note": "", "recorder": "ffmpeg"});
-    std::fs::write(folder.path().join("voice.json"), recorder.to_string()).unwrap();
-    ws.spoken = Spoken::start(&settings);
     ws.voice_task = VoiceTask::start(&settings);
     ws.drops = folder.path().join("drops");
     ws.settings.hosts[0].icon = Some("laptop".into());
@@ -123,7 +120,7 @@ fn a_second_recording_that_was_not_taken_keeps_the_first() {
 }
 
 #[test]
-fn closing_the_notice_of_a_recording_that_was_not_taken_drops_it() {
+fn after_closing_the_notice_a_click_records_again() {
     let (mut rt, folder) = speaking((1024., 700.), 1., "exit 1");
     click(&mut rt, BUTTON);
     click(&mut rt, BUTTON);
@@ -131,7 +128,7 @@ fn closing_the_notice_of_a_recording_that_was_not_taken_drops_it() {
     let id = rt.state.notices[0].id;
     rt.update(|s, _| s.close_notice(id));
     settle(&mut rt);
-    assert!(rt.state.notices.is_empty() && saved(&folder) == 0);
+    assert!(rt.state.notices.is_empty() && saved(&folder) == 1);
     click(&mut rt, BUTTON);
     settle(&mut rt);
     assert!(has(&rt, "voice-bar"));
@@ -201,7 +198,6 @@ fn voice_task_draw() {
     let Some(mut camera) = super::super::pane_verb_tests::Camera::new() else {
         return;
     };
-    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
     let _families = rune::text::with_families("Inter", "IBM Plex Mono");
     for light in [false, true] {
         let (mut ws, _rx) = drawn_terminals();
@@ -214,8 +210,8 @@ fn voice_task_draw() {
         }
         let size = (1180., 760.);
         ws.viewport = [size.0, size.1];
-        let system = rune::text::TextSystem::new(fonts.files, fonts.families);
-        let mut rt = Runtime::with_text(ws, crate::app::view, size, Env::new(!light, 2.), system);
+        let env = Env::new(!light, 2.);
+        let mut rt = super::super::pane_verb_tests::studio(ws, size, env, true);
         rt.poll = Some(crate::app::poll);
         let name = |what: &str| format!("voice-task-{what}{}", if light { "-light" } else { "" });
         settle(&mut rt);
@@ -258,6 +254,5 @@ fn voice_task_draw() {
         });
         settle(&mut rt);
         camera.snap(&mut rt, &name("sidebar"));
-        std::fs::remove_file(&rt.state.settings_path).ok();
     }
 }

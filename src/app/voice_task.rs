@@ -2,6 +2,7 @@
 //! `drop.json` ([`rex_rune::drops`]) listens to the recording and starts the agents. The button is
 //! at the foot of the sidebar, and the bar of [`voice_level`] shows how he is heard.
 use super::{
+    activity::tab_facts,
     overlay::look,
     platform::voice,
     projects::control,
@@ -203,22 +204,18 @@ impl Workspace {
         sorting.is_some()
     }
 
-    /// Closing the notice of a recording that wasn't taken drops it.
+    /// The next click then records again. The files stay, as those of a recording that went out do.
     pub(super) fn close_voice_task_notice(&mut self, id: u64) {
-        let kept = self.voice_task.kept.take_if(|(_, notice)| *notice == id);
-        for folder in kept.into_iter().flat_map(|(folders, _)| folders) {
-            let _ = std::fs::remove_dir_all(folder);
-        }
+        self.voice_task.kept.take_if(|(_, notice)| *notice == id);
     }
 
     fn spoken_tasks(&self) -> HashSet<(HostId, String)> {
-        let now = Instant::now();
-        let hosts = self.hosts.iter().enumerate();
+        let hosts = self.hosts.iter();
         hosts
-            .flat_map(|(index, host)| {
-                let spoken = self.terminals(index, now).into_iter();
-                let spoken = spoken.filter(|t| t.facts.voice);
-                spoken.map(|t| (host.id, t.window))
+            .flat_map(|host| {
+                let windows = host.model.views.values().flat_map(|view| &view.windows);
+                let spoken = windows.filter(|w| tab_facts(&host.model, w).voice);
+                spoken.filter_map(|w| Some((host.id, w.window_id.clone()?)))
             })
             .collect()
     }

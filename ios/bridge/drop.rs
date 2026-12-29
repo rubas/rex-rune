@@ -41,6 +41,7 @@ impl Drop {
         );
         let taker = Taker::read(config)?;
         let folder = drops.join(self.drop.to_lowercase());
+        rex_rune::platform::dirs::private(drops)?;
         fs::create_dir_all(&folder)?;
         // The phone can try again while its last attempt still runs here.
         let lock = fs::File::open(&folder)?;

@@ -1204,7 +1204,6 @@ back after the last. When nothing waits anymore, you are back where you were.
 | Ctrl R (Cmd R on macOS) | Cycle through the choice pictures, the page and the terminal |
 | Ctrl K (Cmd K on macOS) | [Comment](#pages) on what you click next in a picture or the page |
 | Ctrl Shift M | Record a [voice note](#voice-notes), and end it. Linux only |
-| Ctrl Alt M | Record a [new task by voice](#new-task-by-voice), and send it. Linux only |
 | Ctrl Shift Enter (Shift Cmd Enter on macOS) | Open the pane's tab |
 | Esc | Close Answer Stack and keep what you typed |
 
@@ -1282,7 +1281,7 @@ The button only appears if `drop.json` beside `workspace.json` names that comman
 { "command": ["/usr/bin/my-voice-task"] }
 ```
 
-Rex Rune starts the command directly without a shell and passes one more argument, the folder that holds the recording as `note.mp3`. Your command should return quickly with exit code 0 once it has the recording and do the slow work on its own afterwards. If it fails, Rex Rune keeps the recording. Click the microphone to send it again. A new tab goes under "Voice notes" if your command starts the agent with `REX_VOICE_NOTE=1` in its environment.
+Rex Rune starts the command directly without a shell and passes one more argument, the folder that holds the recording as `note.mp3`. Your command should return quickly with exit code 0 once it has the recording and do the slow work on its own afterwards. If it fails, Rex Rune keeps the recording. Click the microphone to send it again. A tab goes under "Voice notes" once a program in its terminal reports the `rex-rune/voice` status record with any value.
 
 Recordings go into `~/.local/state/rex-rune/drops`, one folder each. Rex Rune doesn't delete them after sending.
 
