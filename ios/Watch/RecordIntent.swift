@@ -9,7 +9,7 @@ struct RecordIntent: AppIntent {
 
     @MainActor func perform() async throws -> some IntentResult {
         #if !WIDGETS
-        Recorder.shared.started == nil ? PhoneLink.shared?.start() : PhoneLink.shared?.finish()
+        Recorder.shared.started == nil ? PhoneLink.shared?.start() : PhoneLink.shared?.send()
         #endif
         return .result()
     }
