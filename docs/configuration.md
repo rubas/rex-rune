@@ -1259,13 +1259,17 @@ Press Ctrl Shift M in an agent's terminal to record a voice note. Recording cont
 While you record, a small pill sits on the line you type in and shows a red dot, a live microphone wave and the time. If we can't find the agent's prompt, the pill sits at the bottom of the pane. It stays at the bottom of the window when you switch tabs. The wave moves smoothly and adjusts to how loud you speak. After 6 seconds with no sound at the start or no level updates, the pill turns amber and says "We can’t hear you. Check your microphone." If recording fails, we show a notice that stays until you close it or record again. Answer Stack and Open project show the same live microphone level beside the field.
 
 In **Open project** on Linux, press Space in the empty task field to
-record. Press Space again or Enter to stop. Esc discards the recording.
-The voice note shortcut (Ctrl Shift M by default) also works from the
-search field or after you've typed part of the task. Press Enter to start
-the agent with one or more voice notes and any text you typed. We send
-each MP3 with the same instructions as in Answer Stack. Unsent recordings
-stay with the project if you close the dialog or the agent fails to start.
-Restarting Rex Rune clears them.
+record. You can also press the voice note shortcut (Ctrl Shift M by
+default) from anywhere in the dialog or click the microphone, even after
+you've typed part of the task. Stopping the recording starts the agent
+right away with your voice note and any text you typed. Space, Enter,
+the shortcut and the microphone button all stop it. Esc discards the
+recording. We send each MP3 with the same instructions as in Answer
+Stack. If the agent can't start, the recording stays with the project so
+you can press Enter to try again. Switching to another project stops the
+recording and keeps it with the first project without starting an agent.
+Closing the dialog keeps unsent recordings too. Restarting Rex Rune
+clears them.
 
 Restarting clears unsent recordings from memory but keeps written comments.
 

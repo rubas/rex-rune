@@ -265,7 +265,7 @@ fn task_field(s: &Workspace, speaks: bool, inset: f32, compact: bool) -> El {
     TextArea::new(&panel.inputs[1])
         .label(panel.fields[1].0.clone())
         .placeholder(if s.records() {
-            spoken::STOP
+            spoken::STOP_AND_START
         } else if speaks {
             "Add text or press Enter to start the agent"
         } else if s.task_offers_voice() {
