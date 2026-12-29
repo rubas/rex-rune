@@ -8,6 +8,7 @@ nonisolated enum DropText {
     static let failed = "Couldn’t start recording"
     static let starting = "Got your note. Sorting it out…"
     static let handed = "Sent to your iPhone"
+    static let kept = "Saved here. Reopen to send it."
     static let discard = "Discard"
     static let send = "Send"
 }

@@ -19,7 +19,7 @@ struct RexRuneWatch: App {
 final class PhoneLink: NSObject, WKApplicationDelegate, WCSessionDelegate {
     private(set) static var shared: PhoneLink?
     private(set) var handed = false
-    /// Why the last recording didn't start.
+    /// Why the last recording didn't start or is still here.
     private(set) var problem: String?
 
     func applicationDidFinishLaunching() {
@@ -46,11 +46,32 @@ final class PhoneLink: NSObject, WKApplicationDelegate, WCSessionDelegate {
         }
     }
 
-    func finish() {
+    /// His tap. Closes the app, unless the note couldn't go out or he records the next one by now.
+    func send() {
+        finish()
+        Task {
+            // The system takes over the transfer and taps the wrist meanwhile. watchOS leaves an app only when it exits.
+            try? await Task.sleep(for: .seconds(1))
+            if handed, Recorder.shared.started == nil { exit(0) }
+        }
+    }
+
+    private func finish() {
         guard Recorder.shared.stop() != nil else { return }
+        guard WCSession.default.activationState == .activated else { return keep() }
         handOver()
         handed = true
         WKInterfaceDevice.current().play(.success)
+    }
+
+    private func keep() {
+        handed = false
+        problem = DropText.kept
+        WKInterfaceDevice.current().play(.failure)
+    }
+
+    func applicationDidBecomeActive() {
+        if WCSession.default.activationState == .activated { handOver() } else { WCSession.default.activate() }
     }
 
     /// Also what an earlier try couldn't deliver.
@@ -64,6 +85,10 @@ final class PhoneLink: NSObject, WKApplicationDelegate, WCSessionDelegate {
 
     nonisolated func session(_: WCSession, didFinish transfer: WCSessionFileTransfer, error: (any Error)?) {
         if error == nil { try? FileManager.default.removeItem(at: transfer.file.fileURL) }
+        let failed = error != nil
+        Task { @MainActor in
+            if failed { keep() } else if problem == DropText.kept { problem = nil }
+        }
     }
 
     nonisolated func session(_: WCSession, activationDidCompleteWith _: WCSessionActivationState, error _: (any Error)?) {
@@ -78,7 +103,7 @@ struct WatchScreen: View {
     var body: some View {
         let recording = recorder.started != nil
         VStack(spacing: 6) {
-            Button { recording ? link.finish() : link.start() } label: {
+            Button { recording ? link.send() : link.start() } label: {
                 ZStack {
                     Circle().fill(Color.record.opacity(0.25))
                         .scaleEffect(recording ? 1 + 0.12 * (recorder.levels.last ?? 0) : 1)

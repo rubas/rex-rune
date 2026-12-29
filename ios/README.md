@@ -110,7 +110,7 @@ Tap the big record button in Tasks, talk and tap the arrow to send a voice note 
 
 You can also record without opening the app. For the iPhone Action button, go to Settings > Action Button > Controls and pick Voice Note under Rex Rune. For a double tap on the back of your phone, add the Voice Note action to a new shortcut in the Shortcuts app. Then choose that shortcut in Settings > Accessibility > Touch > Back Tap > Double Tap. On an Apple Watch Ultra, choose Control in the watch's Settings > Action Button and pick Voice Note under Rex Rune. The first press starts recording and the second one sends it. On your iPhone you can also tap the recording in the Dynamic Island or on the Lock Screen to send it.
 
-Your watch hands recordings to your iPhone, which sends voice notes on to your server even while your phone is locked. If your server can't be reached, your iPhone keeps the recording and sends it the next time the app connects.
+Your watch hands recordings to your iPhone, which sends voice notes on to your server even while your phone is locked. Once a recording is handed over, the watch app shows "Sent to your iPhone" for a second and closes by itself, so you're back on your watch face. If handing it over fails, the app stays open. Your watch keeps the recording and sends it the next time you open the app. If your server can't be reached, your iPhone keeps the recording and sends it the next time the app connects.
 
 ### Take voice notes on a server
 
