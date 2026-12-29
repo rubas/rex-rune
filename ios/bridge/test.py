@@ -315,6 +315,10 @@ def test_lost(binary):
             lost.send(**line, target=target)
             answer = lost.receive(lambda m: "accepted" in m)
             assert answer["accepted"] and answer["ticket"] == line["ticket"]
+            # More than the pipe holds, and nobody reads it anymore.
+            Path(env["HOME"], "large.txt").write_text("x" * 1_000_000)
+            lost.send(op="read", path=str(Path(env["HOME"], "large.txt")), file="large")
+            time.sleep(.3)
             start = time.monotonic()
             with Bridge(binary, env, True, phone) as bridge:
                 # It asks for its terminal before it has the list.

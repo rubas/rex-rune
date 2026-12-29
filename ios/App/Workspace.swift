@@ -1,3 +1,4 @@
+import CryptoKit
 import Network
 import NIOSSH
 import SwiftUI
@@ -279,16 +280,19 @@ final class Workspace {
     /// Connects to each server that isn't, and asks the others if they're still there.
     func connect() {
         guard !isSample, !servers.isEmpty else { return }
-        let key: NIOSSHPrivateKey
-        do { key = try Identity.terminals.load() } catch {
-            self.error = Identity.message(for: error)
-            return
-        }
-        let command = Self.command
-        for server in servers where lines[server.id] == nil {
-            lines[server.id] = Line {
-                try await Connection.connect(to: server, identity: key, command: command)
-            } tell: { [weak self] in self?.hear($0, from: server) }
+        let new = servers.filter { lines[$0.id] == nil }
+        if !new.isEmpty {
+            let key: NIOSSHPrivateKey
+            do { key = try Identity.terminals.load() } catch {
+                self.error = Identity.message(for: error)
+                return
+            }
+            for server in new {
+                let command = Self.command(for: server)
+                lines[server.id] = Line {
+                    try await Connection.connect(to: server, identity: key, command: command)
+                } tell: { [weak self] in self?.hear($0, from: server) }
+            }
         }
         for (id, line) in lines {
             if status[id, default: .offline].isDown {
@@ -310,19 +314,23 @@ final class Workspace {
         }
     }
 
-    /// The bridge knows from the name of this device which connection it lost.
-    private static var command: String {
-        let device = UIDevice.current.identifierForVendor.map { " " + $0.uuidString } ?? ""
-        return "rex-rune-mobile sync" + device
+    /// The bridge knows from the name which connection this one replaces. Two addresses of the same
+    /// server are two connections, so each has its own name.
+    private static func command(for server: Server) -> String {
+        guard let device = UIDevice.current.identifierForVendor else { return "rex-rune-mobile sync" }
+        let hash = SHA256.hash(data: Data((device.uuidString + server.id.uuidString).utf8))
+        let name = hash.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+        return "rex-rune-mobile sync \(name)"
     }
 
     func hear(_ change: Line.Change, from server: Server) {
         switch change {
         case .opened:
             lost(server.id)
-            guard current(server.id) else { return }
             // An older bridge has to know the tasks before it can show one.
-            if remembers(server.id) { show(toShow, on: server.id) }
+            awaiting.insert(server.id)
+            guard current(server.id) else { return }
+            if remembers(server.id), resting == nil { show(toShow, on: server.id) }
             for read in reads.values where read.server == server.id { lines[server.id]?.link?.send(read.request) }
         case .batch(let batch):
             for event in batch.events { handle(event, from: server) }
@@ -345,9 +353,13 @@ final class Workspace {
     /// Sends the replies that have no answer yet, once the bridge knows their terminals.
     private func sendAgain(on server: UUID, complete: Bool) {
         for id in unsent where id.hasPrefix(server.uuidString) {
-            if known[server]?.contains(id) == true {
+            guard let request = pending[id] else { continue }
+            // The bridge finds out last which terminals have an agent.
+            let agent = terminals.first { $0.id == id }?.agent
+            if remembers(server), known[server]?.contains(id) == true,
+               request.agent == nil || request.agent == agent {
                 unsent.remove(id)
-                if let request = pending[id] { lines[server]?.link?.send(request) }
+                lines[server]?.link?.send(request)
             } else if complete {
                 unsent.remove(id)
                 pending[id] = nil
@@ -373,13 +385,12 @@ final class Workspace {
             guard online else {
                 status[server.id] = .offline
                 arriving.remove(server.id)
-                if selected?.server == server.id { frame = nil }
+                known[server.id] = nil
+                awaiting.insert(server.id)
+                if selected?.server == server.id { stale = true }
                 return
             }
             let previous = selected
-            if previous?.server == server.id, status[server.id] != .online, !remembers(server.id) {
-                awaiting.insert(server.id)
-            }
             status[server.id] = .online
             if selectedServerChanged { loadProjects() }
             var list = tasks.map { entry in
@@ -412,7 +423,7 @@ final class Workspace {
             guard let previous, previous.server == server.id else { return }
             if selected == nil {
                 selection = nil
-            } else if awaiting.remove(server.id) != nil {
+            } else if ids.contains(previous.id), awaiting.remove(server.id) != nil {
                 show()
             }
         case .projects(let epoch, let catalog):
@@ -436,7 +447,7 @@ final class Workspace {
             }
         case .dropped, .pong: break
         case .paused:
-            if selected?.server == server.id { frame = nil }
+            if selected?.server == server.id, status[server.id] == .online { frame = nil }
         case .result(let block, let accepted, let changed, let ticket):
             let id = identity(block)
             guard let request = pending[id], request.ticket == ticket else {
@@ -525,6 +536,7 @@ final class Workspace {
             return
         }
         #endif
+        guard resting == nil else { return }
         let shown = toShow
         // A terminal that only changes its size keeps its lines until the new ones are here.
         if shown?.id != self.shown { frame = nil }
@@ -567,7 +579,8 @@ final class Workspace {
 
     func scroll(_ item: Terminal, lines: Int) {
         guard let server = item.server, let link = self.lines[server]?.link, let target = frame?.target,
-              selected?.id == item.id, target.id == item.block, !stale, current(server) else { return }
+              selected?.id == item.id, target.id == item.block, !stale, status[server] == .online,
+              current(server) else { return }
         link.send(Request(op: .scroll, target: target, lines: lines))
     }
 
@@ -615,7 +628,8 @@ final class Workspace {
               // Without a connection it waits for the next one.
               status == .online || remembers(server) && [.reconnecting, .offline].contains(status)
         else { return false }
-        return question(of: item) != nil || (selected?.id == item.id && frame?.target.id == item.block)
+        return question(of: item) != nil
+            || (selected?.id == item.id && frame?.target.id == item.block && (!stale || remembers(server)))
     }
 
     func choose(_ index: Int, of question: Question, for item: Terminal) {
@@ -655,12 +669,12 @@ final class Workspace {
             return
         }
         pending[item.id] = request
-        if request.ticket == nil || known[server]?.contains(item.id) == true {
+        guard let ticket = request.ticket else {
             lines[server]?.link?.sendLine(line)
-        } else {
-            unsent.insert(item.id)
+            return
         }
-        guard let ticket = request.ticket else { return }
+        unsent.insert(item.id)
+        sendAgain(on: server, complete: false)
         Task {
             try? await Task.sleep(for: Self.patience)
             guard pending[item.id]?.ticket == ticket else { return }
@@ -715,7 +729,7 @@ final class Workspace {
 
     func scroll(_ item: Terminal, older: Bool) {
         guard let server = item.server, let link = lines[server]?.link, let target = frame?.target,
-              selected?.id == item.id, target.id == item.block, !stale else { return }
+              selected?.id == item.id, target.id == item.block, !stale, status[server] == .online else { return }
         link.send(Request(op: .scroll, target: target, older: older))
     }
 

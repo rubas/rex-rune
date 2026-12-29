@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use sync::{Kind, Pace};
@@ -316,10 +316,39 @@ fn emit(value: impl Serialize) -> Result<()> {
 fn emit_sized(value: impl Serialize) -> Result<usize> {
     let mut line = serde_json::to_vec(&value)?;
     line.push(b'\n');
+    let count = line.len();
+    match OUT.get() {
+        Some(out) => out.send(line).ok().context("closed")?,
+        None => write(&line)?,
+    }
+    Ok(count)
+}
+
+/// A connection that takes nothing holds only this thread. The rest goes on, so that a new
+/// connection can take over and the terminal gets its size back.
+static OUT: OnceLock<flume::Sender<Vec<u8>>> = OnceLock::new();
+
+/// Says so when nobody takes it anymore.
+fn write_beside(phone: &Phone) -> flume::Receiver<io::Error> {
+    // A phone with a name says what it took, and gets no more until then. An older app has to wait.
+    let (tx, rx) = match phone.device {
+        Some(_) => flume::unbounded::<Vec<u8>>(),
+        None => flume::bounded(1),
+    };
+    let (gone, hears) = flume::bounded(1);
+    std::thread::spawn(move || {
+        if let Err(error) = rx.iter().try_for_each(|line| write(&line)) {
+            let _ = gone.send(error);
+        }
+    });
+    let _ = OUT.set(tx);
+    hears
+}
+
+fn write(line: &[u8]) -> io::Result<()> {
     let mut out = io::stdout().lock();
-    out.write_all(&line)?;
-    out.flush()?;
-    Ok(line.len())
+    out.write_all(line)?;
+    out.flush()
 }
 
 fn frame(host: &HostConnection, id: &str) -> Option<(Target, Arc<Frame>)> {
@@ -434,6 +463,7 @@ fn main() -> Result<()> {
     }
     let phone = Phone::asked();
     let replaced = phone::replaced()?;
+    let gone = write_beside(&phone);
     let place = match &phone.device {
         Some(device) => Some(phone::take_place(&dirs::runtime().join("phones"), device)?),
         None => None,
@@ -453,7 +483,9 @@ fn main() -> Result<()> {
         },
     )))?;
     let mut fit = Fit::default();
-    let served = serve(&host, &endpoint, &runtime, &mut fit, &phone, &replaced);
+    let served = serve(
+        &host, &endpoint, &runtime, &mut fit, &phone, &replaced, &gone,
+    );
     fit.leave(&host)?;
     // From here on its next connection may have the terminal.
     std::mem::drop(place);
@@ -470,6 +502,7 @@ fn serve(
     fit: &mut Fit,
     phone: &Phone,
     replaced: &flume::Receiver<()>,
+    gone: &flume::Receiver<io::Error>,
 ) -> Result<()> {
     let (tx, rx) = flume::bounded(1);
     let heard = Arc::new(Mutex::new(Instant::now()));
@@ -631,11 +664,13 @@ fn serve(
             Host,
             Pane,
             Replaced,
+            Gone(io::Error),
             Message(Result<Box<Request>, flume::RecvError>),
         }
         let select = flume::Selector::new()
             .recv(&rx, Event::Message)
             .recv(replaced, |_| Event::Replaced)
+            .recv(gone, |e| e.map_or(Event::Replaced, Event::Gone))
             .recv(&host.wake, |_| Event::Host);
         let select = match &pane {
             Some(ch) => select.recv(ch, |_| Event::Pane),
@@ -645,8 +680,10 @@ fn serve(
             Some(wait) => select.wait_timeout(wait).unwrap_or(Event::Pane),
             None => select.wait(),
         };
-        if matches!(event, Event::Replaced) {
-            break;
+        match event {
+            Event::Replaced => break,
+            Event::Gone(error) => return Err(error.into()),
+            _ => {}
         }
         refresh = matches!(event, Event::Host);
         let Event::Message(req) = event else { continue };
@@ -714,7 +751,7 @@ fn serve(
                 files,
                 ticket,
             } => {
-                let reply = phone::once(&tickets, ticket.as_deref(), || {
+                let reply = phone::once(&tickets, ticket.as_deref(), &id, || {
                     let sent = match (
                         entries.iter().find(|e| e.id == id),
                         note::message(host, &id, text, files),
@@ -738,15 +775,17 @@ fn serve(
             } => {
                 let id = target.as_ref().map(|t| t.id.clone()).or(id);
                 let id = id.context("no terminal")?;
-                let reply = phone::once(&tickets, ticket.as_deref(), || {
+                let reply = phone::once(&tickets, ticket.as_deref(), &id, || {
                     let entry = match &target {
                         Some(_) => current.filter(|e| e.id == id),
-                        // He saw it on an earlier connection. An agent that ended since then left a
-                        // shell, which would run his words.
-                        None => entries
-                            .iter()
-                            .find(|e| e.id == id && Some(e.agent) == agent),
+                        // He saw it on an earlier connection.
+                        None => entries.iter().find(|e| e.id == id),
                     };
+                    // An agent that ended since then left a shell, which would run his words.
+                    let entry = entry.filter(|e| match agent {
+                        Some(agent) => e.agent == agent,
+                        None => target.is_some(),
+                    });
                     let accepted = entry.is_some()
                         && note::message(host, &id, text, files).is_ok_and(|text| {
                             let parts = vec![Part::new().paste(text), Part::new().key("enter")];

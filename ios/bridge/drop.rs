@@ -1,7 +1,7 @@
 //! What he said without choosing a project. `drop.json` beside the settings names the command that
 //! takes it from there. The phone keeps a drop until this says that the command has it, and a drop
 //! that arrives twice starts nothing twice.
-use super::{emit, note};
+use super::{emit, note, phone};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::json;
@@ -37,14 +37,7 @@ pub fn asked() -> bool {
 
 impl Drop {
     pub fn take(self, drops: &Path, config: &Path) -> Result<()> {
-        ensure!(
-            self.drop.len() == 36
-                && self
-                    .drop
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() || b == b'-'),
-            "invalid drop"
-        );
+        ensure!(phone::is_id(&self.drop), "invalid drop");
         let config: Config = serde_json::from_slice(&fs::read(config)?)?;
         let (program, args) = config.command.split_first().context("no command")?;
         let folder = drops.join(self.drop.to_lowercase());

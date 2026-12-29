@@ -101,7 +101,12 @@ pub fn replaced() -> Result<flume::Receiver<()>> {
 
 /// Does what he sent, unless an earlier connection has done it, and gives its answer then. It
 /// happens never twice: without an answer from the earlier one, the phone hears that we don't know.
-pub fn once(folder: &Path, ticket: Option<&str>, act: impl FnOnce() -> Value) -> Result<Value> {
+pub fn once(
+    folder: &Path,
+    ticket: Option<&str>,
+    id: &str,
+    act: impl FnOnce() -> Value,
+) -> Result<Value> {
     let Some(ticket) = ticket else {
         return Ok(act());
     };
@@ -120,12 +125,13 @@ pub fn once(folder: &Path, ticket: Option<&str>, act: impl FnOnce() -> Value) ->
         file.write_all(b"begun")?;
         file.sync_all()?;
         let answer = act();
-        file.set_len(0)?;
-        file.rewind()?;
-        serde_json::to_writer(&file, &answer)?;
+        write!(file, "{answer}")?;
         answer
     } else {
-        serde_json::from_str(&before).unwrap_or_else(|_| json!({"accepted": false}))
+        before
+            .strip_prefix("begun")
+            .and_then(|answer| serde_json::from_str(answer).ok())
+            .unwrap_or_else(|| json!({"accepted": false, "id": id}))
     };
     answer["ticket"] = json!(ticket);
     Ok(answer)
@@ -162,7 +168,7 @@ fn what_the_phone_sends_again_happens_once() {
     let ticket = Some("0A1B2C3D-0000-4000-8000-000000000001");
     let mut count = 0;
     for _ in 0..2 {
-        let answer = once(dir.path(), ticket, || {
+        let answer = once(dir.path(), ticket, "b", || {
             count += 1;
             json!({"accepted": true})
         });
@@ -173,16 +179,20 @@ fn what_the_phone_sends_again_happens_once() {
     // The connection ended in the middle, so nobody knows.
     let ticket = "0a1b2c3d-0000-4000-8000-000000000002";
     fs::write(dir.path().join(ticket), "begun").unwrap();
-    let answer = once(dir.path(), Some(ticket), || panic!("never again")).unwrap();
-    assert_eq!(answer["accepted"], json!(false));
+    let answer = once(dir.path(), Some(ticket), "b", || panic!("never again")).unwrap();
+    assert_eq!(
+        answer,
+        json!({"accepted": false, "id": "b", "ticket": ticket})
+    );
 
     assert!(
         once(
             dir.path(),
             Some("../../0000-4000-8000-000000000001aa"),
+            "b",
             || json!({})
         )
         .is_err()
     );
-    assert!(once(dir.path(), None, || json!({"accepted": true})).is_ok());
+    assert!(once(dir.path(), None, "b", || json!({"accepted": true})).is_ok());
 }

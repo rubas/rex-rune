@@ -257,11 +257,33 @@ struct WorkspaceTests {
         #expect(workspace.terminals.count == 2)
         #expect(workspace.selection == item.id)
         #expect(workspace.pending[item.id] != nil)
+        // It sees last who runs there. A shell would run his words.
+        var early = entries
+        early[0].agent = false
+        workspace.handle(.inventory(online: true, tasks: early, complete: false, api: 4), from: host)
+        #expect(workspace.pending[item.id] != nil)
         workspace.handle(.inventory(online: true, tasks: entries, api: 4), from: host)
         workspace.handle(.result(id: "a", accepted: true, ticket: UUID()), from: host)
         #expect(workspace.pending[item.id] != nil, "the answer to something else")
         workspace.handle(.result(id: "a", accepted: true, ticket: request.ticket), from: host)
         #expect(workspace.pending.isEmpty && workspace.drafts[item.id] == nil && workspace.error == nil)
+    }
+
+    @Test func aReplyDoesNotReachTheShellThatAnAgentLeft() throws {
+        let workspace = Workspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let host = server()
+        var entry = Entry(id: "a", project: "P", title: "a", topic: "", state: .running, parent: nil, agent: true)
+        workspace.handle(.inventory(online: true, tasks: [entry], api: 4), from: host)
+        let item = workspace.terminals[0]
+        workspace.selection = item.id
+        workspace.handle(.frame(Snapshot(target: Target(id: "a", host: 1, stream: 1), rows: [], bg: 0)), from: host)
+        workspace.hear(.lost, from: host)
+        workspace.drafts[item.id] = "Go on"
+        workspace.reply(to: item)
+        entry.agent = false
+        workspace.handle(.inventory(online: true, tasks: [entry], api: 4), from: host)
+        #expect(workspace.pending.isEmpty && workspace.error != nil)
+        #expect(workspace.drafts[item.id] == "Go on")
     }
 
     @Test func anOlderBridgeNeverGetsAReplyTwice() {

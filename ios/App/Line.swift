@@ -61,9 +61,8 @@ final class Line {
 
     /// The seconds before the next attempt. The first one comes at once.
     nonisolated static func pause(after failures: Int) -> Duration {
-        let pauses = [0, 1, 2, 3, 4]
         // Phones that lost the same server don't all come back in the same moment.
-        return .seconds(Double(pauses[min(failures, pauses.count - 1)]) * .random(in: 1...1.3))
+        .seconds(Double(min(failures, 4)) * .random(in: 1...1.3))
     }
 
     /// Now is a good time to try, because the network changed or he looks at the app again.
@@ -97,23 +96,23 @@ final class Line {
         guard let link else { return }
         if !spoke {
             // An older bridge can't answer, but each one starts with its list.
-            if opened.duration(to: .now) > .seconds(20) { redial(at: 0) }
+            if dialing == nil, opened.duration(to: .now) > .seconds(20) { redial(at: 0) }
             return
         }
         guard answers else { return }
         switch silence.step(heard: link.heard, now: .now, hurry: hurry) {
         case .wait: if isSilent, link.heard.duration(to: .now) < Silence.answer { comeBack() }
         case .ask: link.send(Request(op: .ping))
-        case .replace: fallSilent()
+        case .replace:
+            fallSilent()
+            if dialing == nil { redial(at: failures) }
         }
     }
 
     private func fallSilent() {
-        if !isSilent {
-            isSilent = true
-            tell(.silent)
-        }
-        if dialing == nil { redial(at: failures) }
+        guard !isSilent else { return }
+        isSilent = true
+        tell(.silent)
     }
 
     private func comeBack() {
@@ -173,9 +172,12 @@ final class Line {
             guard !Task.isCancelled else { return }
             link = nil
             next.disconnect()
-            // A bridge that ends before it says anything would do so again.
-            if !spoke { failures += 1 }
             tell(.lost)
+            // A bridge that ends before it says anything would do so again.
+            if !spoke {
+                failures += 1
+                tell(.failed(failures))
+            }
             if dialing == nil { redial(at: failures) }
         }
     }

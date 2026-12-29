@@ -182,10 +182,11 @@ struct Sidebar: View {
             }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
-            if !split && !workspace.terminals.isEmpty {
-                let offline = workspace.status.values.filter(\.isDown).count
-                let away = workspace.status.values.filter { $0 == .reconnecting }.count
-                let word = offline > 0 ? "\(offline) offline" : away > 0 ? "\(away) reconnecting" : nil
+            let offline = workspace.status.values.filter(\.isDown).count
+            let away = workspace.status.values.filter { $0 == .reconnecting }.count
+            let word = offline > 0 ? "\(offline) offline" : away > 0 ? "\(away) reconnecting" : nil
+            // Beside the terminal, the button for the servers has its own place.
+            if (!split || word != nil) && !workspace.terminals.isEmpty {
                 Button { workspace.showsServers = true } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "server.rack")

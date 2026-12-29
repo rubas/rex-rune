@@ -308,7 +308,7 @@ nonisolated struct Connection: Sendable {
     var heard: ContinuousClock.Instant { sign.withLock { $0 } }
 
     static func connect(to server: Server, identity: NIOSSHPrivateKey,
-                        command: String = "rex-rune-mobile sync") async throws -> Connection {
+                        command: String) async throws -> Connection {
         let reason = OSAllocatedUnfairLock<ConnectionError?>(initialState: nil)
         let sign = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
         let channel = try await NIOTSConnectionBootstrap(group: group)
