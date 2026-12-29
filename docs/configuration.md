@@ -1273,7 +1273,7 @@ Restarting clears unsent recordings from memory but keeps written comments.
 
 On Linux, a small microphone button called "New task by voice" sits at the bottom of the sidebar. Click it or press Ctrl Alt M to record. The microphone turns into an arrow. Click the arrow or press Ctrl Alt M again to send. Esc or the × in the pill that shows your voice level discards the recording.
 
-You don't choose a server or a project. Your own command gets the recording and starts the agents. The task then shows up under "Voice notes" in the sidebar.
+You don't choose a server or a project. Your own command gets the recording and starts the agents. The task then shows up under "Voice notes" when the sidebar is in By state. In the other views, it appears as a normal terminal.
 
 The button only appears if `drop.json` beside `workspace.json` names that command. Rex Rune reads the file when it starts.
 
