@@ -609,11 +609,11 @@ fn serve(
                                 message["n"] = json!(n);
                                 message["rows"] = json!(new);
                                 message["same"] = json!(same);
+                                rows = next;
                             } else {
                                 message["rows"] = json!(next);
                             }
                             pace.sent(Kind::Frame, now, emit_sized(message)?);
-                            rows = next;
                             displayed = live;
                         }
                         // Only the newest goes out then.
@@ -680,15 +680,13 @@ fn serve(
                 }
             }
             Request::Show { id, cols, rows } => {
-                let next = id
-                    .as_ref()
-                    .and_then(|i| entries.iter().find(|e| &e.id == i));
                 let size = cols.zip(rows);
-                if size.is_none() || next.map(|e| &e.id) != current.map(|e| &e.id) {
+                if size.is_none() || id != showing {
                     fit.restore(host)?;
                 }
-                fit.want(size.filter(|_| next.is_some()));
-                showing = next.map(|e| e.id.clone());
+                fit.want(size.filter(|_| id.is_some()));
+                // The phone knows it from its last connection, maybe before we have the list.
+                showing = id;
                 displayed = None;
             }
             Request::Scroll {
@@ -696,12 +694,14 @@ fn serve(
                 older,
                 lines,
             } => {
-                if let Some((live, frame)) = &displayed
-                    && *live == target
+                // The program may have changed since the picture that the phone has.
+                if displayed.as_ref().is_some_and(|(seen, _)| *seen == target)
+                    && let Some((live, frame)) = frame(host, &target.id)
+                    && live == target
                 {
                     let page = i32::from(frame.rows);
                     let lines = lines.or(older.map(|older| if older { -page } else { page }));
-                    screen::scroll(host, &target.id, frame, lines.unwrap_or(0))?;
+                    screen::scroll(host, &target.id, &frame, lines.unwrap_or(0))?;
                 }
             }
             Request::Read { path, file, folder } => {

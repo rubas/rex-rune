@@ -173,12 +173,12 @@ struct NewTask: View {
                 } else if let project = draft.plan.project, !catalog.choices.contains(project) {
                     Text("This server doesn’t have that project.")
                 }
-            } else if workspace.status[host, default: .offline] == .offline {
+            } else if workspace.status[host, default: .offline].isDown {
                 HStack {
                     Text("Server offline")
                     Button("Reconnect") { workspace.connect() }.frame(minHeight: 44)
                 }
-            } else if workspace.status[host] == .connecting {
+            } else if workspace.status[host] != .online {
                 ProgressView("Connecting")
             } else if case .loading = draft.listings[host] {
                 ProgressView("Loading projects")

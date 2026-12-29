@@ -27,6 +27,10 @@ struct TerminalView: View {
     @State private var room: CGFloat = 0
     @AppStorage("terminalPoints") private var points = 13.0
 
+    private var status: Workspace.Status? { item.server.flatMap { workspace.status[$0] } }
+    /// Whether the picture is from before the connection was lost.
+    private var away: Bool { status == .reconnecting || status?.isDown == true || workspace.stale }
+
     private var background: UInt32 { workspace.frame?.bg ?? 0x181a21 }
 
     var body: some View {
@@ -58,9 +62,13 @@ struct TerminalView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
                     .environment(\.openURL, OpenURLAction { workspace.open($0, from: item) })
                     .simultaneousGesture(TapGesture().onEnded { replying = false }, isEnabled: replying)
+                    .opacity(away ? 0.6 : 1)
+                    .overlay(alignment: .top) { if away { Away(workspace: workspace, status: status) } }
+                    // Most reconnects are done before he would notice.
+                    .animation(.easeInOut(duration: 0.2).delay(away ? 0.8 : 0), value: away)
             } else if workspace.isSample {
                 Spacer()
-            } else if let server = item.server, workspace.status[server] == .offline {
+            } else if status?.isDown == true {
                 ContentUnavailableView {
                     Label("Server offline", systemImage: "wifi.slash")
                 } actions: {
@@ -185,7 +193,7 @@ struct TerminalView: View {
 
     private func terminalKey(_ key: TerminalKey) -> some View {
         Button(key.label, systemImage: key.symbol) { workspace.send(key, to: item) }
-            .disabled(workspace.frame == nil || busy || recording)
+            .disabled(workspace.frame == nil || !workspace.takesKeys(item) || recording)
     }
 
     @ViewBuilder private var paging: some View {
@@ -206,8 +214,29 @@ struct TerminalView: View {
         return luminance + 0.05 > sqrt(1.05 * 0.05) ? .light : .dark
     }
 
-    private var busy: Bool {
-        item.server.map { workspace.pending[$0] != nil } ?? false
+}
+
+/// Stands over the last picture while the server is away.
+private struct Away: View {
+    let workspace: Workspace
+    let status: Workspace.Status?
+
+    var body: some View {
+        Button { workspace.connect() } label: {
+            HStack(spacing: 6) {
+                if status == .reconnecting { ProgressView().controlSize(.mini) } else { Image(systemName: "wifi.slash") }
+                Text(status?.rawValue ?? "")
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Color.strong)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Color.raised, in: .capsule)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Reconnects now")
     }
 }
 

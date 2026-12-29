@@ -7,8 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How much may be on its way before the next message waits for the phone. Small changes keep
-/// coming over a long way, and even a slow network is through with this in a quarter of a second.
+/// How much of one kind may be on its way before the next message waits for the phone. Small
+/// changes keep coming over a long way, a slow network is through with this in a quarter of a
+/// second, and a busy list never holds up the open terminal.
 const ROOM: usize = 8 * 1024;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -32,8 +33,8 @@ pub struct Pace {
     /// Whether the phone says what it took.
     pub sync: bool,
     count: u64,
-    /// The number and the size of what it hasn't taken yet.
-    on_its_way: VecDeque<(u64, usize)>,
+    /// The number, the kind and the size of what it hasn't taken yet.
+    on_its_way: VecDeque<(u64, Kind, usize)>,
     list: Option<Instant>,
     frame: Option<Instant>,
 }
@@ -58,7 +59,8 @@ impl Pace {
 
     /// How long to wait, or nothing while the phone has to take an earlier one first.
     pub fn wait(&mut self, kind: Kind, now: Instant) -> Option<Duration> {
-        if self.on_its_way.iter().map(|(_, size)| size).sum::<usize>() >= ROOM {
+        let same = self.on_its_way.iter().filter(|(_, of, _)| *of == kind);
+        if same.map(|(_, _, size)| size).sum::<usize>() >= ROOM {
             return None;
         }
         let next = self.last(kind).map(|last| last + kind.apart());
@@ -74,12 +76,12 @@ impl Pace {
         *self.last(kind) = Some(now);
         if self.sync {
             self.count += 1;
-            self.on_its_way.push_back((self.count, size));
+            self.on_its_way.push_back((self.count, kind, size));
         }
     }
 
     pub fn took(&mut self, n: u64) {
-        self.on_its_way.retain(|(sent, _)| *sent > n);
+        self.on_its_way.retain(|(sent, ..)| *sent > n);
     }
 }
 
@@ -179,9 +181,9 @@ fn nothing_more_goes_out_until_the_phone_took_it() {
     assert_eq!(pace.wait(Kind::List, at(20)), Some(Duration::ZERO));
     assert_eq!(pace.next(), Some(2));
     pace.sent(Kind::List, at(50), 1);
-    for kind in [Kind::List, Kind::Frame] {
-        assert_eq!(pace.wait(kind, at(9_000)), None);
-    }
+    pace.sent(Kind::Frame, at(50), 1);
+    assert_eq!(pace.wait(Kind::Frame, at(9_000)), None);
+    assert_eq!(pace.wait(Kind::List, at(9_000)), Some(Duration::ZERO));
     pace.took(1);
     assert_eq!(pace.wait(Kind::Frame, at(9_000)), Some(Duration::ZERO));
     assert_eq!(

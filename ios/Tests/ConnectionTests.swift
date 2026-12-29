@@ -16,10 +16,11 @@ struct ConnectionTests {
 
     @Test func aPictureTakesOverTheRowsThatOnlyMoved() throws {
         var copy = Copy()
-        #expect(texts(try copy.take(frame(1, rows: ["a", "b", "c"], same: "[]"))) == ["a", "b", "c"])
-        #expect(texts(try copy.take(frame(2, rows: ["d"], same: "[[0,1,2]]"))) == ["b", "c", "d"])
-        #expect(texts(try copy.take(frame(3, rows: ["x", "y"], same: "[[1,0,1],[3,2,1]]"))) == ["x", "b", "y", "d"])
-        #expect(copy.took == 3)
+        #expect(texts(try copy.take(frame(1, rows: ["a", "b", "c"], same: "[]")).event) == ["a", "b", "c"])
+        #expect(texts(try copy.take(frame(2, rows: ["d"], same: "[[0,1,2]]")).event) == ["b", "c", "d"])
+        let last = try copy.take(frame(3, rows: ["x", "y"], same: "[[1,0,1],[3,2,1]]"))
+        #expect(texts(last.event) == ["x", "b", "y", "d"])
+        #expect(last.n == 3, "the bridge waits to hear that it is here")
     }
 
     @Test(arguments: ["[[0,2,2]]", "[[2,0,1]]", "[[0,-1,1]]", "[[0,0]]", "[[1,0,1],[0,1,1]]", "[[0,0,9223372036854775807]]"])
@@ -37,7 +38,7 @@ struct ConnectionTests {
             }.joined(separator: ",")
             let number = n.map { "\"n\":\($0)," } ?? ""
             let line = "{\(number)\"online\":true,\"complete\":true,\"tasks\":[\(list)],\"order\":\(order)}"
-            guard case .inventory(_, let entries, _, _, _, _) = try copy.take(Data(line.utf8)) else { return [] }
+            guard case .inventory(_, let entries, _, _, _, _) = try copy.take(Data(line.utf8)).event else { return [] }
             return entries.map(\.title)
         }
         #expect(try take(1, ["a": "A", "b": "B"], order: "[\"b\",\"a\"]") == ["B", "A"])

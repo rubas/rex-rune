@@ -183,11 +183,13 @@ struct Sidebar: View {
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
             if !split && !workspace.terminals.isEmpty {
-                let offline = workspace.status.values.filter { $0 == .offline }.count
+                let offline = workspace.status.values.filter(\.isDown).count
+                let away = workspace.status.values.filter { $0 == .reconnecting }.count
+                let word = offline > 0 ? "\(offline) offline" : away > 0 ? "\(away) reconnecting" : nil
                 Button { workspace.showsServers = true } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "server.rack")
-                        if offline > 0 { Text("\(offline) offline") }
+                        if let word { Text(word) }
                     }
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(offline > 0 ? Color.attention : .quiet)
@@ -198,7 +200,7 @@ struct Sidebar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(offline > 0 ? "Servers, \(offline) offline" : "Servers")
+                .accessibilityLabel(word.map { "Servers, \($0)" } ?? "Servers")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

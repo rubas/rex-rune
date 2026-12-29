@@ -1,3 +1,4 @@
+import Network
 import NIOSSH
 import SwiftUI
 
@@ -96,7 +97,7 @@ final class Workspace {
     /// The questions he answered here, and whether the agent had long enough to take the answer.
     private var answered: [Asked: Bool] = [:]
     private var api: [UUID: Int] = [:]
-    @ObservationIgnored private var reads: [UUID: CheckedContinuation<Data?, Never>] = [:]
+    @ObservationIgnored private var reads: [UUID: Read] = [:]
     var expanded: Set<String> = []
     var drafts: [String: String] = [:]
     var attached: [String: Attachments] = [:]
@@ -106,18 +107,42 @@ final class Workspace {
     var servers: [Server] = []
     var isSample = false
     var error: String?
-    var pending: [UUID: Request] = [:]
-    @ObservationIgnored private var links: [UUID: Connection] = [:]
-    @ObservationIgnored private var workers: [UUID: Task<Void, Never>] = [:]
+    /// What he sent to a terminal, until the server says that it's there.
+    var pending: [Terminal.ID: Request] = [:]
+    /// The replies that go out once the bridge knows their terminals.
+    @ObservationIgnored private var unsent: Set<Terminal.ID> = []
+    /// The terminals that the bridges found on their connections.
+    @ObservationIgnored private var known: [UUID: Set<Terminal.ID>] = [:]
+    /// Whether the picture is from an earlier connection. The next one can use its numbers again.
+    private(set) var stale = false
+    @ObservationIgnored private var lines: [UUID: Line] = [:]
+    @ObservationIgnored private var paths: Task<Void, Never>?
+    @ObservationIgnored private var resting: Task<Void, Never>?
+    @ObservationIgnored private var stay = UIBackgroundTaskIdentifier.invalid
     @ObservationIgnored private var awaiting: Set<UUID> = []
-    @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private let defaults: UserDefaults
 
     enum Status: String {
         case connecting = "Connecting"
         case online = "Online"
+        case reconnecting = "Reconnecting"
         case offline = "Offline"
+        case wrongHost = "Host key changed"
+        case refused = "Key rejected"
+
+        /// Whether he has to do something, or wait for longer than a moment.
+        var isDown: Bool { self == .offline || self == .wrongHost || self == .refused }
     }
+
+    private struct Read {
+        let server: UUID
+        let request: Request
+        let reply: CheckedContinuation<Data?, Never>
+    }
+
+    static let unsure = "We don’t know if your reply went through. Check the terminal before sending it again."
+    /// He may have changed his mind after that, or typed it on the desktop.
+    private static let patience = Duration.seconds(5 * 60)
 
     init(defaults: UserDefaults = .standard, draftDirectory: URL? = nil) {
         composer = TaskDraft(directory: draftDirectory)
@@ -162,27 +187,56 @@ final class Workspace {
         drafts = drafts.filter { !$0.key.hasPrefix(prefix) }
         attached = attached.filter { !$0.key.hasPrefix(prefix) }
         expanded = expanded.filter { !$0.hasPrefix(prefix) }
+        pending = pending.filter { !$0.key.hasPrefix(prefix) }
         terminals.removeAll { $0.server == server.id }
+        lines.removeValue(forKey: server.id)?.stop()
+        status[server.id] = nil
+        arriving.remove(server.id)
         defaults.set(try? JSONEncoder().encode(servers), forKey: "servers")
-        connect()
     }
 
-    func disconnect() {
-        generation = UUID()
-        opening = nil
-        composer.disconnect()
-        workers.values.forEach { $0.cancel() }
-        links.values.forEach { $0.disconnect() }
-        workers.removeAll()
-        links.removeAll()
-        status.removeAll()
-        awaiting.removeAll()
-        frame = nil
-        if !pending.isEmpty { error = "Check the terminal before sending again." }
-        pending.removeAll()
-        api.removeAll()
-        reads.values.forEach { $0.resume(returning: nil) }
-        reads.removeAll()
+    /// He put the phone away. The connections stay for a moment, because he often comes right back.
+    func rest() {
+        guard !isSample, resting == nil else { return }
+        // The desktop gets the size of the terminal back at once.
+        for id in lines.keys { show(nil, on: id) }
+        stay = UIApplication.shared.beginBackgroundTask { [weak self] in self?.sleep() }
+        resting = Task {
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            sleep()
+        }
+    }
+
+    /// iOS is about to stop the app, so the server should not wait for it.
+    private func sleep() {
+        for (id, line) in lines {
+            line.stop()
+            lost(id)
+        }
+        leaveBackground()
+    }
+
+    private func leaveBackground() {
+        UIApplication.shared.endBackgroundTask(stay)
+        stay = .invalid
+    }
+
+    private func lost(_ server: UUID) {
+        composer.capability(nil, for: server)
+        known[server] = nil
+        if selected?.server == server { stale = true }
+        if status[server]?.isDown != true, status[server] != .connecting { status[server] = .reconnecting }
+        // A bridge without tickets could type them twice.
+        for (id, request) in pending where id.hasPrefix(server.uuidString) {
+            if request.ticket != nil {
+                unsent.insert(id)
+                // The picture he saw belongs to this connection.
+                pending[id]?.target = nil
+            } else {
+                pending[id] = nil
+                error = "Check the terminal before sending again."
+            }
+        }
     }
 
     private func forgetRemovedHost() {
@@ -214,47 +268,90 @@ final class Workspace {
             composer.restore()
             forgetRemovedHost()
         }
-        if workers.isEmpty { connect() }
+        connect()
+        guard let resting else { return }
+        resting.cancel()
+        self.resting = nil
+        leaveBackground()
+        show()
     }
 
+    /// Connects to each server that isn't, and asks the others if they're still there.
     func connect() {
-        guard !isSample else { return }
-        disconnect()
-        guard !servers.isEmpty else { return }
+        guard !isSample, !servers.isEmpty else { return }
         let key: NIOSSHPrivateKey
         do { key = try Identity.terminals.load() } catch {
             self.error = Identity.message(for: error)
             return
         }
-        arriving = Set(servers.map(\.id))
-        for server in servers {
-            status[server.id] = .connecting
-            workers[server.id] = Task { [generation] in
-                do {
-                    let link = try await Connection.connect(to: server, identity: key)
-                    defer { link.disconnect() }
-                    guard generation == self.generation else { return }
-                    links[server.id] = link
-                    link.read()
-                    for try await batch in link.batches {
-                        guard generation == self.generation else { return }
-                        for event in batch.events { handle(event, from: server) }
-                        // The bridge sends the next changes once these are on the screen.
-                        if let took = batch.took { link.send(Request(op: .took, n: took)) }
-                        link.read()
-                    }
-                } catch {
-                    guard generation == self.generation else { return }
+        let command = Self.command
+        for server in servers where lines[server.id] == nil {
+            lines[server.id] = Line {
+                try await Connection.connect(to: server, identity: key, command: command)
+            } tell: { [weak self] in self?.hear($0, from: server) }
+        }
+        for (id, line) in lines {
+            if status[id, default: .offline].isDown {
+                line.stop()
+                status[id] = terminals.contains { $0.server == id } ? .reconnecting : .connecting
+            }
+            if line.link == nil { arriving.insert(id) }
+            line.wake()
+        }
+        paths = paths ?? Task { [weak self] in
+            var last: [String]?
+            for await path in NWPathMonitor() {
+                let now = path.status == .satisfied ? path.availableInterfaces.map(\.name) : []
+                if last != nil, last != now, !now.isEmpty, self?.resting == nil {
+                    self?.lines.values.forEach { $0.wake() }
                 }
-                guard generation == self.generation else { return }
-                links[server.id] = nil
-                arriving.remove(server.id)
-                composer.capability(nil, for: server.id)
+                last = now
+            }
+        }
+    }
+
+    /// The bridge knows from the name of this device which connection it lost.
+    private static var command: String {
+        let device = UIDevice.current.identifierForVendor.map { " " + $0.uuidString } ?? ""
+        return "rex-rune-mobile sync" + device
+    }
+
+    func hear(_ change: Line.Change, from server: Server) {
+        switch change {
+        case .opened:
+            lost(server.id)
+            guard current(server.id) else { return }
+            // An older bridge has to know the tasks before it can show one.
+            if remembers(server.id) { show(toShow, on: server.id) }
+            for read in reads.values where read.server == server.id { lines[server.id]?.link?.send(read.request) }
+        case .batch(let batch):
+            for event in batch.events { handle(event, from: server) }
+        case .silent: status[server.id] = .reconnecting
+        case .back: status[server.id] = .online
+        case .lost: lost(server.id)
+        case .failed(let count):
+            // He sees that it takes longer. We go on trying.
+            if count >= 3 {
                 status[server.id] = .offline
-                if selected?.server == server.id { frame = nil }
-                if pending.removeValue(forKey: server.id) != nil {
-                    error = "Check the terminal before sending again."
-                }
+                arriving.remove(server.id)
+            }
+        case .refused(let reason):
+            lost(server.id)
+            arriving.remove(server.id)
+            status[server.id] = reason == .wrongHost ? .wrongHost : .refused
+        }
+    }
+
+    /// Sends the replies that have no answer yet, once the bridge knows their terminals.
+    private func sendAgain(on server: UUID, complete: Bool) {
+        for id in unsent where id.hasPrefix(server.uuidString) {
+            if known[server]?.contains(id) == true {
+                unsent.remove(id)
+                if let request = pending[id] { lines[server]?.link?.send(request) }
+            } else if complete {
+                unsent.remove(id)
+                pending[id] = nil
+                error = "Check the terminal before sending again."
             }
         }
     }
@@ -263,10 +360,11 @@ final class Workspace {
         func identity(_ block: String) -> String { server.id.uuidString + "/" + block }
         switch event {
         case .file(let id, let bytes):
-            reads.removeValue(forKey: id)?.resume(returning: bytes)
+            reads.removeValue(forKey: id)?.reply.resume(returning: bytes)
         case .inventory(let online, let tasks, let complete, let epoch, let version, let drops):
             defer { if toShow?.id != shown { show() } }
             api[server.id] = version
+            lines[server.id]?.answers = remembers(server.id)
             let took = dropServer == server && status[server.id] == .online
             if drops, dropServer == nil { dropServer = server }
             if !drops, dropServer == server { dropServer = nil }
@@ -279,10 +377,12 @@ final class Workspace {
                 return
             }
             let previous = selected
-            if previous?.server == server.id && status[server.id] != .online { awaiting.insert(server.id) }
+            if previous?.server == server.id, status[server.id] != .online, !remembers(server.id) {
+                awaiting.insert(server.id)
+            }
             status[server.id] = .online
             if selectedServerChanged { loadProjects() }
-            let list = tasks.map { entry in
+            var list = tasks.map { entry in
                 Terminal(id: identity(entry.id), server: server.id, block: entry.id,
                          session: entry.session, window: entry.window, repository: entry.repository,
                          host: server.address, project: entry.project, title: entry.title,
@@ -292,6 +392,12 @@ final class Workspace {
                          agent: entry.agent == true, voice: entry.voice == true, works: entry.works == true,
                          spoken: entry.spoken == true)
             }
+            let ids = Set(list.map(\.id))
+            known[server.id] = ids
+            // After a lost connection the bridge finds the tasks again one by one.
+            if !complete {
+                list += terminals.filter { $0.server == server.id && !ids.contains($0.id) }
+            }
             if starting != nil, server == dropServer,
                list.contains(where: { $0.spoken && !heard.contains($0.id) }) { starting = nil }
             // Each server keeps its place, or the list would change its order with every update.
@@ -299,14 +405,13 @@ final class Workspace {
             terminals.removeAll { $0.server == server.id }
             terminals.insert(contentsOf: list, at: terminals.firstIndex { $0.server.map(later.contains) == true }
                              ?? terminals.endIndex)
+            sendAgain(on: server.id, complete: complete)
             if openStartedTask() { return }
             if wide || !arriving.isEmpty { arrive() }
             if complete { arriving.remove(server.id) }
             guard let previous, previous.server == server.id else { return }
             if selected == nil {
-                // During discovery, keep a restored selection until its session has loaded.
-                if complete { selection = nil }
-                else { terminals.append(previous) }
+                selection = nil
             } else if awaiting.remove(server.id) != nil {
                 show()
             }
@@ -324,17 +429,23 @@ final class Workspace {
                 }
             }
         case .frame(let snapshot):
-            if status[server.id] == .online && selected?.server == server.id && selected?.block == snapshot.target.id {
+            if status[server.id]?.isDown == false && selected?.server == server.id && selected?.block == snapshot.target.id {
                 frame = snapshot
+                stale = false
                 resizing = false
             }
-        case .dropped: break
+        case .dropped, .pong: break
         case .paused:
             if selected?.server == server.id { frame = nil }
-        case .result(let block, let accepted, let changed):
-            guard let request = pending[server.id], (request.target?.id ?? request.id) == block else { return }
-            pending[server.id] = nil
+        case .result(let block, let accepted, let changed, let ticket):
             let id = identity(block)
+            guard let request = pending[id], request.ticket == ticket else {
+                // A key, which doesn't wait for its answer.
+                if !accepted, ticket == nil { error = "Check the terminal before sending again." }
+                return
+            }
+            pending[id] = nil
+            unsent.remove(id)
             if !accepted {
                 error = changed ? Self.changed
                     : "Check the terminal before sending again."
@@ -369,7 +480,7 @@ final class Workspace {
     }
 
     func loadProjects() {
-        guard let host = composer.plan.host, let link = links[host], let request = composer.read(host) else { return }
+        guard let host = composer.plan.host, let link = lines[host]?.link, let request = composer.read(host) else { return }
         link.send(request)
     }
 
@@ -381,7 +492,7 @@ final class Workspace {
             return
         }
         #endif
-        guard let server = composer.plan.host, let link = links[server],
+        guard let server = composer.plan.host, let link = lines[server]?.link,
               let request = composer.start(on: server) else { return }
         let id = request.launch.id
         link.sendLine(request.line)
@@ -418,18 +529,23 @@ final class Workspace {
         // A terminal that only changes its size keeps its lines until the new ones are here.
         if shown?.id != self.shown { frame = nil }
         self.shown = shown?.id
-        for (id, link) in links {
-            var request = Request(op: .show, id: shown?.server == id ? shown?.block : nil)
-            if request.id != nil, let grid, fits, current(id) {
-                request.cols = grid.cols
-                request.rows = grid.rows
-            }
-            link.send(request)
+        for id in lines.keys { show(shown, on: id) }
+    }
+
+    private func show(_ shown: Terminal?, on server: UUID) {
+        var request = Request(op: .show, id: shown?.server == server ? shown?.block : nil)
+        if request.id != nil, let grid, fits, current(server) {
+            request.cols = grid.cols
+            request.rows = grid.rows
         }
+        lines[server]?.link?.send(request)
     }
 
     /// Bridges from before the phone's own width refuse a request with fields they don't know.
     private func current(_ server: UUID) -> Bool { api[server, default: 1] >= 2 }
+
+    /// Whether the bridge knows this phone again, and what it sent before a connection was lost.
+    private func remembers(_ server: UUID) -> Bool { api[server, default: 1] >= 4 }
 
     func fit(_ next: Grid) {
         guard next != grid else { return }
@@ -450,8 +566,8 @@ final class Workspace {
     }
 
     func scroll(_ item: Terminal, lines: Int) {
-        guard let server = item.server, let link = links[server], let target = frame?.target,
-              selected?.id == item.id, target.id == item.block, current(server) else { return }
+        guard let server = item.server, let link = self.lines[server]?.link, let target = frame?.target,
+              selected?.id == item.id, target.id == item.block, !stale, current(server) else { return }
         link.send(Request(op: .scroll, target: target, lines: lines))
     }
 
@@ -495,7 +611,10 @@ final class Workspace {
     /// Whether a reply could go out now. An answer to a question needs no open terminal.
     func reaches(_ item: Terminal) -> Bool {
         if isSample { return true }
-        guard let server = item.server, status[server] == .online, pending[server] == nil else { return false }
+        guard let server = item.server, let status = status[server], pending[item.id] == nil,
+              // Without a connection it waits for the next one.
+              status == .online || remembers(server) && [.reconnecting, .offline].contains(status)
+        else { return false }
         return question(of: item) != nil || (selected?.id == item.id && frame?.target.id == item.block)
     }
 
@@ -521,15 +640,34 @@ final class Workspace {
             return
         }
         #endif
-        guard let server = item.server, let link = links[server] else { return }
-        let request = Request(op: question == nil ? .send : .answer, target: question == nil ? frame?.target : nil,
+        guard let server = item.server else { return }
+        var request = Request(op: question == nil ? .send : .answer, target: question == nil && !stale ? frame?.target : nil,
                               id: question == nil ? nil : item.block, text: text, files: files, question: question)
+        if remembers(server) {
+            request.ticket = UUID()
+            if question == nil {
+                request.id = item.block
+                request.agent = item.agent
+            }
+        }
         guard let line = request.line else {
             error = "Your reply is too large, so we didn’t send it. Everything is still here. Remove a photo."
             return
         }
-        pending[server] = request
-        link.sendLine(line)
+        pending[item.id] = request
+        if request.ticket == nil || known[server]?.contains(item.id) == true {
+            lines[server]?.link?.sendLine(line)
+        } else {
+            unsent.insert(item.id)
+        }
+        guard let ticket = request.ticket else { return }
+        Task {
+            try? await Task.sleep(for: Self.patience)
+            guard pending[item.id]?.ticket == ticket else { return }
+            pending[item.id] = nil
+            unsent.remove(item.id)
+            error = Self.unsure
+        }
     }
 
     /// He stays on the task and sees how the agent takes his answer.
@@ -555,14 +693,16 @@ final class Workspace {
         #if DEBUG && targetEnvironment(simulator)
         if isSample { return Self.samplePage }
         #endif
-        guard let server = item.server, let link = links[server], current(server) else { return nil }
+        guard let server = item.server, current(server) else { return nil }
         let id = UUID()
+        let request = Request(op: .read, path: path, folder: folder, file: id)
         return await withCheckedContinuation { reply in
-            reads[id] = reply
-            link.send(Request(op: .read, path: path, folder: folder, file: id))
+            // It goes out again on each new connection.
+            reads[id] = Read(server: server, request: request, reply: reply)
+            lines[server]?.link?.send(request)
             Task {
                 try? await Task.sleep(for: .seconds(30))
-                reads.removeValue(forKey: id)?.resume(returning: nil)
+                reads.removeValue(forKey: id)?.reply.resume(returning: nil)
             }
         }
     }
@@ -574,16 +714,23 @@ final class Workspace {
     }
 
     func scroll(_ item: Terminal, older: Bool) {
-        guard let server = item.server, let link = links[server], let target = frame?.target,
-              selected?.id == item.id, target.id == item.block else { return }
+        guard let server = item.server, let link = lines[server]?.link, let target = frame?.target,
+              selected?.id == item.id, target.id == item.block, !stale else { return }
         link.send(Request(op: .scroll, target: target, older: older))
     }
 
+    /// A key means what he sees now, so it never waits for a connection.
+    func takesKeys(_ item: Terminal) -> Bool {
+        guard let server = item.server else { return isSample }
+        return status[server] == .online && !stale && pending[item.id] == nil
+    }
+
     func send(_ key: TerminalKey, to item: Terminal) {
-        guard let server = item.server, let link = links[server], let target = frame?.target,
-              selected?.id == item.id, target.id == item.block, pending[server] == nil else { return }
+        guard let server = item.server, let link = lines[server]?.link, let target = frame?.target,
+              selected?.id == item.id, target.id == item.block, takesKeys(item) else { return }
         let request = Request(op: .key, target: target, key: key)
-        pending[server] = request
+        // An older bridge doesn't say which of them it answers.
+        if !remembers(server) { pending[item.id] = request }
         link.send(request)
     }
 
