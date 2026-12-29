@@ -198,6 +198,14 @@ From the repository root, run the bridge against a private Rex server.
 timeout 30 python3 ios/bridge/test.py target/release/rex-rune-mobile
 ```
 
+Before and after a change to the messages between the app and the bridge,
+measure them on a good, a mobile, a weak and a plane network. It takes about
+six minutes. `--profile weak` runs one of them and `--json` prints JSON.
+
+```sh
+python3 ios/bridge/network.py target/release/rex-rune-mobile
+```
+
 From `ios/`, run the app tests on your own simulator.
 
 ```sh
