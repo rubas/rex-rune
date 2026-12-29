@@ -2,6 +2,7 @@ import Foundation
 import NIOCore
 import NIOSSH
 import NIOTransportServices
+import os
 
 nonisolated struct Server: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
@@ -62,10 +63,14 @@ nonisolated enum Event: Decodable, Sendable {
     case started(LaunchResult)
     case frame(Snapshot)
     case paused
-    case result(id: String, accepted: Bool, changed: Bool = false)
+    case result(id: String, accepted: Bool, changed: Bool = false, ticket: UUID? = nil)
     case dropped(UUID)
+    /// How much the server has of a file that goes there in parts.
+    case got(UUID, size: Int)
+    /// The answer when we ask if the server is still there.
+    case pong
 
-    private enum Keys: CodingKey { case online, complete, tasks, paused, accepted, id, projects, catalog, data, start, api, file, bytes, changed, dropped, drops }
+    private enum Keys: CodingKey { case online, complete, tasks, paused, accepted, id, projects, catalog, data, start, api, file, bytes, changed, dropped, drops, ticket, pong, got, size }
     init(from decoder: any Decoder) throws {
         let data = try decoder.container(keyedBy: Keys.self)
         if data.contains(.tasks) {
@@ -86,11 +91,16 @@ nonisolated enum Event: Decodable, Sendable {
         } else if data.contains(.accepted) {
             self = .result(id: try data.decode(String.self, forKey: .id),
                            accepted: try data.decode(Bool.self, forKey: .accepted),
-                           changed: try data.decodeIfPresent(Bool.self, forKey: .changed) ?? false)
+                           changed: try data.decodeIfPresent(Bool.self, forKey: .changed) ?? false,
+                           ticket: try data.decodeIfPresent(UUID.self, forKey: .ticket))
+        } else if data.contains(.got) {
+            self = .got(try data.decode(UUID.self, forKey: .got), size: try data.decode(Int.self, forKey: .size))
         } else if data.contains(.dropped) {
             self = .dropped(try data.decode(UUID.self, forKey: .dropped))
         } else if data.contains(.paused) {
             self = .paused
+        } else if data.contains(.pong) {
+            self = .pong
         } else {
             self = .frame(try Snapshot(from: decoder))
         }
@@ -163,7 +173,7 @@ nonisolated struct Copy {
 }
 
 nonisolated struct Request: Encodable, Sendable {
-    enum Operation: String, Encodable { case show, scroll, send, key, projects, start, answer, read, took }
+    enum Operation: String, Encodable { case show, scroll, send, key, projects, start, answer, read, took, ping, part }
     var op: Operation
     var target: Target?
     var id: String?
@@ -172,12 +182,18 @@ nonisolated struct Request: Encodable, Sendable {
     var older: Bool?
     var epoch: UInt64?
     var launch: Launch?
-    var files: Files?
+    var files: Carried?
     var cols, rows, lines: Int?
     var question: Question?
     var path, folder: String?
     var file: UUID?
     var n: UInt64?
+    var at: Int?
+    var bytes: Data?
+    /// The same when we send a reply again, so that the bridge types it once.
+    var ticket: UUID?
+    /// Whether an agent had the terminal when he replied.
+    var agent: Bool?
 
     var line: Data? {
         let large = files != nil || launch?.files != nil
@@ -187,8 +203,11 @@ nonisolated struct Request: Encodable, Sendable {
     }
 }
 
-private nonisolated enum ConnectionError: Error {
-    case wrongHost, disconnected, invalidResponse
+nonisolated enum ConnectionError: Error {
+    case wrongHost, refused, disconnected, invalidResponse
+
+    /// Whether the next attempt would end the same way.
+    var isFinal: Bool { self == .wrongHost || self == .refused }
 }
 
 private nonisolated final class Authentication: NIOSSHClientUserAuthenticationDelegate,
@@ -196,8 +215,10 @@ private nonisolated final class Authentication: NIOSSHClientUserAuthenticationDe
     private let server: Server
     private let hostKey: NIOSSHPublicKey
     private var identity: NIOSSHPrivateKey?
+    private let reason: OSAllocatedUnfairLock<ConnectionError?>
 
-    init(server: Server, identity: NIOSSHPrivateKey) throws {
+    init(server: Server, identity: NIOSSHPrivateKey, reason: OSAllocatedUnfairLock<ConnectionError?>) throws {
+        self.reason = reason
         self.server = server
         self.hostKey = try NIOSSHPublicKey(openSSHPublicKey: server.hostKey)
         self.identity = identity
@@ -207,6 +228,7 @@ private nonisolated final class Authentication: NIOSSHClientUserAuthenticationDe
         if hostKey == self.hostKey {
             validationCompletePromise.succeed(())
         } else {
+            reason.withLock { $0 = .wrongHost }
             validationCompletePromise.fail(ConnectionError.wrongHost)
         }
     }
@@ -214,6 +236,7 @@ private nonisolated final class Authentication: NIOSSHClientUserAuthenticationDe
     func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods,
                                 nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>) {
         guard availableMethods.contains(.publicKey), let identity else {
+            reason.withLock { $0 = .refused }
             nextChallengePromise.succeed(nil)
             return
         }
@@ -232,13 +255,19 @@ nonisolated struct Batch: Sendable {
 private nonisolated final class Frames: ChannelInboundHandler {
     typealias InboundIn = SSHChannelData
     let output: AsyncThrowingStream<Batch, Error>.Continuation
+    private let heard: OSAllocatedUnfairLock<ContinuousClock.Instant>
     private var line = Data()
     private var batch = Batch()
     private var copy = Copy()
 
-    init(_ output: AsyncThrowingStream<Batch, Error>.Continuation) { self.output = output }
+    init(_ output: AsyncThrowingStream<Batch, Error>.Continuation,
+         heard: OSAllocatedUnfairLock<ContinuousClock.Instant>) {
+        self.output = output
+        self.heard = heard
+    }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        heard.withLock { $0 = .now }
         let message = unwrapInboundIn(data)
         guard message.type == .channel, case .byteBuffer(let bytes) = message.data else { return }
         do {
@@ -279,21 +308,28 @@ nonisolated struct Connection: Sendable {
     let batches: AsyncThrowingStream<Batch, Error>
     private let transport: any Channel
     private let session: any Channel
+    private let sign: OSAllocatedUnfairLock<ContinuousClock.Instant>
+
+    /// When the connection last did something, also in the middle of a large message.
+    var heard: ContinuousClock.Instant { sign.withLock { $0 } }
 
     static func connect(to server: Server, identity: NIOSSHPrivateKey,
-                        command: String = "rex-rune-mobile sync") async throws -> Connection {
+                        command: String) async throws -> Connection {
+        let reason = OSAllocatedUnfairLock<ConnectionError?>(initialState: nil)
+        let sign = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
         let channel = try await NIOTSConnectionBootstrap(group: group)
-            .connectTimeout(.seconds(8))
+            .connectTimeout(.seconds(10))
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    let auth = try Authentication(server: server, identity: identity)
+                    let auth = try Authentication(server: server, identity: identity, reason: reason)
                     let handler = NIOSSHHandler(
                         role: .client(.init(userAuthDelegate: auth, serverAuthDelegate: auth)),
                         allocator: channel.allocator, inboundChildChannelInitializer: nil)
                     try channel.pipeline.syncOperations.addHandler(handler)
                 }
             }.connect(host: server.address, port: server.port).get()
-        let deadline = channel.eventLoop.scheduleTask(in: .seconds(12)) { channel.close(promise: nil) }
+        // The keys and the login take eight round trips, each of them seconds on a bad network.
+        let deadline = channel.eventLoop.scheduleTask(in: .seconds(30)) { channel.close(promise: nil) }
         defer { deadline.cancel() }
         do {
             let (batches, continuation) = AsyncThrowingStream<Batch, Error>.makeStream()
@@ -303,7 +339,7 @@ nonisolated struct Connection: Sendable {
                 handler.createChannel(promise) { child, type in
                     child.setOption(ChannelOptions.autoRead, value: false).flatMapThrowing {
                         guard type == .session else { throw ConnectionError.invalidResponse }
-                        try child.pipeline.syncOperations.addHandler(Frames(continuation))
+                        try child.pipeline.syncOperations.addHandler(Frames(continuation, heard: sign))
                     }
                 }
                 return promise.futureResult
@@ -311,10 +347,11 @@ nonisolated struct Connection: Sendable {
             try Task.checkCancellation()
             let command = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)
             try await session.triggerUserOutboundEvent(command).get()
-            return Connection(batches: batches, transport: channel, session: session)
+            sign.withLock { $0 = .now }
+            return Connection(batches: batches, transport: channel, session: session, sign: sign)
         } catch {
             channel.close(promise: nil)
-            throw error
+            throw reason.withLock { $0 } ?? error
         }
     }
 
@@ -330,9 +367,20 @@ nonisolated struct Connection: Sendable {
     }
 
     func sendLine(_ data: Data) {
-        let message = SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: data)))
-        session.writeAndFlush(message).whenFailure { _ in disconnect() }
+        for start in stride(from: 0, to: data.count, by: Self.part) {
+            let part = data.dropFirst(start).prefix(Self.part)
+            let message = SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: part)))
+            session.writeAndFlush(message).whenComplete { result in
+                switch result {
+                // The next answer waits behind a photo. As long as its parts leave, the line is good.
+                case .success: if data.count > Self.part { sign.withLock { $0 = .now } }
+                case .failure: disconnect()
+                }
+            }
+        }
     }
+
+    private static let part = 16 * 1024
 
     func disconnect() { transport.close(promise: nil) }
 }

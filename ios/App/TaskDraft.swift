@@ -37,7 +37,7 @@ nonisolated struct Launch: Encodable, Sendable {
     let agent: Harness
     let effort: Effort?
     let task: String
-    var files: Files?
+    var files: Carried?
 }
 
 nonisolated struct LaunchResult: Decodable, Sendable {
@@ -94,6 +94,9 @@ final class TaskDraft {
     private(set) var notice: String?
     private(set) var savingFailed = false
     private(set) var starting: UUID?
+    /// His photos and voice note are on their way, and the task starts once they are there.
+    var uploading = false
+    var isBusy: Bool { uploading || starting != nil }
     private let file: URL?
     private var saved = TaskPlan()
     private(set) var unreadable = true
@@ -126,7 +129,7 @@ final class TaskDraft {
     var tooLong = false
     var ready: Bool {
         guard let project = plan.project, let catalog, catalog.choices.contains(project),
-              catalog.agents.contains(plan.harness), starting == nil, !plan.unconfirmed,
+              catalog.agents.contains(plan.harness), !isBusy, !plan.unconfirmed,
               !tooLong, !unreadable else { return false }
         if attached.voice != nil && !speaks { return false }
         if !attached.isEmpty && !takesFiles || attached.loading > 0 { return false }
@@ -166,7 +169,7 @@ final class TaskDraft {
     }
 
     func compose(from item: Terminal?) {
-        guard starting == nil else { return }
+        guard !isBusy else { return }
         if let item, let server = item.server, plan.task.isEmpty, attached.isEmpty, !plan.unconfirmed {
             plan.host = server
             plan.project = item.repository
@@ -216,12 +219,12 @@ final class TaskDraft {
         resolveContext()
     }
 
-    func start(on server: UUID) -> (launch: Launch, line: Data)? {
+    func start(on server: UUID, inParts: Bool = false) -> (launch: Launch, line: Data)? {
         guard ready, server == plan.host, let epoch = epochs[server], let catalog,
               let project = plan.project else { return nil }
         let effort = plan.harness == .codex && catalog.codexEffort ? plan.effort : nil
         let launch = Launch(id: UUID(), project: project, agent: plan.harness, effort: effort, task: plan.task,
-                            files: attached.files)
+                            files: attached.files.map { inParts ? .parts($0) : .whole($0) })
         let request = Request(op: .start, epoch: epoch, launch: launch)
         guard let line = request.line else {
             tooLong = true

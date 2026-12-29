@@ -43,7 +43,7 @@ struct NewTask: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollDismissesKeyboard(.interactively)
             }
-            .disabled(draft.starting != nil || draft.unreadable)
+            .disabled(draft.isBusy || draft.unreadable)
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
             .background(Color.canvas.ignoresSafeArea())
@@ -53,7 +53,7 @@ struct NewTask: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close", systemImage: "xmark") { dismiss() }
-                        .disabled(draft.starting != nil)
+                        .disabled(draft.isBusy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start") { workspace.startTask() }
@@ -66,7 +66,7 @@ struct NewTask: View {
                 workspace.loadProjects()
             }
         }
-        .interactiveDismissDisabled(draft.starting != nil)
+        .interactiveDismissDisabled(draft.isBusy)
         .sheet(isPresented: $servers) { Servers(workspace: workspace) }
         .tint(Color.action)
         .onChange(of: draft.plan.host) { workspace.loadProjects() }
@@ -139,7 +139,7 @@ struct NewTask: View {
     }
 
     @ViewBuilder private var status: some View {
-        if draft.starting != nil {
+        if draft.isBusy {
             ProgressView("Starting task")
         } else if draft.unreadable {
             Text("Unlock the device and reopen the app to read your draft.")
@@ -173,12 +173,12 @@ struct NewTask: View {
                 } else if let project = draft.plan.project, !catalog.choices.contains(project) {
                     Text("This server doesn’t have that project.")
                 }
-            } else if workspace.status[host, default: .offline] == .offline {
+            } else if workspace.status[host, default: .offline].isDown {
                 HStack {
                     Text("Server offline")
                     Button("Reconnect") { workspace.connect() }.frame(minHeight: 44)
                 }
-            } else if workspace.status[host] == .connecting {
+            } else if workspace.status[host] != .online {
                 ProgressView("Connecting")
             } else if case .loading = draft.listings[host] {
                 ProgressView("Loading projects")

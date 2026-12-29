@@ -136,7 +136,7 @@ struct NewTaskTests {
         #expect(!draft.ready)
         draft.plan.harness = .codex
         let launch = try #require(draft.start(on: host)?.launch)
-        #expect(launch.files?.audio == Data([1]))
+        #expect(launch.files?.files.audio == Data([1]))
         _ = draft.finish(.init(start: launch.id, result: .rejected), from: host)
         #expect(!draft.attached.isEmpty, "he can try again")
         draft.listings[host] = .ready(catalog)

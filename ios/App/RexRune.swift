@@ -16,7 +16,7 @@ struct RexRune: App {
                 Task { await Drops.shared.flush() }
             }
             if phase != .active && workspace.composer.presented { workspace.composer.save() }
-            if phase == .background { workspace.disconnect() }
+            if phase == .background { workspace.rest() }
         }
     }
 }
@@ -28,6 +28,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             let workspace = Workspace()
             workspace.loadSample()
             workspace.arrive()
+            if let status = UserDefaults.standard.string(forKey: "status").flatMap(Workspace.Status.init) {
+                for host in workspace.composer.hosts { workspace.status[host.id] = status }
+            }
             if let id = UserDefaults.standard.string(forKey: "open"),
                let item = workspace.terminals.first(where: { $0.id == id }) { workspace.open(item) }
             return workspace
@@ -152,17 +155,17 @@ struct RootView: View {
                         } actions: {
                             Button("Add server") { workspace.showsServers = true }
                         }
-                    } else if workspace.status.values.contains(.connecting) {
+                    } else if workspace.status.values.contains(where: { $0 == .connecting || $0 == .reconnecting }) {
                         ProgressView("Connecting")
                     } else {
                         ContentUnavailableView {
-                            if workspace.status.values.contains(.offline) {
+                            if workspace.status.values.contains(where: \.isDown) {
                                 Label("Connection unavailable", systemImage: "wifi.slash")
                             } else {
                                 Label("No tasks", systemImage: "terminal")
                             }
                         } description: {
-                            if workspace.status.values.contains(.offline) {
+                            if workspace.status.values.contains(where: \.isDown) {
                                 Text("Check the network, server key and access for this device.")
                             }
                         } actions: {

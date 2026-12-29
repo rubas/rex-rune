@@ -4,12 +4,15 @@
 mod drop;
 mod fit;
 mod note;
+mod phone;
 mod projects;
 mod screen;
 mod sync;
+mod upload;
 use anyhow::{Context, Result, ensure};
 use fit::Fit;
 use note::Files;
+use phone::{Heard, Phone};
 use projects::{Launch, Projects};
 use rex_rune::{
     connection::{
@@ -21,6 +24,7 @@ use rex_rune::{
         titles::{default_title, row_name, stands_in, without_spinner},
         wait_for_hosts,
     },
+    platform::dirs,
     terminal::Frame,
     transport,
 };
@@ -32,8 +36,9 @@ use rexrs::api::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    io::{self, BufRead, Read, Write},
-    sync::Arc,
+    io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use sync::{Kind, Pace};
@@ -59,11 +64,18 @@ enum Request {
         lines: Option<i32>,
     },
     Send {
-        target: Target,
+        /// The picture he saw, or only its terminal when the phone sends it again.
+        target: Option<Target>,
+        id: Option<String>,
+        agent: Option<bool>,
         #[serde(default)]
         text: String,
         files: Option<Files>,
+        /// The same when the phone sends it again.
+        ticket: Option<String>,
     },
+    /// Of a file that a later message names.
+    Part(upload::Part),
     /// Needs no open terminal.
     Answer {
         id: String,
@@ -71,6 +83,7 @@ enum Request {
         #[serde(default)]
         text: String,
         files: Option<Files>,
+        ticket: Option<String>,
     },
     Read {
         path: String,
@@ -82,6 +95,8 @@ enum Request {
         target: Target,
         key: String,
     },
+    /// Whether we are still there.
+    Ping,
     /// The phone has the message with this number and all before it.
     Took {
         n: u64,
@@ -305,10 +320,39 @@ fn emit(value: impl Serialize) -> Result<()> {
 fn emit_sized(value: impl Serialize) -> Result<usize> {
     let mut line = serde_json::to_vec(&value)?;
     line.push(b'\n');
+    let count = line.len();
+    match OUT.get() {
+        Some(out) => out.send(line).ok().context("closed")?,
+        None => write(&line)?,
+    }
+    Ok(count)
+}
+
+/// A connection that takes nothing holds only this thread. The rest goes on, so that a new
+/// connection can take over and the terminal gets its size back.
+static OUT: OnceLock<flume::Sender<Vec<u8>>> = OnceLock::new();
+
+/// Says so when nobody takes it anymore.
+fn write_beside(phone: &Phone) -> flume::Receiver<io::Error> {
+    // A phone with a name says what it took, and gets no more until then. An older app has to wait.
+    let (tx, rx) = match phone.device {
+        Some(_) => flume::unbounded::<Vec<u8>>(),
+        None => flume::bounded(1),
+    };
+    let (gone, hears) = flume::bounded(1);
+    std::thread::spawn(move || {
+        if let Err(error) = rx.iter().try_for_each(|line| write(&line)) {
+            let _ = gone.send(error);
+        }
+    });
+    let _ = OUT.set(tx);
+    hears
+}
+
+fn write(line: &[u8]) -> io::Result<()> {
     let mut out = io::stdout().lock();
-    out.write_all(&line)?;
-    out.flush()?;
-    Ok(line.len())
+    out.write_all(line)?;
+    out.flush()
 }
 
 fn frame(host: &HostConnection, id: &str) -> Option<(Target, Arc<Frame>)> {
@@ -335,7 +379,7 @@ async fn send(
     endpoint: &str,
     host: &HostConnection,
     entry: &Entry,
-    target: &Target,
+    target: Option<&Target>,
     parts: Vec<Part>,
 ) -> Result<()> {
     let socket = transport::socket(endpoint, "/api/control", "rex.control.v1").await?;
@@ -353,7 +397,7 @@ async fn send(
         "pane is no longer visible"
     );
     ensure!(
-        frame(host, &entry.id).is_some_and(|(live, _)| &live == target),
+        target.is_none_or(|target| frame(host, &entry.id).is_some_and(|(live, _)| &live == target)),
         "stale pane"
     );
     let reply = client
@@ -392,12 +436,9 @@ fn answer(host: &HostConnection, entry: &Entry, asked: &Asked, text: String) -> 
 }
 
 /// The next line from the phone, or nothing once it hung up.
-fn line<T: serde::de::DeserializeOwned>() -> Result<Option<T>> {
+fn line<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<Option<T>> {
     let mut bytes = vec![];
-    io::stdin()
-        .lock()
-        .take(8 * 1024 * 1024)
-        .read_until(b'\n', &mut bytes)?;
+    input.take(8 * 1024 * 1024).read_until(b'\n', &mut bytes)?;
     if bytes.is_empty() {
         return Ok(None);
     }
@@ -405,23 +446,36 @@ fn line<T: serde::de::DeserializeOwned>() -> Result<Option<T>> {
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
-fn read_requests(out: flume::Sender<Request>) -> Result<()> {
-    while let Some(request) = line()? {
-        out.send(request).map_err(|_| anyhow::anyhow!("closed"))?;
+fn read_requests(out: flume::Sender<Box<Request>>, heard: Arc<Mutex<Instant>>) -> Result<()> {
+    let mut input = BufReader::new(Heard(io::stdin(), heard));
+    while let Some(request) = line(&mut input)? {
+        out.send(Box::new(request))
+            .map_err(|_| anyhow::anyhow!("closed"))?;
     }
     Ok(())
 }
 
 fn main() -> Result<()> {
     if drop::asked() {
-        let Some(drop) = line::<drop::Drop>()? else {
-            return Ok(());
-        };
-        return drop.take(
-            &rex_rune::platform::dirs::state().join("drops"),
-            &drop::config(),
-        );
+        phone::clean(&upload::folder());
+        let mut input = io::stdin().lock();
+        while let Some(message) = line(&mut input)? {
+            match message {
+                drop::Message::Part(part) => part.take(&upload::folder())?,
+                drop::Message::Drop(drop) => {
+                    return drop.take(&dirs::state().join("drops"), &drop::config());
+                }
+            }
+        }
+        return Ok(());
     }
+    let phone = Phone::asked();
+    let replaced = phone::replaced()?;
+    let gone = write_beside(&phone);
+    let place = match &phone.device {
+        Some(device) => Some(phone::take_place(&dirs::runtime().join("phones"), device)?),
+        None => None,
+    };
     let endpoint = transport::local_endpoint();
     ensure!(endpoint.starts_with("unix://"), "requires local socket");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -437,8 +491,12 @@ fn main() -> Result<()> {
         },
     )))?;
     let mut fit = Fit::default();
-    let served = serve(&host, &endpoint, &runtime, &mut fit);
+    let served = serve(
+        &host, &endpoint, &runtime, &mut fit, &phone, &replaced, &gone,
+    );
     fit.leave(&host)?;
+    // From here on its next connection may have the terminal.
+    std::mem::drop(place);
     shut_down_hosts();
     wait_for_hosts(Duration::from_secs(2));
     served
@@ -450,14 +508,22 @@ fn serve(
     endpoint: &str,
     runtime: &tokio::runtime::Runtime,
     fit: &mut Fit,
+    phone: &Phone,
+    replaced: &flume::Receiver<()>,
+    gone: &flume::Receiver<io::Error>,
 ) -> Result<()> {
     let (tx, rx) = flume::bounded(1);
+    let heard = Arc::new(Mutex::new(Instant::now()));
+    let hears = heard.clone();
     std::thread::spawn(move || {
-        let _ = read_requests(tx);
+        let _ = read_requests(tx, hears);
     });
+    let tickets = dirs::state().join("tickets");
+    phone::clean(&tickets);
+    phone::clean(&upload::folder());
     let mut showing: Option<String> = None;
     let mut displayed: Option<(Target, Arc<Frame>)> = None;
-    let mut pace = Pace::new(sync::asked());
+    let mut pace = Pace::new(phone.sync);
     let mut rows = vec![];
     let mut list: Option<Arc<List>> = None;
     let mut told: Option<Arc<List>> = None;
@@ -468,10 +534,22 @@ fn serve(
     loop {
         // When something may go out that has to wait now.
         let mut later: Option<Duration> = None;
+        // Older apps never say that they are still there.
+        let quiet = match &phone.device {
+            Some(_) => {
+                let silent = heard.lock().expect("heard").elapsed();
+                let Some(left) = phone::QUIET.checked_sub(silent) else {
+                    break;
+                };
+                Some(left)
+            }
+            None => None,
+        };
         if refresh {
             let (now, connecting) = {
                 let m = host.model.lock().expect("host");
                 let complete = !m.activity_reading
+                    && !m.names_reading
                     && (m.activity_incomplete
                         || m.sessions
                             .iter()
@@ -500,7 +578,7 @@ fn serve(
             let now = Instant::now();
             match pace.wait(Kind::List, now) {
                 Some(Duration::ZERO) => {
-                    let mut message = json!({"api":3, "online":list.online, "complete":list.complete,
+                    let mut message = json!({"api":4, "online":list.online, "complete":list.complete,
                         "projects":list.projects, "drops":drop::config().exists()});
                     if let Some(n) = pace.next() {
                         let before = told.as_ref().map_or(&[][..], |told| &told.tasks);
@@ -595,34 +673,52 @@ fn serve(
         enum Event {
             Host,
             Pane,
-            Message(Result<Request, flume::RecvError>),
+            Replaced,
+            Gone(io::Error),
+            Message(Result<Box<Request>, flume::RecvError>),
         }
         let select = flume::Selector::new()
             .recv(&rx, Event::Message)
+            .recv(replaced, |_| Event::Replaced)
+            .recv(gone, |e| e.map_or(Event::Replaced, Event::Gone))
             .recv(&host.wake, |_| Event::Host);
         let select = match &pane {
             Some(ch) => select.recv(ch, |_| Event::Pane),
             None => select,
         };
-        let event = match later.into_iter().chain(wait).min() {
+        let event = match later.into_iter().chain(wait).chain(quiet).min() {
             Some(wait) => select.wait_timeout(wait).unwrap_or(Event::Pane),
             None => select.wait(),
         };
+        match event {
+            Event::Replaced => break,
+            Event::Gone(error) => return Err(error.into()),
+            _ => {}
+        }
         refresh = matches!(event, Event::Host);
         let Event::Message(req) = event else { continue };
         let Ok(req) = req else { break };
-        let (target, parts) = match req {
-            Request::Took { n } => {
-                pace.took(n);
-                continue;
-            }
+        let types = |entry: Option<&Entry>, target: Option<&Target>, parts| {
+            entry.is_some_and(|entry| {
+                runtime.block_on(async {
+                    let typed = send(endpoint, host, entry, target, parts);
+                    matches!(
+                        tokio::time::timeout(Duration::from_secs(8), typed).await,
+                        Ok(Ok(()))
+                    )
+                })
+            })
+        };
+        match *req {
+            Request::Took { n } => pace.took(n),
+            Request::Part(part) => part.take(&upload::folder())?,
+            Request::Ping => emit(json!({"pong":true}))?,
             Request::Projects { epoch } => {
                 if project_epoch == Some(epoch) {
                     projects.list(host, epoch)?;
                 } else {
                     emit(json!({"catalog":epoch}))?;
                 }
-                continue;
             }
             Request::Start { epoch, launch } => {
                 if project_epoch == Some(epoch) {
@@ -630,20 +726,16 @@ fn serve(
                 } else {
                     emit(json!({"start":launch.id,"result":"rejected"}))?;
                 }
-                continue;
             }
             Request::Show { id, cols, rows } => {
-                let next = id
-                    .as_ref()
-                    .and_then(|i| entries.iter().find(|e| &e.id == i));
                 let size = cols.zip(rows);
-                if size.is_none() || next.map(|e| &e.id) != current.map(|e| &e.id) {
+                if size.is_none() || id != showing {
                     fit.restore(host)?;
                 }
-                fit.want(size.filter(|_| next.is_some()));
-                showing = next.map(|e| e.id.clone());
+                fit.want(size.filter(|_| id.is_some()));
+                // The phone knows it from its last connection, maybe before we have the list.
+                showing = id;
                 displayed = None;
-                continue;
             }
             Request::Scroll {
                 target,
@@ -659,43 +751,60 @@ fn serve(
                     let lines = lines.or(older.map(|older| if older { -page } else { page }));
                     screen::scroll(host, &target.id, &frame, lines.unwrap_or(0))?;
                 }
-                continue;
             }
             Request::Read { path, file, folder } => {
                 emit(json!({"file":file,"bytes":screen::read(&path, folder.as_deref())}))?;
-                continue;
             }
             Request::Answer {
                 id,
                 question,
                 text,
                 files,
+                ticket,
             } => {
-                let sent = match (
-                    entries.iter().find(|e| e.id == id),
-                    note::message(host, &id, text, files),
-                ) {
-                    (Some(entry), Ok(text)) => answer(host, entry, &question, text),
-                    (None, _) => Sent::No(Refused::Closed),
-                    (_, Err(_)) => Sent::No(Refused::Disconnected),
-                };
-                emit(json!({"accepted":sent == Sent::Yes,"id":id,
-                    "changed":sent == Sent::No(Refused::Closed)}))?;
-                continue;
+                let reply = phone::once(&tickets, ticket.as_deref(), &id, || {
+                    let sent = match (
+                        entries.iter().find(|e| e.id == id),
+                        note::message(host, &id, text, files),
+                    ) {
+                        (Some(entry), Ok(text)) => answer(host, entry, &question, text),
+                        (None, _) => Sent::No(Refused::Closed),
+                        (_, Err(_)) => Sent::No(Refused::Disconnected),
+                    };
+                    json!({"accepted":sent == Sent::Yes,"id":id,
+                        "changed":sent == Sent::No(Refused::Closed)})
+                });
+                emit(reply?)?;
             }
             Request::Send {
                 target,
+                id,
+                agent,
                 text,
                 files,
+                ticket,
             } => {
-                let Ok(text) = note::message(host, &target.id, text, files) else {
-                    emit(json!({"accepted":false,"id":target.id}))?;
-                    continue;
-                };
-                (
-                    target,
-                    vec![Part::new().paste(text), Part::new().key("enter")],
-                )
+                let id = target.as_ref().map(|t| t.id.clone()).or(id);
+                let id = id.context("no terminal")?;
+                let reply = phone::once(&tickets, ticket.as_deref(), &id, || {
+                    let entry = match &target {
+                        Some(_) => current.filter(|e| e.id == id),
+                        // He saw it on an earlier connection.
+                        None => entries.iter().find(|e| e.id == id),
+                    };
+                    // An agent that ended since then left a shell, which would run his words.
+                    let entry = entry.filter(|e| match agent {
+                        Some(agent) => e.agent == agent,
+                        None => target.is_some(),
+                    });
+                    let accepted = entry.is_some()
+                        && note::message(host, &id, text, files).is_ok_and(|text| {
+                            let parts = vec![Part::new().paste(text), Part::new().key("enter")];
+                            types(entry, target.as_ref(), parts)
+                        });
+                    json!({"accepted":accepted,"id":id})
+                });
+                emit(reply?)?;
             }
             Request::Key { target, key } => {
                 ensure!(
@@ -713,22 +822,11 @@ fn serve(
                     ),
                     "unsupported key"
                 );
-                (target, vec![Part::new().key(key)])
+                let entry = current.filter(|e| e.id == target.id);
+                let accepted = types(entry, Some(&target), vec![Part::new().key(key)]);
+                emit(json!({"accepted":accepted,"id":target.id}))?;
             }
-        };
-        let accepted = current.filter(|e| e.id == target.id).is_some_and(|entry| {
-            runtime.block_on(async {
-                matches!(
-                    tokio::time::timeout(
-                        Duration::from_secs(8),
-                        send(endpoint, host, entry, &target, parts)
-                    )
-                    .await,
-                    Ok(Ok(()))
-                )
-            })
-        });
-        emit(json!({"accepted":accepted,"id":target.id}))?;
+        }
     }
     Ok(())
 }

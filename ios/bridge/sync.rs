@@ -7,12 +7,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Whether the phone keeps a copy and says what it took. Older apps get everything each time.
-pub fn asked() -> bool {
-    std::env::var("SSH_ORIGINAL_COMMAND").is_ok_and(|c| c.starts_with("rex-rune-mobile sync"))
-        || std::env::args().nth(1).is_some_and(|arg| arg == "sync")
-}
-
 /// How much of one kind may be on its way before the next message waits for the phone. Small
 /// changes keep coming over a long way, a slow network is through with this in a quarter of a
 /// second, and a busy list never holds up the open terminal.
