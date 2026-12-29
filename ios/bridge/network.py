@@ -227,23 +227,37 @@ class Network:
 class Protocol:
     """All that this script knows of the messages between the phone and the bridge."""
 
-    command = "rex-rune-mobile"
+    # An older bridge ignores the words after its name and sends everything each time.
+    command = "rex-rune-mobile sync 0A1B2C3D-0000-4000-8000-000000000001"
 
     def __init__(self, write):
         self.write = write
         self.tasks, self.complete = {}, False
-        self.target, self.screen = None, []
+        self.target, self.rows = None, []
+
+    @property
+    def screen(self):
+        return ["".join(run["text"] for run in row) for row in self.rows]
 
     def receive(self, line):
         """Takes one message and says what is new, "tasks" or "screen"."""
         message = json.loads(line)
+        if "n" in message:
+            self.write(dict(op="took", n=message["n"]))
         if "tasks" in message:
-            self.tasks = {task["id"]: task for task in message["tasks"]}
+            tasks = {task["id"]: task for task in message["tasks"]}
+            if "n" in message:
+                tasks = self.tasks | tasks
+                tasks = {name: tasks[name] for name in message["order"] or self.tasks}
+            self.tasks = tasks
             self.complete = message["online"] and message["complete"]
             return "tasks"
         if "rows" in message:
             self.target = message["target"]
-            self.screen = ["".join(run["text"] for run in row) for row in message["rows"]]
+            new, rows = iter(message["rows"]), []
+            for at, start, count in message.get("same", []):
+                rows += [next(new) for _ in range(at - len(rows))] + self.rows[start:start + count]
+            self.rows = rows + list(new)
             return "screen"
         if message.get("accepted") is False:
             raise RuntimeError("The bridge refused a key press")
@@ -455,7 +469,7 @@ def server(binary, env):
     force.write_text(f"""#!/bin/sh
 [ "$SSH_ORIGINAL_COMMAND" != true ] || exit 0
 echo $$ >> {pids}
-exec env -i {values} {shlex.quote(binary)}
+exec env -i SSH_ORIGINAL_COMMAND="$SSH_ORIGINAL_COMMAND" {values} {shlex.quote(binary)}
 """)
     force.chmod(0o755)
     started = private_ssh.start(work, force, isolated=True)
