@@ -59,6 +59,10 @@ fn project_context_draw() {
     let mut rt = studio(ws, size, Env::new(false, 2.), true);
     settle(&mut rt);
     camera.snap(&mut rt, "context");
+    rt.update(|s, _| s.settings.pane_density = rex_rune::settings::PaneDensity::Compact);
+    settle(&mut rt);
+    camera.snap(&mut rt, "compact");
+    rt.update(|s, _| s.settings.pane_density = rex_rune::settings::PaneDensity::Comfortable);
     rt.update(|s, _| s.settings.interface.toolbar = ToolbarBehavior::Always);
     settle(&mut rt);
     camera.snap(&mut rt, "always");
@@ -102,6 +106,63 @@ fn explicit_clicks_open_the_focused_checkout_and_project_chooser() {
         rt.state.panel.as_ref().map(|p| &p.kind),
         Some(PanelKind::Projects(_))
     ));
+}
+
+#[test]
+fn the_x_closes_the_tab_on_screen_through_the_close_setting() {
+    use super::super::pane_verb_tests::rect;
+    use rex_rune::{connection::HumanClose, settings::interface::CloseConfirm};
+    let window = window_id("s", 0);
+    let key = format!("project-close:0:{window}");
+    let closed = |rx: &flume::Receiver<HostCommand>| {
+        rx.try_iter()
+            .filter_map(|command| match command {
+                HostCommand::Close {
+                    kind: HumanClose::Tab,
+                    payload,
+                    ..
+                } => Some(payload),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let tab = json!({"session_id": "s", "window_id": window});
+
+    let (ws, rx) = sample();
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    click(&mut rt, &key);
+    assert!(matches!(
+        rt.state.panel.as_ref().map(|p| &p.kind),
+        Some(PanelKind::Confirm { method, .. }) if method == "session.close_window"
+    ));
+    assert!(closed(&rx[0]).is_empty());
+    click(&mut rt, "confirm-close");
+    assert_eq!(closed(&rx[0]), std::slice::from_ref(&tab));
+
+    let (mut ws, rx) = sample();
+    ws.settings.interface.close_confirm = CloseConfirm::Never;
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    click(&mut rt, &key);
+    assert!(rt.state.panel.is_none());
+    assert_eq!(closed(&rx[0]), [tab]);
+
+    // A notice stays clear of it.
+    rt.update(|s, _| {
+        s.settings.pane_density = rex_rune::settings::PaneDensity::Compact;
+        s.settings.notice_position = rex_rune::settings::NoticePosition::TopRight;
+        s.inform("Reading sessions again");
+    });
+    settle(&mut rt);
+    let [_, y, _, h] = rect(&rt, &key);
+    assert!(rect(&rt, "toasts")[1] >= y + h);
+
+    // It keeps its place while the host is away, and closes nothing.
+    rt.update(|s, _| s.hosts[0].model.connected = false);
+    settle(&mut rt);
+    click(&mut rt, &key);
+    assert!(rt.state.panel.is_none() && closed(&rx[0]).is_empty());
 }
 
 #[test]
@@ -156,6 +217,7 @@ fn narrow_project_bar_keeps_the_grid_still_on_toolbar_reveal() {
         "project-branch",
         "project-github",
         "project-runtime",
+        &format!("project-close:0:{}", window_id("s", 0)),
     ] {
         let [x, _, w, _] = rect(&rt, key);
         assert!(x >= 0. && w > 0. && x + w <= 640., "{key} {x} {w}");

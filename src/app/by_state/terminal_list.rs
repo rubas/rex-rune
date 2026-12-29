@@ -897,7 +897,7 @@ fn terminal_row(
     card
 }
 
-fn close_tab(s: &mut Workspace, host: usize, session: &str, window: &str, tx: &mut Tx) {
+pub(super) fn close_tab(s: &mut Workspace, host: usize, session: &str, window: &str, tx: &mut Tx) {
     if let Some(target) = s.tab_target(host, session, window) {
         s.perform(Intent::Window(target, TabAction::Close), tx);
     }
