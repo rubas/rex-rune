@@ -1,7 +1,10 @@
 //! What he said without choosing a project. `drop.json` beside the settings names the command that
 //! takes it from there. The phone keeps a drop until this says that the command has it, and a drop
 //! that arrives twice starts nothing twice.
-use super::{emit, note, phone};
+use super::{
+    emit, note, phone,
+    upload::{Content, Part},
+};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::json;
@@ -15,7 +18,15 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Drop {
     drop: String,
-    audio: String,
+    audio: Content,
+}
+
+/// The recording comes in parts, then the drop that names it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Message {
+    Drop(Drop),
+    Part(Part),
 }
 
 #[derive(Deserialize)]

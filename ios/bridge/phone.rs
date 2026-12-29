@@ -137,7 +137,7 @@ pub fn once(
     Ok(answer)
 }
 
-/// Forgets the tickets that no phone sends again.
+/// Forgets the tickets and files that no phone sends again.
 pub fn clean(folder: &Path) {
     let old = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {

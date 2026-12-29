@@ -65,10 +65,12 @@ nonisolated enum Event: Decodable, Sendable {
     case paused
     case result(id: String, accepted: Bool, changed: Bool = false, ticket: UUID? = nil)
     case dropped(UUID)
+    /// How much the server has of a file that goes there in parts.
+    case got(UUID, size: Int)
     /// The answer when we ask if the server is still there.
     case pong
 
-    private enum Keys: CodingKey { case online, complete, tasks, paused, accepted, id, projects, catalog, data, start, api, file, bytes, changed, dropped, drops, ticket, pong }
+    private enum Keys: CodingKey { case online, complete, tasks, paused, accepted, id, projects, catalog, data, start, api, file, bytes, changed, dropped, drops, ticket, pong, got, size }
     init(from decoder: any Decoder) throws {
         let data = try decoder.container(keyedBy: Keys.self)
         if data.contains(.tasks) {
@@ -91,6 +93,8 @@ nonisolated enum Event: Decodable, Sendable {
                            accepted: try data.decode(Bool.self, forKey: .accepted),
                            changed: try data.decodeIfPresent(Bool.self, forKey: .changed) ?? false,
                            ticket: try data.decodeIfPresent(UUID.self, forKey: .ticket))
+        } else if data.contains(.got) {
+            self = .got(try data.decode(UUID.self, forKey: .got), size: try data.decode(Int.self, forKey: .size))
         } else if data.contains(.dropped) {
             self = .dropped(try data.decode(UUID.self, forKey: .dropped))
         } else if data.contains(.paused) {
@@ -169,7 +173,7 @@ nonisolated struct Copy {
 }
 
 nonisolated struct Request: Encodable, Sendable {
-    enum Operation: String, Encodable { case show, scroll, send, key, projects, start, answer, read, took, ping }
+    enum Operation: String, Encodable { case show, scroll, send, key, projects, start, answer, read, took, ping, part }
     var op: Operation
     var target: Target?
     var id: String?
@@ -178,12 +182,14 @@ nonisolated struct Request: Encodable, Sendable {
     var older: Bool?
     var epoch: UInt64?
     var launch: Launch?
-    var files: Files?
+    var files: Carried?
     var cols, rows, lines: Int?
     var question: Question?
     var path, folder: String?
     var file: UUID?
     var n: UInt64?
+    var at: Int?
+    var bytes: Data?
     /// The same when we send a reply again, so that the bridge types it once.
     var ticket: UUID?
     /// Whether an agent had the terminal when he replied.

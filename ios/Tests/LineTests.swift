@@ -39,6 +39,30 @@ struct LineTests {
         }
     }
 
+    @Test func aFileGoesInPartsAndGoesOnWhereItStopped() {
+        let data = Data((0..<100_000).map { UInt8($0 % 251) }), id = Upload.id(of: data)
+        var server = Data(), upload = Upload([data, data])
+        func take(_ requests: [Request]) {
+            for request in requests where request.at == server.count { server += request.bytes ?? Data() }
+        }
+        #expect(upload.begin().map(\.file) == [id], "the same photo goes once")
+        var next = upload.got(id, 0)
+        #expect(next.count == 3, "keys need room between them")
+        take(next)
+        take(upload.got(id, 16 * 1024))
+        #expect(server.count == 4 * 16 * 1024)
+
+        // The connection ends, and the server had less than we sent.
+        server.removeLast(16 * 1024)
+        #expect(upload.begin().first?.at == 0 && !upload.isDone)
+        next = upload.got(id, server.count)
+        while !next.isEmpty {
+            take(next)
+            next = upload.got(id, server.count)
+        }
+        #expect(server == data && upload.isDone)
+    }
+
     @Test func thePausesGrowToAFewSeconds() {
         #expect(Line.pause(after: 0) == .zero)
         #expect(Line.pause(after: 1) >= .seconds(1))

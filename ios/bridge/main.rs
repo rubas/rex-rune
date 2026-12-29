@@ -8,6 +8,7 @@ mod phone;
 mod projects;
 mod screen;
 mod sync;
+mod upload;
 use anyhow::{Context, Result, ensure};
 use fit::Fit;
 use note::Files;
@@ -36,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -72,6 +74,8 @@ enum Request {
         /// The same when the phone sends it again.
         ticket: Option<String>,
     },
+    /// Of a file that a later message names.
+    Part(upload::Part),
     /// Needs no open terminal.
     Answer {
         id: String,
@@ -453,13 +457,16 @@ fn read_requests(out: flume::Sender<Box<Request>>, heard: Arc<Mutex<Instant>>) -
 
 fn main() -> Result<()> {
     if drop::asked() {
-        let Some(drop) = line::<drop::Drop>(&mut io::stdin().lock())? else {
-            return Ok(());
-        };
-        return drop.take(
-            &rex_rune::platform::dirs::state().join("drops"),
-            &drop::config(),
-        );
+        let mut input = io::stdin().lock();
+        while let Some(message) = line(&mut input)? {
+            match message {
+                drop::Message::Part(part) => part.take(&upload::folder())?,
+                drop::Message::Drop(drop) => {
+                    return drop.take(&dirs::state().join("drops"), &drop::config());
+                }
+            }
+        }
+        return Ok(());
     }
     let phone = Phone::asked();
     let replaced = phone::replaced()?;
@@ -512,6 +519,7 @@ fn serve(
     });
     let tickets = dirs::state().join("tickets");
     phone::clean(&tickets);
+    phone::clean(&upload::folder());
     let mut showing: Option<String> = None;
     let mut displayed: Option<(Target, Arc<Frame>)> = None;
     let mut pace = Pace::new(phone.sync);
@@ -702,6 +710,7 @@ fn serve(
         };
         match *req {
             Request::Took { n } => pace.took(n),
+            Request::Part(part) => part.take(&upload::folder())?,
             Request::Ping => emit(json!({"pong":true}))?,
             Request::Projects { epoch } => {
                 if project_epoch == Some(epoch) {

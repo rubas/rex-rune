@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 
 
@@ -108,6 +109,15 @@ class Bridge:
                 return message
         raise AssertionError("Premature EOF")
 
+    def upload(self, data):
+        """In parts, like the app. The bridge says how much it has."""
+        name, size = str(uuid.uuid4()), None
+        while size != len(data):
+            part = data[size:size + 5] if size is not None else b""
+            self.send(op="part", file=name, at=size or 0, bytes=base64.b64encode(part).decode())
+            size = self.receive(lambda m: m.get("got") == name)["size"]
+        return name
+
 
 # It asks, takes a line at a time and says what it got.
 AGENT = r"""
@@ -206,8 +216,10 @@ def test_agent(binary, sync):
                      if run.get("link") == str(home / "a/long-name.txt")]
             assert parts[-2:] == ["/long-", "name.txt"], parts
 
-            files = dict(audio=base64.b64encode(b"\0\0\0\x18ftypM4A").decode(),
-                         photos=[base64.b64encode(b"\xff\xd8\xff").decode()])
+            audio, photo = b"\0\0\0\x18ftypM4A", b"\xff\xd8\xff"
+            files = dict(audio=base64.b64encode(audio).decode(), photos=[base64.b64encode(photo).decode()])
+            if sync:
+                files = dict(audio=dict(file=bridge.upload(audio)), photos=[dict(file=bridge.upload(photo))])
             send(op="answer", id=block, question=later, text="Look", files=files)
             assert receive(lambda m: m.get("accepted"))
             told = receive(lambda m: "Read it." in str(m.get("rows")))
@@ -254,8 +266,9 @@ def test_drop(binary):
         note = dict(drop="0A1B2C3D-0000-4000-8000-000000000001",
                     audio=base64.b64encode(b"\0\0\0\x18ftypM4A").decode())
 
-        def hand_in(line, *args, **more):
-            done = subprocess.run([binary, *args], env=dict(env, **more), input=json.dumps(line) + "\n",
+        def hand_in(line, *args, before=(), **more):
+            lines = "".join(json.dumps(line) + "\n" for line in [*before, line])
+            done = subprocess.run([binary, *args], env=dict(env, **more), input=lines,
                                   text=True, capture_output=True, timeout=10)
             return [json.loads(answer) for answer in done.stdout.splitlines()], done.returncode
 
@@ -290,6 +303,18 @@ def test_drop(binary):
             answers, code = hand_in(line, "drop")
             assert not answers and code != 0, line
         assert len((home / "taken").read_text().splitlines()) == 1
+
+        # In parts. The first connection ends in the middle.
+        sound, name = b"\0\0\0\x18ftypM4A" + bytes(100), "0a1b2c3d-0000-4000-8000-000000000009"
+        first, second = (dict(op="part", file=name, at=at, bytes=base64.b64encode(sound[at:end]).decode())
+                         for at, end in ((0, 50), (50, len(sound))))
+        assert hand_in(first, "drop") == ([dict(got=name, size=50)], 0)
+        again = dict(drop="0A1B2C3D-0000-4000-8000-000000000003", audio=dict(file=name))
+        answers, code = hand_in(again, "drop", before=[first, second])
+        assert answers == [dict(got=name, size=50), dict(got=name, size=len(sound)),
+                           dict(dropped=again["drop"])] and code == 0, answers
+        folder = (home / "taken").read_text().splitlines()[-1]
+        assert Path(folder, "note.m4a").read_bytes() == sound
         assert len(api("session.list")["sessions"]) == 2
 
 

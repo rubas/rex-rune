@@ -1,4 +1,5 @@
 import Testing
+import UIKit
 import Foundation
 @testable import RexRune
 
@@ -17,7 +18,7 @@ struct WorkspaceTests {
     @Test func voiceAndKeyRequests() throws {
         let target = Target(id: "block", host: 3, stream: 2)
         let audio = Data(repeating: 0xff, count: 240_610)
-        let line = try #require(Request(op: .send, target: target, files: Files(audio: audio)).line)
+        let line = try #require(Request(op: .send, target: target, files: .whole(Files(audio: audio))).line)
         let object = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
         let files = try #require(object["files"] as? [String: Any])
         #expect(files["audio"] as? String == audio.base64EncodedString())
@@ -219,7 +220,7 @@ struct WorkspaceTests {
         for accepted in [false, true] {
             workspace.drafts[item.id] = "Look"
             workspace.attached[item.id] = attached
-            workspace.pending[item.id] = Request(op: .answer, id: "a", text: "Look", files: attached.files,
+            workspace.pending[item.id] = Request(op: .answer, id: "a", text: "Look", files: attached.files.map(Carried.whole),
                                                  question: item.question)
             workspace.handle(.result(id: "a", accepted: accepted, changed: !accepted), from: host)
             #expect((workspace.drafts[item.id] == nil) == accepted)
@@ -288,6 +289,28 @@ struct WorkspaceTests {
         workspace.error = nil
         workspace.reply(to: workspace.terminals[0])
         #expect(workspace.pending.isEmpty && workspace.error != nil)
+    }
+
+    @Test func aReplyWaitsForItsPhotos() async throws {
+        let workspace = Workspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let host = server(), photo = Data([0xff, 0xd8, 0xff])
+        workspace.handle(.inventory(online: true, tasks: [asking("a")], api: 4), from: host)
+        let item = workspace.terminals[0]
+        workspace.attached[item.id] = Attachments(photos: [.init(data: photo, image: UIImage())])
+        workspace.reply(to: item)
+        #expect(!workspace.reaches(item))
+        while !workspace.isUploading { await Task.yield() }
+        workspace.hear(.lost, from: host)
+        workspace.hear(.opened, from: host)
+        workspace.handle(.inventory(online: true, tasks: [asking("a")], api: 4), from: host)
+        #expect(workspace.isUploading)
+        workspace.handle(.got(Upload.id(of: photo), size: 3), from: host)
+        #expect(!workspace.isUploading)
+        let request = try #require(workspace.pending[item.id])
+        let line = try #require(request.line.flatMap { String(data: $0, encoding: .utf8) })
+        #expect(line.contains(Upload.id(of: photo).uuidString) && !line.contains(photo.base64EncodedString()))
+        workspace.handle(.result(id: "a", accepted: true, ticket: request.ticket), from: host)
+        #expect(workspace.attached[item.id] == nil)
     }
 
     @Test func anOlderBridgeNeverGetsAReplyTwice() {

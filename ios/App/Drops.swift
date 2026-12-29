@@ -103,26 +103,35 @@ final class Drops {
 
     private nonisolated struct Drop: Encodable {
         let drop: UUID
-        let audio: Data
+        let audio: Carried.Name
     }
 
     @concurrent private nonisolated static func send(_ note: URL, to server: Server, key: NIOSSHPrivateKey) async throws {
         guard let id = UUID(uuidString: String(note.deletingPathExtension().lastPathComponent.suffix(36))) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let line = try JSONEncoder().encode(Drop(drop: id, audio: Data(contentsOf: note)))
+        let audio = try Data(contentsOf: note)
+        var upload = Upload([audio])
         let link = try await Connection.connect(to: server, identity: key, command: "rex-rune-mobile drop")
         defer { link.disconnect() }
-        let deadline = Task {
-            // In the background iOS stops it after about 30 seconds, and it starts over later.
-            try await Task.sleep(for: .seconds(25 + line.count / 50_000))
+        let watch = Task {
+            // In the background iOS stops it after about 30 seconds. It goes on from there later.
+            while link.heard.duration(to: .now) < .seconds(25) { try await Task.sleep(for: .seconds(1)) }
             link.disconnect()
         }
-        defer { deadline.cancel() }
+        defer { watch.cancel() }
         link.read()
-        link.sendLine(line + [10])
+        upload.begin().forEach(link.send)
         for try await batch in link.batches {
-            for case .dropped(id) in batch.events { return }
+            for event in batch.events {
+                switch event {
+                case .got(let file, let size):
+                    upload.got(file, size).forEach(link.send)
+                    if upload.isDone { link.sendLine(try JSONEncoder().encode(Drop(drop: id, audio: .init(audio))) + [10]) }
+                case .dropped(id): return
+                default: break
+                }
+            }
             link.read()
         }
         throw CocoaError(.fileWriteUnknown)

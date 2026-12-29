@@ -118,6 +118,9 @@ final class Workspace {
     /// Whether an agent had the terminal in that picture.
     @ObservationIgnored private var staleAgent = false
     @ObservationIgnored private var lines: [UUID: Line] = [:]
+    @ObservationIgnored private var uploads: [UUID: (server: UUID, upload: Upload, done: CheckedContinuation<Bool, Never>)] = [:]
+    /// The replies whose photos and voice notes are still on their way.
+    @ObservationIgnored private var uploading: Set<UUID> = []
     @ObservationIgnored private var paths: Task<Void, Never>?
     @ObservationIgnored private var resting: Task<Void, Never>?
     @ObservationIgnored private var stay = UIBackgroundTaskIdentifier.invalid
@@ -143,6 +146,8 @@ final class Workspace {
     }
 
     static let unsure = "We don’t know if your reply went through. Check the terminal before sending it again."
+    static let unsent = "We couldn’t send your reply because nothing got through for five minutes. "
+        + "Everything is still here, so you can tap Send again."
     /// He may have changed his mind after that, or typed it on the desktop.
     private static let patience = Duration.seconds(5 * 60)
 
@@ -192,6 +197,7 @@ final class Workspace {
         pending = pending.filter { !$0.key.hasPrefix(prefix) }
         terminals.removeAll { $0.server == server.id }
         lines.removeValue(forKey: server.id)?.stop()
+        for (id, entry) in uploads where entry.server == server.id { endUpload(id, done: false) }
         status[server.id] = nil
         arriving.remove(server.id)
         defaults.set(try? JSONEncoder().encode(servers), forKey: "servers")
@@ -338,6 +344,9 @@ final class Workspace {
             awaiting.insert(server.id)
             guard current(server.id) else { return }
             if remembers(server.id), resting == nil { show(toShow, on: server.id) }
+            for (id, entry) in uploads where entry.server == server.id {
+                uploads[id]?.upload.begin().forEach { lines[server.id]?.link?.send($0) }
+            }
             for read in reads.values where read.server == server.id { lines[server.id]?.link?.send(read.request) }
         case .batch(let batch):
             for event in batch.events { handle(event, from: server) }
@@ -361,7 +370,7 @@ final class Workspace {
     private func sendAgain(on server: UUID) {
         guard let known = known[server] else { return }
         for id in unsent where id.hasPrefix(server.uuidString) {
-            guard let request = pending[id] else { continue }
+            guard let request = pending[id], request.ticket.map(uploading.contains) != true else { continue }
             // The bridge finds a terminal before it knows its agent and its question.
             let item = terminals.first { $0.id == id }
             if remembers(server), known.ids.contains(id),
@@ -454,6 +463,11 @@ final class Workspace {
                 stale = false
                 resizing = false
             }
+        case .got(let file, let size):
+            for (id, entry) in uploads where entry.server == server.id {
+                uploads[id]?.upload.got(file, size).forEach { lines[server.id]?.link?.send($0) }
+                if uploads[id]?.upload.isDone == true { endUpload(id, done: true) }
+            }
         case .dropped, .pong: break
         case .paused:
             if selected?.server == server.id { retire() }
@@ -471,7 +485,7 @@ final class Workspace {
                     : "Check the terminal before sending again."
             } else {
                 if let text = request.text, drafts[id] == text { drafts[id] = nil }
-                if let files = request.files, attached[id]?.files == files { attached[id] = nil }
+                if let files = request.files?.files, attached[id]?.files == files { attached[id] = nil }
                 if let question = request.question { finish(question, of: id) }
             }
         }
@@ -512,8 +526,20 @@ final class Workspace {
             return
         }
         #endif
-        guard let server = composer.plan.host, let link = lines[server]?.link,
-              let request = composer.start(on: server) else { return }
+        guard let server = composer.plan.host, composer.ready else { return }
+        guard let files = composer.attached.files, remembers(server) else { return start(on: server, inParts: false) }
+        composer.uploading = true
+        Task {
+            // Without them the task stays a draft, and the next try goes on where this one stopped.
+            let there = await upload(files, to: server)
+            composer.uploading = false
+            if there, composer.plan.host == server { start(on: server, inParts: true) }
+        }
+    }
+
+    private func start(on server: UUID, inParts: Bool) {
+        guard let link = lines[server]?.link,
+              let request = composer.start(on: server, inParts: inParts) else { return }
         let id = request.launch.id
         link.sendLine(request.line)
         Task {
@@ -565,7 +591,8 @@ final class Workspace {
     /// Bridges from before the phone's own width refuse a request with fields they don't know.
     private func current(_ server: UUID) -> Bool { api[server, default: 1] >= 2 }
 
-    /// Whether the bridge knows this phone again, and what it sent before a connection was lost.
+    /// Whether the bridge knows this phone again, and what it sent before a connection was lost. It
+    /// takes files in parts.
     private func remembers(_ server: UUID) -> Bool { api[server, default: 1] >= 4 }
 
     func fit(_ next: Grid) {
@@ -665,7 +692,8 @@ final class Workspace {
         #endif
         guard let server = item.server else { return }
         var request = Request(op: question == nil ? .send : .answer, target: question == nil && !stale ? frame?.target : nil,
-                              id: question == nil ? nil : item.block, text: text, files: files, question: question)
+                              id: question == nil ? nil : item.block, text: text,
+                              files: files.map { remembers(server) ? .parts($0) : .whole($0) }, question: question)
         if remembers(server) {
             request.ticket = UUID()
             if question == nil {
@@ -682,15 +710,50 @@ final class Workspace {
             lines[server]?.link?.sendLine(line)
             return
         }
-        unsent.insert(item.id)
+        guard case .parts(let files) = request.files else { return deliver(item.id, ticket: ticket, to: server) }
+        uploading.insert(ticket)
+        Task {
+            let there = await upload(files, to: server)
+            uploading.remove(ticket)
+            guard pending[item.id]?.ticket == ticket else { return }
+            if there { return deliver(item.id, ticket: ticket, to: server) }
+            pending[item.id] = nil
+            error = Self.unsent
+        }
+    }
+
+    private func deliver(_ id: Terminal.ID, ticket: UUID, to server: UUID) {
+        unsent.insert(id)
         sendAgain(on: server)
         Task {
             try? await Task.sleep(for: Self.patience)
-            guard pending[item.id]?.ticket == ticket else { return }
-            pending[item.id] = nil
-            unsent.remove(item.id)
+            guard pending[id]?.ticket == ticket else { return }
+            pending[id] = nil
+            unsent.remove(id)
             error = Self.unsure
         }
+    }
+
+    var isUploading: Bool { !uploads.isEmpty }
+
+    /// Whether the server has all of it. It goes on after a lost connection.
+    private func upload(_ files: Files, to server: UUID) async -> Bool {
+        let id = UUID()
+        return await withCheckedContinuation { done in
+            var upload = Upload([files.audio].compactMap(\.self) + files.photos)
+            upload.begin().forEach { lines[server]?.link?.send($0) }
+            uploads[id] = (server, upload, done)
+            Task {
+                while let moved = uploads[id]?.upload.moved {
+                    if moved.duration(to: .now) >= Self.patience { return endUpload(id, done: false) }
+                    try? await Task.sleep(until: moved + Self.patience)
+                }
+            }
+        }
+    }
+
+    private func endUpload(_ id: UUID, done: Bool) {
+        uploads.removeValue(forKey: id)?.done.resume(returning: done)
     }
 
     /// He stays on the task and sees how the agent takes his answer.
