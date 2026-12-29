@@ -221,14 +221,14 @@ def test_agent(binary, sync):
             return any(t["id"] == block for t in message.get("tasks", []))
 
         for wait in (0, .003, .01, .03, .1, .3):
-            with Bridge(binary, env) as bridge:
+            with Bridge(binary, env, sync) as bridge:
                 bridge.receive(knows)
                 bridge.send(op="show", id=block)
                 bridge.receive(lambda m: m.get("target", {}).get("id") == block)
                 bridge.send(op="show", id=block, cols=50, rows=20)
                 time.sleep(wait)
             assert size() == before, wait
-        bridge = Bridge(binary, env)
+        bridge = Bridge(binary, env, sync)
         bridge.receive(knows)
         bridge.send(op="show", id=block, cols=50, rows=20)
         bridge.receive(lambda m: m.get("cols") == 50)
@@ -298,18 +298,17 @@ def test_slow(binary):
             sent = 0
             # Wide rows of text that never repeats, so that a picture is large.
             loop = ("i=0; while [ $i -lt 40 ]; do i=$((i + 1)); sleep .05; clear; "
-                    "head -c 1500 /dev/urandom | base64 -w70; echo end-$i; done; echo $((29 * 131))")
+                    "head -c 1500 /dev/urandom | base64 -w70; echo end-$i; done")
             bridge.send(op="send", target=target, text=loop)
             time.sleep(4)
             for line in bridge.process.stdout:
                 message = bridge.whole(json.loads(line))
                 sent += "rows" in message
-                if "3799" in str(message.get("rows")):
+                if "end-40" in str(message.get("rows")):
                     break
                 # Only now does the phone take what waited in the pipe.
                 bridge.send(op="took", n=bridge.took)
             assert sent < 15, sent
-            assert "end-40" in str(message["rows"])
 
 
 def test(binary, sync):

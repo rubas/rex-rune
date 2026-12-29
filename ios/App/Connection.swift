@@ -103,8 +103,6 @@ nonisolated struct Copy {
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private var rows: [[Run]] = []
-    /// The last message, which the bridge waits to hear about.
-    private(set) var took: UInt64?
 
     private struct Message: Decodable {
         let event: Event
@@ -123,9 +121,10 @@ nonisolated struct Copy {
         }
     }
 
-    mutating func take(_ line: Data) throws -> Event {
+    /// The event, and the number of its message if the bridge waits to hear that it is here.
+    mutating func take(_ line: Data) throws -> (event: Event, n: UInt64?) {
         let message = try JSONDecoder().decode(Message.self, from: line)
-        guard let n = message.n else { return message.event }
+        guard let n = message.n else { return (message.event, nil) }
         var event = message.event
         switch event {
         case .inventory(let online, let changed, let complete, let projects, let api, let drops):
@@ -145,8 +144,7 @@ nonisolated struct Copy {
                                     cols: snapshot.cols))
         default: break
         }
-        took = n
-        return event
+        return (event, n)
     }
 
     private func rows(with new: [[Run]], same: [[Int]]) throws -> [[Run]] {
@@ -227,6 +225,7 @@ private nonisolated final class Authentication: NIOSSHClientUserAuthenticationDe
 
 nonisolated struct Batch: Sendable {
     var events: [Event] = []
+    /// The last message that the bridge waits to hear about.
     var took: UInt64?
 }
 
@@ -250,8 +249,9 @@ private nonisolated final class Frames: ChannelInboundHandler {
                 guard line.count + (end - start) <= 8 * 1024 * 1024 else { throw ConnectionError.invalidResponse }
                 line.append(contentsOf: input[start..<end])
                 guard end < input.endIndex else { break }
-                batch.events.append(try copy.take(line))
-                batch.took = copy.took
+                let message = try copy.take(line)
+                batch.events.append(message.event)
+                if let n = message.n { batch.took = n }
                 line.removeAll(keepingCapacity: true)
                 start = end + 1
             }
