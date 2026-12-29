@@ -144,6 +144,7 @@ impl Workspace {
         let on = !self.tab_watched(target.host, &target.window);
         let endpoint = self.settings.hosts[target.host].endpoint.clone();
         set_mark(&mut self.settings.watched_tabs, &endpoint, target, on);
+        self.terminal_list.read_here = None;
         self.save();
         self.relist();
     }
