@@ -73,6 +73,7 @@ targets:
     platform: watchOS
     sources:
       - Watch
+      - App/AppIcon.icon
       - path: Shared
         includes: [Recorder.swift, DropText.swift, Always.swift]
     dependencies:
@@ -94,14 +95,17 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "4"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: dev.rubas.rex-rune.ios.watchkitapp
   RexRuneWatchWidgets:
     type: app-extension
     platform: watchOS
     sources:
       - WatchWidgets
+      - path: Watch
+        includes: [RecordIntent.swift]
       - path: Shared
-        includes: [Always.swift]
+        includes: [Always.swift, DropText.swift]
     info:
       path: Generated/WatchWidgets.plist
       properties:
@@ -114,6 +118,7 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "4"
         PRODUCT_BUNDLE_IDENTIFIER: dev.rubas.rex-rune.ios.watchkitapp.widgets
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGETS
   RexRuneTests:
     type: bundle.unit-test
     platform: iOS

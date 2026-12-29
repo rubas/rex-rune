@@ -46,6 +46,10 @@ final class Recorder {
         do {
             // From a control, iOS lets only a session start that leaves other sound alone.
             try session.setCategory(.playAndRecord, options: [.mixWithOthers, .allowBluetoothHFP])
+            #if os(watchOS)
+            // Or he'd feel nothing when he starts it with the Action button without looking.
+            try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+            #endif
             try session.setActive(true)
             let mic = try AVAudioRecorder(url: Self.folder.appending(path: Self.unfinished), settings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24000,
