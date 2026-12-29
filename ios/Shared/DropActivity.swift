@@ -7,5 +7,8 @@ nonisolated struct DropActivity: ActivityAttributes {
         var stage: Stage
     }
 
+    /// What a tap on the Live Activity opens while it records. iOS lets no button into the small Dynamic Island.
+    static let send = URL(string: "rex-rune-send://")!
+
     let started: Date
 }

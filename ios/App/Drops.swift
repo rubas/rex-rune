@@ -52,6 +52,11 @@ final class Drops {
         await Self.close()
     }
 
+    /// From the Live Activity, which can still show a recording that has ended.
+    func send() async {
+        if recorder.started != nil { await finish() }
+    }
+
     func finish() async {
         let activity = activity
         guard recorder.stop() != nil else { return await cancel() }
