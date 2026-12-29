@@ -73,6 +73,8 @@ struct VoiceNote: View {
             }
         }
         .labelStyle(.iconOnly)
+        // The app has one microphone, and stopping one recording would end the other.
+        .disabled(Recorder.shared.started != nil)
         .task(id: permission) {
             guard permission == .requesting else { return }
             let allowed = await AVAudioApplication.requestRecordPermission()
