@@ -908,7 +908,7 @@ impl Workspace {
         b.selected = b.editing.clone();
     }
 
-    fn start_project(&mut self, another: bool, tx: &mut rune::Tx) {
+    pub(super) fn start_project(&mut self, another: bool, tx: &mut rune::Tx) {
         let Some(b) = self.browser() else { return };
         let rows = self.project_rows();
         let Some(p) = b.selected(&rows) else { return };
