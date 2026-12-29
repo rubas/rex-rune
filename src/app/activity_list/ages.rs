@@ -31,6 +31,7 @@ impl Workspace {
         let settled = still.take_if(|still| still.until <= now).is_some();
         let held = held || settled;
         if held {
+            self.keep_rows();
             // A terminal left Running with no host event to say so: an open find field keeps
             // the keyboard's row, as it does when a host wakes.
             self.restore_row_selection();

@@ -188,7 +188,6 @@ fn no_row_takes_the_place_of_the_one_the_pointer_aims_at() {
             assert_eq!(sorted.len(), rows.len());
             held += usize::from(listed(&rt) != rows);
         }
-        std::fs::remove_file(&rt.state.settings_path).ok();
     }
     assert!(held > 60, "the order changed too rarely: {held}");
 }
@@ -208,7 +207,6 @@ fn the_rows_wait_for_programs_only_and_not_for_long() {
     rt.update(|s, _| {
         let target = s.tab_target(0, "s", &window_id("s", 1)).unwrap();
         s.toggle_pin_in_rail(&target);
-        s.relist();
     });
     settle(&mut rt);
     let pinned = listed(&rt);
@@ -217,13 +215,43 @@ fn the_rows_wait_for_programs_only_and_not_for_long() {
     rt.pointer_move(x, y);
     rt.frame(1. / 60.);
     rt.update(|s, _| {
+        let row = s.shown_rows(Instant::now()).remove(0);
+        s.aim_screen(Some(row));
         report(s, 0, "other-1-0", status(ProgramState::Blocked, None));
-        s.track_activity(0);
     });
     rt.frame(1. / 60.);
     assert_eq!(listed(&rt), pinned);
-    std::thread::sleep(crate::app::still::STILL);
+    rt.update(|s, _| s.terminal_list.still.as_mut().unwrap().until = Instant::now());
     settle(&mut rt);
     assert_ne!(listed(&rt), pinned);
-    std::fs::remove_file(&rt.state.settings_path).ok();
+    let rows = rt.state.shown_rows(Instant::now());
+    assert_eq!(
+        rt.state
+            .terminal_list
+            .screen_terminal
+            .as_ref()
+            .unwrap()
+            .rows,
+        rows
+    );
+}
+
+#[test]
+fn a_folded_helper_that_asks_waits_for_the_pointer_to_leave() {
+    let (mut rt, _rx) = mixed(None);
+    rt.update(|s, _| s.terminal_list.helpers_open.clear());
+    settle(&mut rt);
+    let before = places(&rt, "terminal:");
+    let (x, y) = middle(&rt, &format!("terminal:0:other:{}", window_id("other", 1)));
+    rt.pointer_move(x, y);
+    rt.frame(1. / 60.);
+    rt.update(|s, _| report(s, 1, "s-1-0", status(ProgramState::Blocked, None)));
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(places(&rt, "terminal:"), before);
+    rt.pointer_move(900., 600.);
+    settle(&mut rt);
+    let helper = format!("terminal:1:s:{}", window_id("s", 1));
+    assert!(listed(&rt).contains(&helper));
 }

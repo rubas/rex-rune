@@ -452,12 +452,12 @@ impl Workspace {
                     terminal.name.drain(..terminal.name.len() - rest.len());
                 }
                 // A result stays in Ready until it was seen and another terminal is on screen,
-                // then what goes on decides.
-                let read_here = self
-                    .terminal_list
-                    .read_here
-                    .as_ref()
-                    .is_some_and(|row| row.host == self.hosts[index].id && row.window == id);
+                // then what goes on decides. Move to Watching shows at once.
+                let read_here =
+                    !self.tab_watched(index, id)
+                        && self.terminal_list.read_here.as_ref().is_some_and(|row| {
+                            row.host == self.hosts[index].id && row.window == id
+                        });
                 if terminal.section == Section::Ready && shown && !unseen && !read_here {
                     match terminal.facts.rest.and_then(|rest| rest.left) {
                         Some(Left::Watching) => terminal.section = Section::Watching,

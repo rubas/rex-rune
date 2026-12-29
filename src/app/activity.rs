@@ -484,9 +484,12 @@ impl Workspace {
             }
             let runs = matches!(state, ProgramState::Working | ProgramState::Blocked);
             if *seen {
-                if self.unseen_done.remove(key) {
-                    self.terminal_list.read_here =
-                        (on_screen.clone()).filter(|row| row.host == key.0 && row.window == key.1);
+                if self.unseen_done.remove(key)
+                    && let Some(row) = &on_screen
+                    && row.host == key.0
+                    && row.window == key.1
+                {
+                    self.terminal_list.read_here = Some(row.clone());
                 }
                 self.covered_done.remove(key);
             } else if runs {

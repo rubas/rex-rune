@@ -404,7 +404,7 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
         }
     }
     let mut numbers = 1..=JUMPS;
-    let arranged = s.arrange(listed);
+    let arranged = s.arrange(listed, now);
     // The sections that stay put need their height.
     let section_key = |section| format!("terminal-section:{}", key(section));
     let heights: Vec<_> = (arranged.iter())
@@ -1228,9 +1228,9 @@ impl Workspace {
     /// until the family wakes. Host indices disambiguate identical window ids.
     pub(super) fn sidebar_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
         let sections = self.sorted_sections(now);
-        match &self.terminal_list.still {
-            Some(still) if self.by_state() && now < still.until => still.place(self, sections),
-            _ => sections,
+        match self.held(now) {
+            Some(still) => still.place(self, sections),
+            None => sections,
         }
     }
 
@@ -1304,7 +1304,8 @@ impl Workspace {
         sections
     }
 
-    fn arrange(&self, listed: Vec<(Group, Vec<Listed>)>) -> Vec<Arranged> {
+    fn arrange(&self, listed: Vec<(Group, Vec<Listed>)>, now: Instant) -> Vec<Arranged> {
+        let held = self.held(now);
         listed
             .into_iter()
             .map(|(section, rows)| {
@@ -1318,7 +1319,10 @@ impl Workspace {
                 });
                 let mut entries = arrange(
                     &rows,
-                    |l| self.lights(l.host, &l.terminal.session, &l.terminal.window),
+                    |l| {
+                        self.lights(l.host, &l.terminal.session, &l.terminal.window)
+                            || held.map_or(l.terminal.waiting(), |still| still.drew(self, l))
+                    },
                     |l| {
                         self.terminal_list
                             .helpers_open
@@ -1369,7 +1373,7 @@ impl Workspace {
 
     /// The list's rows in the order it shows them; folded helpers are not among them.
     pub(super) fn shown_rows(&self, now: Instant) -> Vec<Row> {
-        self.arrange(self.sidebar_sections(now))
+        self.arrange(self.sidebar_sections(now), now)
             .iter()
             .flat_map(|a| self.rows_of(a))
             .collect()
@@ -1378,7 +1382,7 @@ impl Workspace {
     /// Compact rows keep their numbers. A selection left in an otherwise
     /// hidden section takes no number.
     pub(super) fn numbered_rows(&self, now: Instant) -> Vec<Row> {
-        self.arrange(self.sidebar_sections(now))
+        self.arrange(self.sidebar_sections(now), now)
             .iter()
             .filter(|a| compactable(a.section) || unfolded(self, a.section))
             .flat_map(|a| self.rows_of(a))

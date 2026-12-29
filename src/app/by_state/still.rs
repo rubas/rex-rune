@@ -8,61 +8,71 @@ use super::{
     workspace::{HostId, Workspace},
 };
 use rune::{El, PointerEvent, Tx};
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 /// How long the rows stay after the pointer's last move over them. A pointer left there while
 /// the person types must not keep the list from showing what is new.
 pub const STILL: Duration = Duration::from_secs(2);
 
-/// The rows as they stood when the person began to aim, from the top.
+/// The rows as they stood when the person began to aim.
 pub struct Still {
-    places: Vec<(Group, HostId, String)>,
+    places: HashMap<(HostId, String), Place>,
     pub until: Instant,
+}
+
+struct Place {
+    group: Group,
+    /// From the top.
+    at: usize,
+    /// The list showed it, which it doesn't do for folded helpers.
+    drawn: bool,
 }
 
 impl Still {
     /// `sections` with every family that was listed back in its place. New tabs end their
-    /// section. Only the person pins, so pins stand where they are now.
+    /// section.
     pub fn place(
         &self,
         s: &Workspace,
         sections: Vec<(Group, Vec<Listed>)>,
     ) -> Vec<(Group, Vec<Listed>)> {
         let rows: Vec<_> = each(sections).collect();
-        let roots = family_roots(&rows, |(_, l)| (l.host, &l.terminal));
-        let before = |i: usize| {
-            let (_, l) = &rows[i];
-            let host = s.hosts[l.host].id;
-            self.places
-                .iter()
-                .position(|(_, h, window)| *h == host && *window == l.terminal.window)
-        };
-        let place = |root: usize| match before(root).map(|at| (self.places[at].0, at)) {
-            Some((group, at)) if group != Group::Pinned && rows[root].0 != Group::Pinned => {
-                (group, at)
-            }
-            _ => (rows[root].0, usize::MAX),
-        };
-        let mut order: Vec<_> = roots
-            .iter()
+        let before: Vec<_> = rows.iter().map(|(_, l)| self.of(s, l)).collect();
+        let at = |i: usize| before[i].map_or(usize::MAX, |place| place.at);
+        let keys: Vec<_> = family_roots(&rows, |(_, l)| (l.host, &l.terminal))
+            .into_iter()
             .enumerate()
-            .map(|(i, &root)| {
-                let (group, family) = place(root);
-                let own = (i != root, before(i).unwrap_or(usize::MAX), i);
-                ((rank(group), family, root, own), group)
+            .map(|(i, root)| {
+                let group = before[root].map_or(rows[root].0, |place| place.group);
+                (rank(group), at(root), root, i != root, at(i), i, group)
             })
             .collect();
-        order.sort_by_key(|(key, _)| *key);
-        let mut rows: Vec<_> = rows.into_iter().map(|(_, l)| Some(l)).collect();
+        let mut rows: Vec<_> = keys.into_iter().zip(rows).collect();
+        rows.sort_by_key(|((rank, family, root, child, at, i, _), _)| {
+            (*rank, *family, *root, *child, *at, *i)
+        });
         let mut placed: Vec<(Group, Vec<Listed>)> = Vec::new();
-        for ((.., (_, _, i)), group) in order {
-            let row = rows[i].take().expect("each row has one place");
+        for ((.., group), (_, row)) in rows {
             match placed.last_mut() {
                 Some((last, rows)) if *last == group => rows.push(row),
                 _ => placed.push((group, vec![row])),
             }
         }
         placed
+    }
+
+    /// Whether the list showed the row. A folded helper that asks meanwhile would push the rows
+    /// under it away.
+    pub fn drew(&self, s: &Workspace, row: &Listed) -> bool {
+        self.of(s, row).is_some_and(|place| place.drawn)
+    }
+
+    fn of(&self, s: &Workspace, row: &Listed) -> Option<&Place> {
+        let id = (s.hosts[row.host].id, row.terminal.window.clone());
+        self.places.get(&id)
     }
 }
 
@@ -90,13 +100,22 @@ pub fn watch(list: El) -> El {
         tx.live_only();
     })
     .on_hover_change(|s: &mut Workspace, inside: bool, tx: &mut Tx| {
-        if inside || s.terminal_list.still.take().is_none() {
+        // The jump keys hold the rows too.
+        if inside || s.terminal_list.show_terminal_keys || s.terminal_list.still.is_none() {
             tx.live_only();
+        } else {
+            s.relist();
         }
     })
 }
 
 impl Workspace {
+    /// The places the list keeps to at `now`.
+    pub(super) fn held(&self, now: Instant) -> Option<&Still> {
+        let still = self.terminal_list.still.as_ref()?;
+        (self.by_state() && now < still.until).then_some(still)
+    }
+
     /// Keep the rows of the list by state where they are for [`STILL`] from `now`.
     pub(super) fn hold_rows(&mut self, now: Instant, tx: &mut Tx) {
         let until = now + STILL;
@@ -105,8 +124,14 @@ impl Workspace {
         {
             still.until = until;
         } else if self.lists_by_state() {
+            let drawn = self.shown_rows(now);
             let places = each(self.sidebar_sections(now))
-                .map(|(group, l)| (group, self.hosts[l.host].id, l.terminal.window))
+                .enumerate()
+                .map(|(at, (group, l))| {
+                    let (host, window) = (self.hosts[l.host].id, l.terminal.window);
+                    let drawn = drawn.iter().any(|r| r.host == host && r.window == window);
+                    ((host, window), Place { group, at, drawn })
+                })
                 .collect();
             self.terminal_list.still = Some(Still { places, until });
             tx.wake_after(STILL);

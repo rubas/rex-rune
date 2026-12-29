@@ -19,9 +19,11 @@ pub enum Helpers {
 
 type Family = (usize, Vec<usize>);
 
+/// The families of `rows`, each root with its children where `open`, else only with those that
+/// stay `in_sight`.
 pub fn arrange(
     rows: &[Listed],
-    on_screen: impl Fn(&Listed) -> bool,
+    in_sight: impl Fn(&Listed) -> bool,
     open: impl Fn(&Listed) -> bool,
 ) -> Vec<Entry> {
     let mut entries = Vec::with_capacity(rows.len());
@@ -40,7 +42,7 @@ pub fn arrange(
             helpers,
         });
         for child in members {
-            if expanded || rows[child].terminal.waiting() || on_screen(&rows[child]) {
+            if expanded || in_sight(&rows[child]) {
                 entries.push(Entry {
                     index: child,
                     delegate: true,
@@ -156,7 +158,7 @@ mod tests {
     fn shown(rows: &[Listed], on_screen: &str, open: &str) -> Vec<Entry> {
         arrange(
             rows,
-            |l| l.terminal.session == on_screen,
+            |l| l.terminal.waiting() || l.terminal.session == on_screen,
             |l| l.terminal.session == open,
         )
     }

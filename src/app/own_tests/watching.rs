@@ -214,6 +214,14 @@ fn a_tab_stays_where_it_was_clicked_until_another_one_is_on_screen() {
     assert_eq!(section_now(&ws, "s", 1), Section::Watching);
     look_at(&mut ws, "s", 1);
     assert_eq!(section_now(&ws, "s", 1), Section::Watching, "read before");
+    look_at(&mut ws, "other", 0);
+    let rest = Some("finished working");
+    agent(&mut ws, 0, "s-1-0", ProgramState::Working, rest);
+    look_at(&mut ws, "s", 1);
+    assert_eq!(section_now(&ws, "s", 1), Section::Ready);
+    let target = ws.tab_target(0, "s", &window_id("s", 1)).unwrap();
+    ws.toggle_tab_watched(&target);
+    assert_eq!(section_now(&ws, "s", 1), Section::Watching);
 }
 
 /// Reports are read before the pane's processes, which tell that their agent has ended.

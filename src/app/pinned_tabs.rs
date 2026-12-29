@@ -143,6 +143,7 @@ impl Workspace {
         self.pins_before_close = None;
         self.reveal_tab_again = true;
         self.save();
+        self.relist();
     }
 
     pub fn unpin(&mut self, pin: &PinnedTab) {
@@ -159,6 +160,7 @@ impl Workspace {
             self.pins_before_close = None;
             self.reveal_tab_again = true;
             self.save();
+            self.relist();
         }
     }
 
