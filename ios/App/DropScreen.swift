@@ -27,6 +27,12 @@ struct DropScreen: View {
                         .multilineTextAlignment(.center)
                     Loudness(levels: recorder.levels).frame(height: 44).padding(.horizontal, 40)
                 } else {
+                    if drops.stage == .sent {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 56)).foregroundStyle(Color.strong)
+                            .transition(.scale.combined(with: .opacity))
+                            .accessibilityHidden(true)
+                    }
                     Text(line)
                         .font(.title2.weight(.medium))
                         .foregroundStyle([.refused, .failed].contains(drops.stage) ? Color.attention : .strong)
@@ -36,6 +42,7 @@ struct DropScreen: View {
                 }
             }
             .frame(height: 150)
+            .animation(.snappy, value: drops.stage)
             Spacer()
             RecordButton(recording: recording, side: 212, loudness: recorder.levels.last ?? 0) {
                 Task { recording ? await drops.finish() : try? await drops.begin() }
@@ -53,7 +60,13 @@ struct DropScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas.ignoresSafeArea())
         .sensoryFeedback(.impact, trigger: recording)
-        .sensoryFeedback(.success, trigger: drops.stage == .sent)
+        .sensoryFeedback(.success, trigger: drops.stage == .sent) { _, sent in sent }
+        .task(id: drops.stage == .sent && !recording) {
+            // For a moment he sees that it's sent. Then comes the list, where the task shows up.
+            guard drops.stage == .sent, !recording, (try? await Task.sleep(for: .seconds(1.2))) != nil else { return }
+            AppDelegate.workspace.full = false
+            dismiss()
+        }
     }
 
     private var line: String {
