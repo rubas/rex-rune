@@ -20,6 +20,7 @@ fn a_hooks_facts_hold_while_their_program_runs_and_say_nothing_of_its_state() {
         ("repo", "atlas", 7),
         ("github", "team/atlas main =", 7),
         ("opener", "block:a", 8),
+        ("voice", "1", 7),
     ] {
         report(
             &mut model,
@@ -33,6 +34,7 @@ fn a_hooks_facts_hold_while_their_program_runs_and_say_nothing_of_its_state() {
         github: Some("team/atlas main =".into()),
         opener: Some("block:a".into()),
         title: None,
+        voice: true,
         rest: None,
     };
     assert_eq!(

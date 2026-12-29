@@ -3,7 +3,13 @@ import Foundation
 import NIOSSH
 import Security
 
-enum Identity {
+/// The Secure Enclave keys of this device.
+enum Identity: String {
+    /// Opens the terminals, only while the device is unlocked.
+    case terminals = "ssh"
+    /// Only hands in voice notes, so it also works while the device is locked, once he unlocked it after a restart.
+    case notes
+
     enum Failure: Error { case keychain(OSStatus), unavailable }
 
     static func message(for error: Error) -> String {
@@ -15,11 +21,11 @@ enum Identity {
     }
 
     // Simulators have no Secure Enclave. Keep their test key in the simulator's Keychain.
-    static func load() throws -> NIOSSHPrivateKey {
+    func load() throws -> NIOSSHPrivateKey {
         guard let service = Bundle.main.bundleIdentifier else { throw Failure.keychain(errSecParam) }
         let account = [kSecClass: kSecClassGenericPassword,
                        kSecAttrService: service,
-                       kSecAttrAccount: "ssh"] as [CFString: Any]
+                       kSecAttrAccount: rawValue] as [CFString: Any]
         var result: CFTypeRef?
         let query = account.merging([kSecReturnData: true]) { $1 }
         let status = SecItemCopyMatching(query as CFDictionary, &result)
@@ -37,15 +43,24 @@ enum Identity {
         let data = key.rawRepresentation
         let identity = NIOSSHPrivateKey(p256Key: key)
         #else
-        guard SecureEnclave.isAvailable else { throw Failure.unavailable }
-        let key = try SecureEnclave.P256.Signing.PrivateKey()
+        guard SecureEnclave.isAvailable,
+              let access = SecAccessControlCreateWithFlags(nil, accessible, .privateKeyUsage, nil)
+        else { throw Failure.unavailable }
+        let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
         let data = key.dataRepresentation
         let identity = NIOSSHPrivateKey(secureEnclaveP256Key: key)
         #endif
         let record = account.merging([kSecValueData: data,
-                                      kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]) { $1 }
+                                      kSecAttrAccessible: accessible]) { $1 }
         let saved = SecItemAdd(record as CFDictionary, nil)
         guard saved == errSecSuccess else { throw Failure.keychain(saved) }
         return identity
+    }
+
+    private var accessible: CFString {
+        switch self {
+        case .terminals: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        case .notes: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
     }
 }

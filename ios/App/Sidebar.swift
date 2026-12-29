@@ -10,7 +10,18 @@ struct Sidebar: View {
     var body: some View {
         ScrollViewReader { scroll in
             list.safeAreaInset(edge: .bottom, spacing: 0) {
-                if workspace.query.isEmpty { counts(scroll) }
+                if workspace.query.isEmpty {
+                    VStack(spacing: 0) {
+                        RecordButton(recording: false, side: 84) {
+                            Drops.shared.presented = true
+                            Task { try? await Drops.shared.begin() }
+                        }
+                        .padding(.top, 14)
+                        .frame(maxWidth: .infinity)
+                        .background(LinearGradient(colors: [.canvas.opacity(0), .canvas], startPoint: .top, endPoint: .center))
+                        counts(scroll)
+                    }
+                }
             }
             .onChange(of: workspace.selection) { _, id in
                 if let id { withAnimation { scroll.scrollTo(id) } }
@@ -208,7 +219,7 @@ private struct TaskRow: View {
                         .font(nested ? .subheadline.weight(.medium) : .callout.weight(.semibold))
                         .foregroundStyle(Color.strong)
                         .lineLimit(1)
-                    if nested && question != nil {
+                    if nested || item.spoken, workspace.waits(item) {
                         Circle().fill(Color.attention).frame(width: 7, height: 7)
                             .accessibilityLabel("Needs you")
                     }

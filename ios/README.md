@@ -62,9 +62,10 @@ simulator build with the launch argument `-sample`.
 
 ## Connect
 
-1. In Tasks, open Servers. Share the SSH public key through a trusted channel.
-   The private key stays in the device's Secure Enclave.
-2. Verify the public key with the person holding the phone. Add a separate
+1. In Tasks, open Servers. Share the SSH public keys through a trusted channel.
+   The private keys stay in the device's Secure Enclave. The second key is
+   only for [voice notes](#take-voice-notes-on-a-server).
+2. Verify the first public key with the person holding the phone. Add a separate
    entry to the Rex user's authorized keys. Replace the source and public key
    placeholders below. Keep the existing SSH source and access restrictions.
 3. Obtain the server's public SSH host key through a trusted channel. Choose
@@ -102,6 +103,44 @@ New Task saves one draft on the device, protected while locked and excluded
 from backup. That draft holds only the text and choices, not photos or
 recordings. New Task clears the text when the server confirms the start or you
 remove the chosen server.
+
+## Voice notes
+
+Tap the big record button in Tasks, talk and tap the arrow to send a voice note to your server, where an agent in the right project starts on what you said. Use X or Discard to throw the recording away. Tasks started this way appear in the "Voice notes" group in both the phone and desktop task lists.
+
+You can also record without opening the app. For the iPhone Action button, go to Settings > Action Button > Controls and pick Voice Note under Rex Rune. For a double tap on the back of your phone, add the Voice Note action to a new shortcut in the Shortcuts app. Then choose that shortcut in Settings > Accessibility > Touch > Back Tap > Double Tap. On an Apple Watch Ultra, choose Shortcut in the watch's Settings > Action Button and pick Voice Note. The first press starts recording and the second one sends it.
+
+Your watch hands recordings to your iPhone, which sends voice notes on to your server even while your phone is locked. If your server can't be reached, your iPhone keeps the recording and sends it the next time the app connects.
+
+### Take voice notes on a server
+
+Put `drop.json` beside the server's `voice.json`, in Rex Rune's settings
+folder. Its `command` starts the agent. The bridge calls it with one more
+argument, the folder that holds the recording as `note.m4a`. The phone keeps
+the recording until the command exits with 0, so it has to return within
+seconds. Without the file the app sends the server nothing. The app discards a
+recording that reaches 15 minutes, as somebody forgot it or pressed the button
+by accident.
+
+```json
+{ "command": ["/usr/local/bin/my-voice-notes"] }
+```
+
+A task gets into the group when its agent reports the status record
+`rex-rune/voice`.
+
+The key of the terminals needs an unlocked device. For notes from a locked
+iPhone, authorize the second key that Servers shares, with its options and the
+phone's address. Its command takes one recording and shows no terminal.
+`REX_SERVER=none` keeps an older bridge, which ignores `drop`, from opening the
+terminals with this key.
+
+```text
+from="DEVICE_ADDRESS",restrict,command="REX_SERVER=none exec $HOME/.local/bin/rex-rune-mobile drop" ecdsa-sha2-nistp256 DEVICE_NOTES_KEY
+```
+
+Anyone who holds the locked phone can then give your agents a task. After a
+restart, unlock the phone once before this key works.
 
 ## Using the terminal
 

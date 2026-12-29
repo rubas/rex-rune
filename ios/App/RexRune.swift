@@ -11,7 +11,10 @@ struct RexRune: App {
             RootView(workspace: workspace)
         }
         .onChange(of: phase, initial: true) { _, phase in
-            if phase == .active { workspace.resume() }
+            if phase == .active {
+                workspace.resume()
+                Task { await Drops.shared.flush() }
+            }
             if phase != .active && workspace.composer.presented { workspace.composer.save() }
             if phase == .background { workspace.disconnect() }
         }
@@ -32,6 +35,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         #endif
         return Workspace(draftDirectory: URL.applicationSupportDirectory.appending(path: "NewTask"))
     }()
+
+    func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        WatchLink.shared.activate()
+        #if DEBUG && targetEnvironment(simulator)
+        if let state = UserDefaults.standard.string(forKey: "drop") {
+            Drops.shared.presented = true
+            if state == "recording" { Recorder.shared.pretend() }
+            if state == "sent" { Drops.shared.pretend(.sent) }
+            if state == "offline" { Drops.shared.pretend(.offline) }
+        }
+        #endif
+        return true
+    }
 
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
@@ -65,6 +81,7 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var draft = workspace.composer
+        @Bindable var drops = Drops.shared
         SwiftUI.Group {
             if width == .regular {
                 NavigationSplitView(columnVisibility: $columns) {
@@ -94,6 +111,7 @@ struct RootView: View {
             Servers(workspace: workspace)
                 .sheet(isPresented: $draft.presented) { NewTask(workspace: workspace, draft: draft) }
         }
+        .fullScreenCover(isPresented: $drops.presented) { DropScreen(drops: drops) }
         .alert("Rex Rune", isPresented: Binding(get: { workspace.error != nil },
                                                          set: { if !$0 { workspace.error = nil } })) {
             Button("OK") { workspace.error = nil }

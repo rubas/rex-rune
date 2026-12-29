@@ -279,22 +279,36 @@ pub struct Listed {
     pub terminal: Terminal,
 }
 
+pub fn age(terminal: &Terminal, now: Instant) -> Duration {
+    terminal.age.map_or(Duration::MAX, |a| a.elapsed(now))
+}
+
+/// The age of the latest question in each family, at the index of its root.
+pub fn asked<'a>(
+    rows: impl ExactSizeIterator<Item = &'a Listed>,
+    roots: &[usize],
+    now: Instant,
+) -> Vec<Option<Duration>> {
+    let mut asked = vec![None; rows.len()];
+    for (l, &root) in rows.zip(roots) {
+        if l.terminal.waiting() {
+            let age = age(&l.terminal, now);
+            asked[root] = Some(asked[root].map_or(age, |other| age.min(other)));
+        }
+    }
+    asked
+}
+
 /// Each family stays together in its root's section, or in Needs you while any of it waits for
 /// the person. Families sort newest first, by their latest question or else by their root, with
 /// equal ages and unknown ones in the server's order. A child that waits comes right after the
 /// root, then the others, newest first.
 pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
-    let age = |t: &Terminal| t.age.map_or(Duration::MAX, |a| a.elapsed(now));
+    let age = |t: &Terminal| age(t, now);
     // Resolve families before splitting the list. Only a question brings up the parent. An
     // error doesn't, as the parent's agent gets it.
     let roots = super::terminal_rows::roots(&terminals);
-    let mut asked = vec![None; terminals.len()];
-    for (l, &root) in terminals.iter().zip(&roots) {
-        if l.terminal.waiting() {
-            let age = age(&l.terminal);
-            asked[root] = Some(asked[root].map_or(age, |other| age.min(other)));
-        }
-    }
+    let asked = asked(terminals.iter(), &roots, now);
     let families: Vec<_> = (terminals.iter().zip(&asked))
         .map(|(l, &asked)| {
             let section = if asked.is_some() {

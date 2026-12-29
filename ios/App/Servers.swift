@@ -49,12 +49,12 @@ struct Servers: View {
                     }
                     if let publicKey {
                         Section {
-                            ShareLink("Share SSH public key", item: publicKey)
-                            DisclosureGroup("Public key") {
+                            ShareLink("Share SSH public keys", item: publicKey)
+                            DisclosureGroup("Public keys") {
                                 Text(publicKey).font(.caption.monospaced()).textSelection(.enabled)
                             }
                         } footer: {
-                            Text("Authorize this key for the Rex Rune bridge on your server.")
+                            Text("Add both keys to your server. The first key opens your terminals and only works while your device is unlocked. The second key can only send voice notes and also works while your device is locked.")
                         }
                         Section("Add server") {
                             PasteButton(payloadType: String.self) { lines in
@@ -107,7 +107,10 @@ struct Servers: View {
             }
             .task {
                 do {
-                    publicKey = try String(openSSHPublicKey: Identity.load().publicKey)
+                    // As lines of authorized_keys. The options hold the second key to voice notes, also on an older bridge.
+                    publicKey = try [(Identity.terminals, ""), (.notes, #"restrict,command="REX_SERVER=none exec $HOME/.local/bin/rex-rune-mobile drop" "#)].map {
+                        try $1 + String(openSSHPublicKey: $0.load().publicKey) + " \($0)"
+                    }.joined(separator: "\n")
                 } catch {
                     keyError = Identity.message(for: error)
                 }

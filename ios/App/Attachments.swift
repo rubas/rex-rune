@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// What goes along with a reply or a new task. The host saves it and names the files to the agent.
-nonisolated struct Files: Encodable, Equatable, Sendable {
+nonisolated struct Files: Codable, Equatable, Sendable {
     var audio: Data?
     var photos: [Data] = []
 }

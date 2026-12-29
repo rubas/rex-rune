@@ -1,6 +1,7 @@
 //! SSH forced command. One local connection for discovery and Ghostty frames.
 //! No shell, listener, URL from the phone, implicit session creation or focus change. Only the
 //! terminal that the phone shows takes its size, and gets its own back.
+mod drop;
 mod fit;
 mod note;
 mod projects;
@@ -132,6 +133,8 @@ struct Entry {
     agent: bool,
     /// The agent can take a voice note.
     voice: bool,
+    /// He started it by voice.
+    spoken: bool,
 }
 
 #[derive(Serialize, PartialEq)]
@@ -259,6 +262,7 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                     topic,
                     state,
                     parent: facts.opener,
+                    spoken: facts.voice,
                     question: records.and_then(questions::question).map(Wait::from),
                     works: records
                         .into_iter()
@@ -365,24 +369,37 @@ fn answer(host: &HostConnection, entry: &Entry, asked: &Asked, text: String) -> 
         .unwrap_or(Sent::Unknown)
 }
 
-fn read_requests(out: flume::Sender<Request>) -> Result<()> {
-    let mut input = io::stdin().lock();
-    loop {
-        let mut bytes = vec![];
-        input
-            .by_ref()
-            .take(8 * 1024 * 1024)
-            .read_until(b'\n', &mut bytes)?;
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        ensure!(bytes.last() == Some(&b'\n'), "invalid line");
-        out.send(serde_json::from_slice(&bytes)?)
-            .map_err(|_| anyhow::anyhow!("closed"))?;
+/// The next line from the phone, or nothing once it hung up.
+fn line<T: serde::de::DeserializeOwned>() -> Result<Option<T>> {
+    let mut bytes = vec![];
+    io::stdin()
+        .lock()
+        .take(8 * 1024 * 1024)
+        .read_until(b'\n', &mut bytes)?;
+    if bytes.is_empty() {
+        return Ok(None);
     }
+    ensure!(bytes.last() == Some(&b'\n'), "invalid line");
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
+fn read_requests(out: flume::Sender<Request>) -> Result<()> {
+    while let Some(request) = line()? {
+        out.send(request).map_err(|_| anyhow::anyhow!("closed"))?;
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
+    if drop::asked() {
+        let Some(drop) = line::<drop::Drop>()? else {
+            return Ok(());
+        };
+        return drop.take(
+            &rex_rune::platform::dirs::state().join("drops"),
+            &drop::config(),
+        );
+    }
     let endpoint = transport::local_endpoint();
     ensure!(endpoint.starts_with("unix://"), "requires local socket");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -448,7 +465,8 @@ fn serve(
                     || epoch != project_epoch)
             {
                 emit(
-                    json!({"api":2, "online":online, "complete":complete, "tasks":tasks,"projects":epoch}),
+                    json!({"api":2, "online":online, "complete":complete, "tasks":tasks,"projects":epoch,
+                        "drops":drop::config().exists()}),
                 )?;
                 entries = tasks;
                 connected = Some((online, complete));

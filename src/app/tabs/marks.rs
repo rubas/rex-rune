@@ -127,7 +127,12 @@ impl Workspace {
         }
         let model = &self.hosts[target.host].model;
         let window = self.tab_window(target)?;
-        let left = tab_facts(model, window).rest.and_then(|rest| rest.left);
+        let facts = tab_facts(model, window);
+        // Its own group keeps a task that he started by voice.
+        if facts.voice && self.by_state() {
+            return None;
+        }
+        let left = facts.rest.and_then(|rest| rest.left);
         let runs = running(&tab_activity(model, window)) || left == Some(Left::Working);
         let pinned = self
             .pin_index(target.host, &target.session, &target.window)

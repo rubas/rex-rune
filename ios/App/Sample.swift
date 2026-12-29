@@ -40,11 +40,11 @@ extension Workspace {
         composer.plan.recents = projects.prefix(3).map { .init(server: laptop, project: $0) }
         func row(_ id: String, _ project: String, _ title: String, _ topic: String,
                  _ state: Terminal.State = .ready, parent: String? = nil,
-                 ago minutes: Double = 5, question: Question? = nil, watching: Bool = false) -> Terminal {
+                 ago minutes: Double = 5, question: Question? = nil, watching: Bool = false, spoken: Bool = false) -> Terminal {
             Terminal(id: id, server: project == "Studio" ? build : laptop, host: project == "Studio" ? "build" : "laptop", project: project,
                      title: title, topic: topic, state: state, parent: parent,
                      question: question, watching: watching, since: .now.addingTimeInterval(-60 * minutes),
-                     agent: true, voice: true)
+                     agent: true, voice: true, spoken: spoken)
         }
         terminals = [
             row("search", "Atlas", "Improve project search", "Show exact matches before recent projects", .running, ago: 12),
@@ -70,6 +70,8 @@ extension Workspace {
             row("backup", "Fleet", "Test the backups", "Restore the newest one", .running, ago: 16),
             row("invoice", "Billing", "Round invoice totals", "Add the missing cases", .running, ago: 22),
             row("photos", "Notes", "Answer the supplier", "Waits for a reply", .running, ago: 95, watching: true),
+            row("receipt", "Billing", "Send receipts by email", "Adding the email to the checkout", .running, ago: 1, spoken: true),
+            row("hours", "Website", "Holiday opening hours", "The page shows the new hours", ago: 6, spoken: true),
             row("icons", "Studio", "Refresh the icons", "Check dark mode contrast", ago: 300)
         ]
         pins = ["keys"]

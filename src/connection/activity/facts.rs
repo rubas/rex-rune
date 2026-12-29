@@ -4,8 +4,8 @@ use crate::connection::HostModel;
 use std::collections::BTreeMap;
 
 /// The id under which a program tells this client about itself, in idle records that say no
-/// state: `rex-rune/model`, `rex-rune/repo`, `rex-rune/github`, `rex-rune/opener`, `rex-rune/title` and
-/// `rex-rune/rest`, each with its value as the record's title. A program reports them as it reports its status
+/// state: `rex-rune/model`, `rex-rune/repo`, `rex-rune/github`, `rex-rune/opener`, `rex-rune/title`,
+/// `rex-rune/voice` and `rex-rune/rest`, each with its value as the record's title. A program reports them as it reports its status
 /// (OSC 7501), and may change them at any time.
 pub const FACTS: &str = "rex-rune";
 
@@ -72,6 +72,8 @@ pub struct Facts {
     pub opener: Option<String>,
     /// Its agent's own title for its work, such as a conversation's.
     pub title: Option<String>,
+    /// He started it by voice, from the record button of his iPhone or his watch.
+    pub voice: bool,
     /// Its agent's turn is over.
     pub rest: Option<Rest>,
 }
@@ -100,6 +102,10 @@ impl Facts {
                 "github" => &mut facts.github,
                 "opener" => &mut facts.opener,
                 "title" => &mut facts.title,
+                "voice" => {
+                    facts.voice = true;
+                    continue;
+                }
                 "rest" => {
                     facts.rest = record.title.as_deref().map(Rest::parse);
                     continue;

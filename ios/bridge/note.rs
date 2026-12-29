@@ -92,9 +92,7 @@ impl Files {
         }
         if let Some(audio) = &self.audio {
             let instruction = instruction.context("the agent can't take a voice note")?;
-            let path = save(folder, audio, "note-", ".m4a", |b| {
-                b.get(4..8) == Some(b"ftyp")
-            })?;
+            let path = save_audio(folder, audio)?;
             lines.push(format!("Voice note: {path}\n{instruction}"));
         }
         let parts = [text.trim().to_owned(), lines.join("\n")];
@@ -104,6 +102,12 @@ impl Files {
             .collect::<Vec<_>>()
             .join("\n\n"))
     }
+}
+
+pub fn save_audio(folder: &Path, audio: &str) -> Result<String> {
+    save(folder, audio, "note-", ".m4a", |b| {
+        b.get(4..8) == Some(b"ftyp")
+    })
 }
 
 fn save(
