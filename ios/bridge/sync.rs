@@ -3,7 +3,7 @@
 use super::{Entry, screen::Run};
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -109,13 +109,7 @@ pub struct Same(usize, usize, usize);
 /// The rows of a picture that the last one doesn't have, also not in another place, as after a
 /// line of output.
 pub fn rows<'a>(before: &[Vec<Run>], now: &'a [Vec<Run>]) -> (Vec<&'a Vec<Run>>, Vec<Same>) {
-    let wanted: HashSet<&Vec<Run>> = now.iter().collect();
-    let mut places = HashMap::new();
-    for (y, row) in before.iter().enumerate() {
-        if wanted.contains(row) {
-            places.entry(row).or_insert(y);
-        }
-    }
+    let places: HashMap<_, _> = before.iter().enumerate().map(|(y, row)| (row, y)).collect();
     let (mut new, mut same) = (vec![], Vec::<Same>::new());
     for (y, row) in now.iter().enumerate() {
         if let Some(Same(at, from, count)) = same.last_mut()

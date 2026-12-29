@@ -144,7 +144,7 @@ struct Entry {
 }
 
 /// What the list of the phone shows.
-#[derive(Default, PartialEq)]
+#[derive(PartialEq)]
 struct List {
     online: bool,
     complete: bool,
@@ -459,10 +459,8 @@ fn serve(
     let mut displayed: Option<(Target, Arc<Frame>)> = None;
     let mut pace = Pace::new(sync::asked());
     let mut rows = vec![];
-    let mut list = Arc::new(List::default());
+    let mut list: Option<Arc<List>> = None;
     let mut told: Option<Arc<List>> = None;
-    // Whether Rex has said yet what it has.
-    let mut known = false;
     let mut overlay = None;
     let mut refresh = true;
     let mut projects = Projects::Empty;
@@ -493,11 +491,12 @@ fn serve(
                 project_epoch = now.projects;
             }
             if !connecting {
-                list = Arc::new(now);
-                known = true;
+                list = Some(Arc::new(now));
             }
         }
-        if known && told.as_ref() != Some(&list) {
+        if let Some(list) = &list
+            && told.as_ref() != Some(list)
+        {
             let now = Instant::now();
             match pace.wait(Kind::List, now) {
                 Some(Duration::ZERO) => {
@@ -521,7 +520,7 @@ fn serve(
         if refresh && let Some(epoch) = project_epoch {
             projects.poll(epoch)?;
         }
-        let entries = &list.tasks;
+        let entries = list.as_ref().map_or(&[][..], |list| &list.tasks);
         let pane = showing.as_ref().and_then(|id| {
             host.model
                 .lock()
