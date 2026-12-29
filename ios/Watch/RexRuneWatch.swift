@@ -58,8 +58,7 @@ final class PhoneLink: NSObject, WKApplicationDelegate, WCSessionDelegate {
 
     private func finish() {
         guard Recorder.shared.stop() != nil else { return }
-        guard WCSession.default.activationState == .activated else { return keep() }
-        handOver()
+        guard handOver() else { return keep() }
         handed = true
         WKInterfaceDevice.current().play(.success)
     }
@@ -71,23 +70,24 @@ final class PhoneLink: NSObject, WKApplicationDelegate, WCSessionDelegate {
     }
 
     func applicationDidBecomeActive() {
-        if WCSession.default.activationState == .activated { handOver() } else { WCSession.default.activate() }
+        if !handOver() { WCSession.default.activate() }
     }
 
-    /// Also what an earlier try couldn't deliver.
-    private func handOver() {
-        guard WCSession.default.activationState == .activated else { return }
+    /// Also what an earlier try couldn't deliver. Says no while the session isn't active.
+    @discardableResult private func handOver() -> Bool {
+        guard WCSession.default.activationState == .activated else { return false }
         let underWay = Set(WCSession.default.outstandingFileTransfers.map(\.file.fileURL.lastPathComponent))
         for note in Recorder.finished where !underWay.contains(note.lastPathComponent) {
             WCSession.default.transferFile(note, metadata: ["name": note.lastPathComponent])
         }
+        return true
     }
 
     nonisolated func session(_: WCSession, didFinish transfer: WCSessionFileTransfer, error: (any Error)?) {
         if error == nil { try? FileManager.default.removeItem(at: transfer.file.fileURL) }
         let failed = error != nil
         Task { @MainActor in
-            if failed { keep() } else if problem == DropText.kept { problem = nil }
+            if failed { keep() } else if problem == DropText.kept, Recorder.finished.isEmpty { problem = nil }
         }
     }
 
