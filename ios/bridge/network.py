@@ -27,9 +27,12 @@ import threading
 import time
 from collections import deque
 
-from test import fixture
+# Nothing stays behind, also not the compiled imports.
+sys.dont_write_bytecode = True
+from test import Copy, fixture  # noqa: E402
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import private_sockets  # noqa: E402
 import private_ssh  # noqa: E402
 
 # One way and both ways alike: delay and jitter in seconds, bits per second.
@@ -232,41 +235,39 @@ class Protocol:
 
     def __init__(self, write):
         self.write = write
-        self.tasks, self.complete = {}, False
-        self.target, self.rows = None, []
-
-    @property
-    def screen(self):
-        return ["".join(run["text"] for run in row) for row in self.rows]
+        self.copy = Copy()
+        self.tasks, self.complete = 0, False
+        self.target, self.screen = None, ""
+        self.waits = False
 
     def receive(self, line):
         """Takes one message and says what is new, "tasks" or "screen"."""
-        message = json.loads(line)
+        message = self.copy.whole(json.loads(line))
         if "n" in message:
             self.write(dict(op="took", n=message["n"]))
         if "tasks" in message:
-            tasks = {task["id"]: task for task in message["tasks"]}
-            if "n" in message:
-                tasks = self.tasks | tasks
-                tasks = {name: tasks[name] for name in message["order"] or self.tasks}
-            self.tasks = tasks
+            self.tasks = len(message["tasks"])
             self.complete = message["online"] and message["complete"]
             return "tasks"
         if "rows" in message:
             self.target = message["target"]
-            new, rows = iter(message["rows"]), []
-            for at, start, count in message.get("same", []):
-                rows += [next(new) for _ in range(at - len(rows))] + self.rows[start:start + count]
-            self.rows = rows + list(new)
+            self.screen = "\n".join("".join(run["text"] for run in row) for row in message["rows"])
             return "screen"
-        if message.get("accepted") is False:
-            raise RuntimeError("The bridge refused a key press")
+        if "accepted" in message:
+            if not message["accepted"]:
+                raise RuntimeError("The bridge refused a key press")
+            self.waits = False
 
     def show(self, task, cols, rows):
         self.write(dict(op="show", id=task, cols=cols, rows=rows))
 
     def press(self, key):
+        """Whether it goes out. The app sends no key while the last one has no answer."""
+        if self.waits:
+            return False
+        self.waits = True
         self.write(dict(op="key", target=self.target, key=key))
+        return True
 
 
 class Phone:
@@ -307,10 +308,9 @@ class Phone:
                 new = self.protocol.receive(line)
                 with self.changed:
                     if new == "tasks":
-                        self.lists.append((now, len(self.protocol.tasks), self.protocol.complete))
+                        self.lists.append((now, self.protocol.tasks, self.protocol.complete))
                     elif new == "screen":
-                        screen = "\n".join(self.protocol.screen)
-                        found = re.search(r"now (\d{13}) ms.*> keys (\d+)", screen, re.S)
+                        found = re.search(r"now (\d{13}) ms.*> keys (\d+)", self.protocol.screen, re.S)
                         shown, keys = found.groups() if found else (0, 0)
                         self.frames.append((now, int(shown) / 1000, int(keys)))
                     self.changed.notify_all()
@@ -412,7 +412,8 @@ while True:
         lines += 1
     sys.stdout.write("\033[?2026h" + above + footer(tick, cols) + "\033[?2026l")
     sys.stdout.flush()
-    Path(sys.argv[1]).touch()
+    if not tick:
+        Path(sys.argv[1]).touch()
     # A key shows at once, everything else ten times a second.
     if select.select([0], [], [], max(0, start + (tick + 1) / 10 - time.monotonic()))[0]:
         keys += os.read(0, 1024).count(b"C")
@@ -529,9 +530,12 @@ def measure(binary, profile):
             pressed = []
             for after in PRESSES:
                 time.sleep(max(0, start + after - time.time()))
-                pressed.append(time.time())
-                phone.protocol.press("arrow_right")
+                at = time.time()
+                if phone.protocol.press("arrow_right"):
+                    pressed.append(at)
             time.sleep(max(0, start + WINDOW - time.time()))
+            if phone.over:
+                raise RuntimeError(phone.over)
             end, passed = time.time(), network.passed["down"] - before
             shows = [phone.first(phone.frames, lambda _, shown, keys: keys >= n)
                      for n in range(1, len(pressed) + 1)]
@@ -666,7 +670,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="test only the proxy")
     args = parser.parse_args()
     # So that timeout(1) leaves nothing behind either.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    private_sockets.exit_on_sigterm()
     if args.check:
         return check()
     if not args.binary:

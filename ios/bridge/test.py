@@ -52,40 +52,13 @@ def fixture(projects=False):
         yield dict(env, REX_SERVER=endpoint), api
 
 
-class Bridge:
-    """The phone. With `sync` it keeps a copy, as the app does now. Older apps get everything."""
+class Copy:
+    """What the phone has already, so that the bridge sends only what changed."""
 
-    def __init__(self, binary, env, sync=False):
-        self.process = subprocess.Popen([binary, *["sync"] * sync], env=env, text=True,
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        self.epoch = None
-        self.sync, self.took, self.tasks, self.order, self.rows = sync, 0, {}, [], []
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.process.stdin.close()
-        self.process.wait(timeout=5)
-        assert self.process.returncode == 0
-
-    def send(self, **request):
-        print(json.dumps(request), file=self.process.stdin, flush=True)
-
-    def receive(self, predicate):
-        for line in self.process.stdout:
-            message = self.whole(json.loads(line))
-            if self.took:
-                self.send(op="took", n=self.took)
-            if "tasks" in message:
-                self.epoch = message.get("projects")
-            if predicate(message):
-                return message
-        raise AssertionError("Premature EOF")
+    def __init__(self):
+        self.took, self.tasks, self.order, self.rows = 0, {}, [], []
 
     def whole(self, message):
-        """Fills in what the phone has already."""
-        assert ("n" in message) == (self.sync and ("tasks" in message or "rows" in message)), message
         if "n" not in message:
             return message
         assert message["n"] == self.took + 1
@@ -100,6 +73,40 @@ class Bridge:
             old = {at + i: self.rows[row + i] for at, row, rows in message["same"] for i in range(rows)}
             self.rows = message["rows"] = [old[y] if y in old else next(new) for y in range(count)]
         return message
+
+
+class Bridge:
+    """The phone. With `sync` it keeps a copy, as the app does now. Older apps get everything."""
+
+    def __init__(self, binary, env, sync=False):
+        self.process = subprocess.Popen([binary, *["sync"] * sync], env=env, text=True,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.epoch = None
+        self.sync, self.copy = sync, Copy()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.stdin.close()
+        self.process.wait(timeout=5)
+        assert self.process.returncode == 0
+
+    def send(self, **request):
+        print(json.dumps(request), file=self.process.stdin, flush=True)
+
+    def receive(self, predicate):
+        for line in self.process.stdout:
+            message = json.loads(line)
+            assert ("n" in message) == (self.sync and ("tasks" in message or "rows" in message)), message
+            message = self.copy.whole(message)
+            if self.copy.took:
+                self.send(op="took", n=self.copy.took)
+            if "tasks" in message:
+                self.epoch = message.get("projects")
+            if predicate(message):
+                return message
+        raise AssertionError("Premature EOF")
 
 
 # It asks, takes a line at a time and says what it got.
@@ -302,12 +309,12 @@ def test_slow(binary):
             bridge.send(op="send", target=target, text=loop)
             time.sleep(4)
             for line in bridge.process.stdout:
-                message = bridge.whole(json.loads(line))
+                message = bridge.copy.whole(json.loads(line))
                 sent += "rows" in message
                 if "end-40" in str(message.get("rows")):
                     break
                 # Only now does the phone take what waited in the pipe.
-                bridge.send(op="took", n=bridge.took)
+                bridge.send(op="took", n=bridge.copy.took)
             else:
                 raise AssertionError("no last picture")
             assert sent < 15, sent
