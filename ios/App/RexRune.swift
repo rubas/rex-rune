@@ -40,8 +40,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         WatchLink.shared.activate()
         #if DEBUG && targetEnvironment(simulator)
         if let state = UserDefaults.standard.string(forKey: "drop") {
-            Drops.shared.presented = true
-            if state == "recording" { Recorder.shared.pretend() }
+            if state == "recording" { Recorder.shared.pretend() } else { Drops.shared.presented = true }
             if state == "sent" { Drops.shared.pretend(.sent) }
             if state == "offline" { Drops.shared.pretend(.offline) }
         }
@@ -76,6 +75,7 @@ final class TaskScene: NSObject, UIWindowSceneDelegate {
 
 struct RootView: View {
     @State private var columns: NavigationSplitViewVisibility = .all
+    @Environment(\.scenePhase) private var phase
     @Environment(\.horizontalSizeClass) private var width
     @Bindable var workspace: Workspace
 
@@ -112,6 +112,10 @@ struct RootView: View {
                 .sheet(isPresented: $draft.presented) { NewTask(workspace: workspace, draft: draft) }
         }
         .fullScreenCover(isPresented: $drops.presented) { DropScreen(drops: drops) }
+        // A button can start a recording outside the app. In here he has to see that it still runs.
+        .onChange(of: phase == .active && Recorder.shared.started != nil, initial: true) { _, visible in
+            if visible { drops.presented = true }
+        }
         .alert("Rex Rune", isPresented: Binding(get: { workspace.error != nil },
                                                          set: { if !$0 { workspace.error = nil } })) {
             Button("OK") { workspace.error = nil }
