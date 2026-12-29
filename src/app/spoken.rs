@@ -29,6 +29,8 @@ const KEPT: usize = 32;
 pub(super) const LISTEN: &str = "The voice notes are the MP3 files named above, in that order. Listen to each with {tool}. Follow them directly without transcribing.";
 /// Stands in the empty field that he speaks for.
 pub(super) const STOP: &str = "Space to stop, Esc to discard";
+/// The same for the task of a new agent, which starts once he stops.
+pub(super) const STOP_AND_START: &str = "Space to start the agent, Esc to discard";
 
 #[derive(Deserialize)]
 struct Config {
@@ -323,9 +325,18 @@ impl Workspace {
         };
     }
 
+    /// He ends the recording himself, which also starts the agent if it was a task.
+    fn stop_recording(&mut self, tx: &mut Tx) {
+        let task = matches!(&self.spoken.now, Now::Listens(_, _, About::Task(_)));
+        self.end_recording();
+        if task {
+            self.start_project(false, tx);
+        }
+    }
+
     pub(super) fn switch_recording(&mut self, tx: &mut Tx) {
         match &self.spoken.now {
-            Now::Listens(..) => self.end_recording(),
+            Now::Listens(..) => self.stop_recording(tx),
             Now::Ends(..) => {}
             Now::Quiet => match self.recorded_for() {
                 Some((_, tab)) => self.still_records(&tab),
@@ -523,7 +534,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.switch_recording(tx);
             }
         }
-        Key::Enter if bare && s.records() => s.end_recording(),
+        Key::Enter if bare && s.records() => s.stop_recording(tx),
         // Its recording is still on its way.
         Key::Enter if bare && !matches!(s.spoken.now, Now::Quiet) => {}
         Key::Escape if bare && s.records() => s.drop_recording(),
@@ -624,10 +635,10 @@ pub(super) fn controls<'a>(
         Now::Quiet => (None, None),
     };
     let listens = level.is_some();
-    let label = if listens {
-        "Stop recording"
-    } else {
-        "Record a voice note"
+    let label = match about {
+        _ if !listens => "Record a voice note",
+        About::Task(_) => "Stop recording and start agent",
+        About::Answer { .. } => "Stop recording",
     };
     let button = records.then(|| {
         let keys = if s.offers_voice(about) {

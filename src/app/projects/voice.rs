@@ -96,7 +96,7 @@ impl Workspace {
         tx.focus(TASK, true);
     }
 
-    /// A start while he speaks ends the recording and goes on once it's there.
+    /// A start ends what he still records, and goes on once the recording is there.
     pub(super) fn waits_for_recording(&mut self, another: bool) -> bool {
         let waits = self
             .about_task()

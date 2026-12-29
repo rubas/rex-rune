@@ -167,11 +167,11 @@ fn a_spoken_task_goes_to_the_agent_as_the_recording_itself() {
         _ => false,
     });
     assert!(prepared, "the fetch begins while he speaks");
+    // The end of the recording starts the agent.
     space(&mut rt);
     assert!(!rt.state.records());
     assert_eq!(notes(&rt), 1);
     assert_eq!(rt.state.task_text(), "");
-    press(&mut rt, Key::Enter);
     assert_eq!(upload(&mut rt, &rx[1]), 1);
     let (task, reply) = started(&rx[1]);
     assert_eq!(
@@ -213,11 +213,15 @@ fn a_voice_note_goes_along_with_typed_words_for_any_agent_that_he_tells_what_to_
     // With words in the field, the space bar types.
     rt.ime(rune::Ime::Commit(" ".into()));
     assert!(!rt.state.records());
-    for _ in 0..4 {
-        shortcut(&mut rt);
-    }
-    assert_eq!(notes(&rt), 2);
-    press(&mut rt, Key::Enter);
+    shortcut(&mut rt);
+    shortcut(&mut rt);
+    assert_eq!(upload(&mut rt, &rx[1]), 1);
+    let (_, reply) = started(&rx[1]);
+    reply.send(Err("Fetch failed".into())).unwrap();
+    settle(&mut rt);
+    // What he says after a failed start goes along with what he said before.
+    shortcut(&mut rt);
+    shortcut(&mut rt);
     assert_eq!(upload(&mut rt, &rx[1]), 2);
     let (task, _) = started(&rx[1]);
     assert_eq!(
@@ -227,7 +231,7 @@ fn a_voice_note_goes_along_with_typed_words_for_any_agent_that_he_tells_what_to_
 }
 
 #[test]
-fn enter_and_escape_end_what_he_records_and_the_start_button_waits_for_it() {
+fn escape_drops_what_he_records_and_every_other_end_starts_the_agent() {
     let (mut rt, rx) = speaking(Some(NOTE));
     // From the search, the task gets the keyboard.
     shortcut(&mut rt);
@@ -236,19 +240,28 @@ fn enter_and_escape_end_what_he_records_and_the_start_button_waits_for_it() {
     settle(&mut rt);
     assert!(!rt.state.records() && has(&rt, "project-task"));
     assert_eq!(notes(&rt), 0);
-    space(&mut rt);
-    press(&mut rt, Key::Enter);
-    settle(&mut rt);
-    assert_eq!(notes(&rt), 1);
     assert!(projects_sent(&rx[1]).is_empty());
-    let chip = keys(&rt, "voice-note:").remove(0);
-    click(&mut rt, &chip);
-    settle(&mut rt);
-    assert_eq!(notes(&rt), 0);
-    space(&mut rt);
-    click(&mut rt, "project-start");
-    settle(&mut rt);
-    assert_eq!(upload(&mut rt, &rx[1]), 1);
+    let ends: [fn(&mut Runtime<Workspace>); 5] = [
+        space,
+        shortcut,
+        |rt| press(rt, Key::Enter),
+        |rt| click(rt, "task-voice"),
+        |rt| click(rt, "project-start"),
+    ];
+    for end in ends {
+        shortcut(&mut rt);
+        assert!(rt.state.records());
+        end(&mut rt);
+        settle(&mut rt);
+        assert_eq!(upload(&mut rt, &rx[1]), 1);
+        let (_, reply) = started(&rx[1]);
+        reply.send(Err("Fetch failed".into())).unwrap();
+        settle(&mut rt);
+        let chip = keys(&rt, "voice-note:").remove(0);
+        click(&mut rt, &chip);
+        settle(&mut rt);
+        assert_eq!(notes(&rt), 0);
+    }
 }
 
 #[test]
@@ -257,10 +270,10 @@ fn a_recording_stays_with_its_project_until_its_agent_starts() {
     click(&mut rt, "project:team/search");
     click(&mut rt, "project-task");
     space(&mut rt);
-    // Another project ends it and shows nothing of it.
+    // Another project ends it without a start and shows nothing of it.
     click(&mut rt, "project:team/editor");
     settle(&mut rt);
-    assert!(!rt.state.records());
+    assert!(!rt.state.records() && projects_sent(&rx[1]).is_empty());
     assert_eq!(notes(&rt), 0);
     click(&mut rt, "project:team/search");
     settle(&mut rt);
@@ -295,8 +308,10 @@ fn a_recording_stays_with_its_project_until_its_agent_starts() {
 fn the_chooser_says_who_takes_no_voice_note() {
     let (mut rt, rx) = speaking(None);
     press(&mut rt, Key::Tab);
-    space(&mut rt);
-    space(&mut rt);
+    rt.update(|s, _| {
+        let about = s.about_task().unwrap();
+        s.spoken.keep(about, std::time::Duration::from_secs(7));
+    });
     choose_model(&mut rt, "opus");
     settle(&mut rt);
     let error = "Opus can’t listen to voice notes. Choose another model.";
@@ -316,6 +331,7 @@ fn the_chooser_says_who_takes_no_voice_note() {
     settle(&mut rt);
     assert!(!rt.state.records() && !has(&rt, "task-voice"));
     assert_eq!(notes(&rt), 2);
+    assert!(projects_sent(&rx[1]).is_empty(), "Opus can't listen");
     switch_server(&mut rt, 0);
     let error = "laptop doesn’t accept voice notes. Choose another server.";
     assert_eq!(element_text(&rt, "project-error"), [error]);
