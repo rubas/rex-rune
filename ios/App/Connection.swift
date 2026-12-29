@@ -20,7 +20,7 @@ nonisolated struct Entry: Decodable, Sendable {
     var watching: Bool?
     var since: String?
     var agent, voice: Bool?
-    var works: Bool?
+    var works, spoken: Bool?
 }
 
 /// What an agent waits for, as the desktop's Answer Stack shows it.
@@ -55,15 +55,17 @@ nonisolated struct Snapshot: Decodable, Sendable {
 }
 
 nonisolated enum Event: Decodable, Sendable {
-    case inventory(online: Bool, tasks: [Entry], complete: Bool = true, projects: UInt64? = nil, api: Int = 1)
+    case inventory(online: Bool, tasks: [Entry], complete: Bool = true, projects: UInt64? = nil, api: Int = 1,
+                   drops: Bool = false)
     case file(id: UUID, bytes: Data?)
     case projects(UInt64, Catalog?)
     case started(LaunchResult)
     case frame(Snapshot)
     case paused
     case result(id: String, accepted: Bool, changed: Bool = false)
+    case dropped(UUID)
 
-    private enum Keys: CodingKey { case online, complete, tasks, paused, accepted, id, projects, catalog, data, start, api, file, bytes, changed }
+    private enum Keys: CodingKey { case online, complete, tasks, paused, accepted, id, projects, catalog, data, start, api, file, bytes, changed, dropped, drops }
     init(from decoder: any Decoder) throws {
         let data = try decoder.container(keyedBy: Keys.self)
         if data.contains(.tasks) {
@@ -71,7 +73,8 @@ nonisolated enum Event: Decodable, Sendable {
                               tasks: try data.decode([Entry].self, forKey: .tasks),
                               complete: try data.decode(Bool.self, forKey: .complete),
                               projects: try data.decodeIfPresent(UInt64.self, forKey: .projects),
-                              api: try data.decodeIfPresent(Int.self, forKey: .api) ?? 1)
+                              api: try data.decodeIfPresent(Int.self, forKey: .api) ?? 1,
+                              drops: try data.decodeIfPresent(Bool.self, forKey: .drops) ?? false)
         } else if data.contains(.file) {
             self = .file(id: try data.decode(UUID.self, forKey: .file),
                          bytes: try data.decodeIfPresent(Data.self, forKey: .bytes))
@@ -84,6 +87,8 @@ nonisolated enum Event: Decodable, Sendable {
             self = .result(id: try data.decode(String.self, forKey: .id),
                            accepted: try data.decode(Bool.self, forKey: .accepted),
                            changed: try data.decodeIfPresent(Bool.self, forKey: .changed) ?? false)
+        } else if data.contains(.dropped) {
+            self = .dropped(try data.decode(UUID.self, forKey: .dropped))
         } else if data.contains(.paused) {
             self = .paused
         } else {
@@ -200,7 +205,8 @@ nonisolated struct Connection: Sendable {
     private let transport: any Channel
     private let session: any Channel
 
-    static func connect(to server: Server, identity: NIOSSHPrivateKey) async throws -> Connection {
+    static func connect(to server: Server, identity: NIOSSHPrivateKey,
+                        command: String = "rex-rune-mobile") async throws -> Connection {
         let channel = try await NIOTSConnectionBootstrap(group: group)
             .connectTimeout(.seconds(8))
             .channelInitializer { channel in
@@ -228,7 +234,7 @@ nonisolated struct Connection: Sendable {
                 return promise.futureResult
             }.get()
             try Task.checkCancellation()
-            let command = SSHChannelRequestEvent.ExecRequest(command: "rex-rune-mobile", wantReply: false)
+            let command = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)
             try await session.triggerUserOutboundEvent(command).get()
             return Connection(batches: batches, transport: channel, session: session)
         } catch {

@@ -2,10 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSSupportsLiveActivities</key>
+    <true/>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+    </array>
     <key>NSCameraUsageDescription</key>
     <string>Take photos to send to the agent in your task.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Record voice notes for the agent in your selected task.</string>
+    <string>Rex Rune uses your microphone so you can record voice notes to start a task or talk to an agent in an open task.</string>
     <key>UIApplicationShortcutItems</key>
     <array>
         <dict>

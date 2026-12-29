@@ -20,6 +20,8 @@ struct Terminal: Identifiable, Hashable {
     var voice = false
     /// Whether the agent works, also while its question is open.
     var works = false
+    /// Whether he started it by voice, from the record button.
+    var spoken = false
 
     nonisolated enum State: String, Codable {
         case waiting, ready, running
@@ -28,6 +30,7 @@ struct Terminal: Identifiable, Hashable {
 
 enum Group: String, CaseIterable {
     case waiting = "Needs you"
+    case voice = "Voice notes"
     case pinned = "Pinned"
     case ready = "Ready"
     case running = "Running"
@@ -184,6 +187,12 @@ final class Workspace {
         }
     }
 
+    /// The server that takes voice notes, also right after iOS woke the app in the background.
+    private(set) var dropServer: Server? {
+        get { servers.first { $0.id.uuidString == defaults.string(forKey: "dropServer") } }
+        set { defaults.set(newValue?.id.uuidString, forKey: "dropServer") }
+    }
+
     func resume() {
         if composer.unreadable {
             composer.restore()
@@ -197,7 +206,7 @@ final class Workspace {
         disconnect()
         guard !servers.isEmpty else { return }
         let key: NIOSSHPrivateKey
-        do { key = try Identity.load() } catch {
+        do { key = try Identity.terminals.load() } catch {
             self.error = Identity.message(for: error)
             return
         }
@@ -237,9 +246,13 @@ final class Workspace {
         switch event {
         case .file(let id, let bytes):
             reads.removeValue(forKey: id)?.resume(returning: bytes)
-        case .inventory(let online, let tasks, let complete, let epoch, let version):
+        case .inventory(let online, let tasks, let complete, let epoch, let version, let drops):
             defer { if toShow?.id != shown { show() } }
             api[server.id] = version
+            if drops, dropServer != server {
+                dropServer = server
+                Task { await Drops.shared.flush() }
+            }
             let selectedServerChanged = composer.capability(online ? epoch : nil, for: server.id)
             guard online else {
                 status[server.id] = .offline
@@ -258,7 +271,8 @@ final class Workspace {
                          topic: entry.topic, state: entry.state, parent: entry.parent.map(identity),
                          question: entry.question, watching: entry.watching == true,
                          since: entry.since.flatMap { try? Date($0, strategy: .iso8601) },
-                         agent: entry.agent == true, voice: entry.voice == true, works: entry.works == true)
+                         agent: entry.agent == true, voice: entry.voice == true, works: entry.works == true,
+                         spoken: entry.spoken == true)
             }
             // Each server keeps its place, or the list would change its order with every update.
             let later = servers.drop { $0.id != server.id }.dropFirst().map(\.id)
@@ -294,6 +308,7 @@ final class Workspace {
                 frame = snapshot
                 resizing = false
             }
+        case .dropped: break
         case .paused:
             if selected?.server == server.id { frame = nil }
         case .result(let block, let accepted, let changed):
@@ -438,12 +453,17 @@ final class Workspace {
 
     /// Everything that waits for an answer, in the order of the list.
     var asking: [Terminal] {
-        families(in: .waiting).flatMap { [$0.root] + $0.children }.filter { waits($0) && $0.question != nil }
+        askers.filter { waits($0) && $0.question != nil }
+    }
+
+    /// The groups that can hold a question.
+    private var askers: [Terminal] {
+        [Group.waiting, .voice].flatMap { families(in: $0) }.flatMap { [$0.root] + $0.children }
     }
 
     /// The questions before and after a task, round from the last to the first.
     func questions(around item: Terminal) -> (previous: Terminal, next: Terminal)? {
-        let list = families(in: .waiting).flatMap { [$0.root] + $0.children }
+        let list = askers
         let start = list.firstIndex { $0.id == item.id } ?? list.endIndex
         let others = (list[start...] + list[..<start]).filter {
             $0.id != item.id && waits($0) && $0.question != nil
@@ -505,7 +525,7 @@ final class Workspace {
 
     /// The tasks one tap away from an open terminal.
     var switcher: [Terminal] {
-        let near = [Group.waiting, .pinned, .ready].flatMap { families(in: $0) }.flatMap { family in
+        let near = [Group.waiting, .voice, .pinned, .ready].flatMap { families(in: $0) }.flatMap { family in
             [family.root] + family.children.filter(stays)
         }
         return near + terminals.filter { item in item.id == selection && !near.contains { $0.id == item.id } }
@@ -565,9 +585,11 @@ final class Workspace {
     private func group(for family: Family) -> Group {
         let all = [family.root] + family.children
         if snoozes[family.root.id] != nil { return .snoozed }
+        let pinned = all.contains { pins.contains($0.id) }
+        if family.root.spoken && !pinned { return .voice }
         // On a phone a pin never hides that something waits.
         if all.contains(where: stays) { return .waiting }
-        if all.contains(where: { pins.contains($0.id) }) { return .pinned }
+        if pinned { return .pinned }
         switch family.root.state {
         // He answered, and the agent hasn't said yet that it goes on.
         case .waiting: return .running

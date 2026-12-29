@@ -215,6 +215,50 @@ def test_agent(binary):
         assert size() == before, "nobody reads"
 
 
+def test_drop(binary):
+    """The key for voice notes hands in a recording and can do nothing else."""
+    with fixture() as (env, api):
+        home = Path(env["HOME"])
+        config = home / "CONFIG_HOME/rex-rune/drop.json"
+        note = dict(drop="0A1B2C3D-0000-4000-8000-000000000001", at="2026-12-29T08:00:00Z",
+                    files=dict(audio=base64.b64encode(b"\0\0\0\x18ftypM4A").decode(), photos=[]))
+
+        def hand_in(line, *args, **more):
+            done = subprocess.run([binary, *args], env=dict(env, **more), input=json.dumps(line) + "\n",
+                                  text=True, capture_output=True, timeout=10)
+            return [json.loads(answer) for answer in done.stdout.splitlines()], done.returncode
+
+        def flagged():
+            with Bridge(binary, env) as bridge:
+                return bridge.receive(lambda m: "online" in m)["drops"]
+
+        assert not flagged()
+        answers, code = hand_in(note, "drop")
+        assert not answers and code != 0, "without a command the phone keeps it"
+        config.parent.mkdir()
+        taker = home / "taker"
+        taker.write_text('#!/bin/sh\n[ -e "$HOME/ready" ] || exit 1\necho "$1" >> "$HOME/taken"\n')
+        taker.chmod(0o755)
+        config.write_text(json.dumps(dict(command=[str(taker)])))
+        assert flagged()
+        answers, code = hand_in(note, "drop")
+        assert not answers and code != 0, "the command failed, so the phone keeps it"
+        (home / "ready").touch()
+        for args, more in [(["drop"], {}), ([], dict(SSH_ORIGINAL_COMMAND="rex-rune-mobile drop")),
+                           (["drop"], dict(SSH_ORIGINAL_COMMAND="rex-rune-mobile"))]:
+            answers, code = hand_in(note, *args, **more)
+            assert answers == [{"dropped": note["drop"]}] and code == 0, answers
+        folder, = (home / "taken").read_text().splitlines()
+        assert Path(folder, "note.m4a").read_bytes()[4:8] == b"ftyp"
+        for line in (dict(op="projects", epoch=1), dict(op="show", id=None), dict(note, drop="../" * 12),
+                     dict(note, files=dict(audio=base64.b64encode(b"#!/bin/sh").decode(), photos=[]))):
+            answers, code = hand_in(line if "drop" not in line or ".." in line["drop"]
+                                    else dict(line, drop=line["drop"][:-1] + "2"), "drop")
+            assert not answers and code != 0, line
+        assert len((home / "taken").read_text().splitlines()) == 1
+        assert len(api("session.list")["sessions"]) == 2
+
+
 def test(binary):
     with fixture(True) as (env, api):
         with Bridge(binary, env) as bridge:
@@ -296,4 +340,5 @@ def test(binary):
 if __name__ == "__main__":
     test(sys.argv[1])
     test_agent(sys.argv[1])
+    test_drop(sys.argv[1])
     print("Passed")

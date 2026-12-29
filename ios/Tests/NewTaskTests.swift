@@ -95,11 +95,11 @@ struct NewTaskTests {
         draft.hosts = [.init(id: host, name: "studio")]
         draft.compose(from: nil)
         let old = Data(#"{"online":true,"complete":true,"tasks":[]}"#.utf8)
-        guard case let .inventory(_, _, _, epoch, api) = try JSONDecoder().decode(Event.self, from: old) else {
+        guard case let .inventory(_, _, _, epoch, api, drops) = try JSONDecoder().decode(Event.self, from: old) else {
             Issue.record("Missing inventory")
             return
         }
-        #expect(api == 1)
+        #expect(api == 1 && !drops)
         draft.capability(epoch, for: host)
         #expect(draft.read(host) == nil)
         draft.capability(1, for: host)

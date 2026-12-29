@@ -106,6 +106,25 @@ impl Files {
     }
 }
 
+impl Files {
+    /// For a drop, under names that its command knows.
+    pub fn keep(&self, folder: &Path) -> Result<()> {
+        if let Some(audio) = &self.audio {
+            let path = save(folder, audio, "note-", ".m4a", |b| {
+                b.get(4..8) == Some(b"ftyp")
+            })?;
+            std::fs::rename(path, folder.join("note.m4a"))?;
+        }
+        for (i, photo) in self.photos.iter().enumerate() {
+            let path = save(folder, photo, "photo-", ".jpg", |b| {
+                b.starts_with(&[0xff, 0xd8, 0xff])
+            })?;
+            std::fs::rename(path, folder.join(format!("photo-{}.jpg", i + 1)))?;
+        }
+        Ok(())
+    }
+}
+
 fn save(
     folder: &Path,
     data: &str,

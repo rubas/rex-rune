@@ -161,7 +161,8 @@ struct TaskLayout<'a> {
     delegate: bool,
     /// A child that waits for the person, with its question under its name.
     asks: bool,
-    pinned: bool,
+    /// Its group holds tabs in any state, so the row says itself that it needs the person.
+    mixed: bool,
     now: Instant,
     selected: bool,
 }
@@ -200,7 +201,7 @@ impl<'a> TaskLayout<'a> {
             },
             delegate,
             asks,
-            pinned: section == Group::Pinned,
+            mixed: matches!(section, Group::Pinned | Group::Voice),
             now,
             selected,
         }
@@ -270,6 +271,8 @@ fn jump_hint(s: &Workspace, n: usize) -> Option<String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Pinned,
+    /// What he started by voice ([`Facts::voice`](rex_rune::connection::activity::Facts::voice)).
+    Voice,
     Activity(Section),
 }
 
@@ -277,6 +280,7 @@ impl Group {
     fn label(self) -> &'static str {
         match self {
             Self::Pinned => "Pinned",
+            Self::Voice => "Voice notes",
             Self::Activity(section) => section.label(),
         }
     }
@@ -285,6 +289,7 @@ impl Group {
 pub fn key(section: Group) -> &'static str {
     match section {
         Group::Pinned => "pinned",
+        Group::Voice => "voice",
         Group::Activity(Section::NeedsYou) => "needs-you",
         Group::Activity(Section::Ready) => "ready",
         Group::Activity(Section::Running) => "running",
@@ -466,7 +471,7 @@ pub fn at_foot(section: Group) -> bool {
 fn compactable(section: Group) -> bool {
     matches!(
         section,
-        Group::Pinned | Group::Activity(Section::NeedsYou | Section::Ready)
+        Group::Pinned | Group::Voice | Group::Activity(Section::NeedsYou | Section::Ready)
     )
 }
 
@@ -474,6 +479,7 @@ fn unfolded(s: &Workspace, section: Group) -> bool {
     let set = &s.settings;
     match section {
         Group::Pinned => set.pinned_expanded,
+        Group::Voice => !set.voice_folded,
         Group::Activity(Section::NeedsYou) => !set.needs_you_folded,
         Group::Activity(Section::Ready) => !set.ready_folded,
         Group::Activity(Section::Running) => set.running_open,
@@ -489,7 +495,7 @@ fn group_header(section: Group, open: bool, count: Option<usize>, stays: bool) -
     let l = list_inks();
     let rest = match section {
         Group::Activity(Section::NeedsYou) => l.amber,
-        Group::Pinned | Group::Activity(Section::Ready) => l.sec,
+        Group::Pinned | Group::Voice | Group::Activity(Section::Ready) => l.sec,
         Group::Activity(
             Section::Running | Section::Tools | Section::Watching | Section::Snoozed,
         ) => l.muted,
@@ -516,6 +522,7 @@ fn group_header(section: Group, open: bool, count: Option<usize>, stays: bool) -
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             let flag = match section {
                 Group::Pinned => &mut s.settings.pinned_expanded,
+                Group::Voice => &mut s.settings.voice_folded,
                 Group::Activity(Section::NeedsYou) => &mut s.settings.needs_you_folded,
                 Group::Activity(Section::Ready) => &mut s.settings.ready_folded,
                 Group::Activity(Section::Running) => &mut s.settings.running_open,
@@ -721,7 +728,7 @@ fn terminal_row(
     }
     // The section can be the family's, for a question of a child.
     let needs_you = !layout.delegate && Section::of(t, false) == Section::NeedsYou;
-    if layout.asks || layout.pinned && needs_you {
+    if layout.asks || layout.mixed && needs_you {
         line = line.child(
             el().key(format!("terminal-attention:{id}"))
                 .size(6., 6.)
@@ -1213,7 +1220,7 @@ impl Workspace {
             .into_iter()
             .map(|(section, rows)| (Group::Activity(section), rows))
             .collect();
-        if !self.by_state() || self.settings.pinned_tabs.is_empty() {
+        if !self.by_state() {
             return sections;
         }
         let awake = |section: &Group| *section != Group::Activity(Section::Snoozed);
@@ -1229,19 +1236,32 @@ impl Workspace {
                 order[root] = Some(order[root].map_or(index, |other| index.min(other)));
             }
         }
-        let mut order = roots.into_iter().map(|root| order[root]);
+        let mut places = roots
+            .iter()
+            .map(|&root| (order[root], rows[root].terminal.facts.voice))
+            .collect::<Vec<_>>()
+            .into_iter();
         let mut pinned = Vec::new();
+        let mut voice = Vec::new();
         for (_, rows) in sections.iter_mut().filter(|(section, _)| awake(section)) {
             for listed in std::mem::take(rows) {
-                match order.next().flatten() {
-                    Some(index) => pinned.push((index, listed)),
-                    None => rows.push(listed),
+                match places.next() {
+                    Some((Some(index), _)) => pinned.push((index, listed)),
+                    Some((None, true)) => voice.push(listed),
+                    _ => rows.push(listed),
                 }
             }
         }
+        sections.retain(|(_, rows)| !rows.is_empty());
+        if !voice.is_empty() {
+            let after = sections
+                .iter()
+                .take_while(|(section, _)| *section == Group::Activity(Section::NeedsYou))
+                .count();
+            sections.insert(after, (Group::Voice, voice));
+        }
         if !pinned.is_empty() {
             pinned.sort_by_key(|(i, _)| *i);
-            sections.retain(|(_, rows)| !rows.is_empty());
             sections.insert(
                 0,
                 (

@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: dev.rubas
   deploymentTarget:
     iOS: "27.0"
+    watchOS: "26.0"
 settings:
   base:
     CURRENT_PROJECT_VERSION: 1
@@ -33,8 +34,10 @@ targets:
   RexRune:
     type: application
     platform: iOS
-    sources: [App]
+    sources: [App, Shared]
     dependencies:
+      - target: RexRuneWidgets
+      - target: RexRuneWatch
       - package: swift-nio
         product: NIOCore
       - package: swift-nio-ssh
@@ -46,6 +49,71 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: dev.rubas.rex-rune.ios
+  RexRuneWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widgets
+      - path: Shared
+        excludes: [Recorder.swift]
+    info:
+      path: Generated/Widgets.plist
+      properties:
+        CFBundleDisplayName: Rex Rune
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        PRODUCT_BUNDLE_IDENTIFIER: dev.rubas.rex-rune.ios.widgets
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGETS
+  RexRuneWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - Watch
+      - path: Shared
+        includes: [Recorder.swift, DropText.swift, Always.swift]
+    dependencies:
+      - target: RexRuneWatchWidgets
+    info:
+      path: Generated/Watch.plist
+      properties:
+        CFBundleDisplayName: Rex Rune
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: dev.rubas.rex-rune.ios
+        WKBackgroundModes: [audio]
+        NSMicrophoneUsageDescription: Rex Rune uses your microphone so you can record voice notes to start a task or talk to an agent in an open task.
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.rubas.rex-rune.record
+            CFBundleURLSchemes: [rex-rune-record]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "4"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.rubas.rex-rune.ios.watchkitapp
+  RexRuneWatchWidgets:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - WatchWidgets
+      - path: Shared
+        includes: [Always.swift]
+    info:
+      path: Generated/WatchWidgets.plist
+      properties:
+        CFBundleDisplayName: Rex Rune
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "4"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.rubas.rex-rune.ios.watchkitapp.widgets
   RexRuneTests:
     type: bundle.unit-test
     platform: iOS
