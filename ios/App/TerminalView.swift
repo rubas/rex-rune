@@ -222,10 +222,12 @@ private struct Away: View {
     let status: Workspace.Status?
 
     var body: some View {
+        // The server can be back before its picture is.
+        let down = status?.isDown == true ? status : nil
         Button { workspace.connect() } label: {
             HStack(spacing: 6) {
-                if status == .reconnecting { ProgressView().controlSize(.mini) } else { Image(systemName: "wifi.slash") }
-                Text(status?.rawValue ?? "")
+                if down == nil { ProgressView().controlSize(.mini) } else { Image(systemName: "wifi.slash") }
+                Text((down ?? .reconnecting).rawValue)
             }
             .font(.footnote.weight(.semibold))
             .foregroundStyle(Color.strong)

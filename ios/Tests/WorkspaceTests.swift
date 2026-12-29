@@ -284,6 +284,10 @@ struct WorkspaceTests {
         workspace.handle(.inventory(online: true, tasks: [entry], api: 4), from: host)
         #expect(workspace.pending.isEmpty && workspace.error != nil)
         #expect(workspace.drafts[item.id] == "Go on")
+        // The old picture still shows the agent.
+        workspace.error = nil
+        workspace.reply(to: workspace.terminals[0])
+        #expect(workspace.pending.isEmpty && workspace.error != nil)
     }
 
     @Test func anOlderBridgeNeverGetsAReplyTwice() {

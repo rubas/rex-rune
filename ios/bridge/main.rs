@@ -540,6 +540,7 @@ fn serve(
             let (now, connecting) = {
                 let m = host.model.lock().expect("host");
                 let complete = !m.activity_reading
+                    && !m.names_reading
                     && (m.activity_incomplete
                         || m.sessions
                             .iter()

@@ -49,7 +49,6 @@ final class Workspace {
         didSet {
             if selection != oldValue {
                 opening = nil
-                awaiting.removeAll()
                 held = nil
                 if selection == nil { full = false }
                 show()
@@ -112,10 +111,12 @@ final class Workspace {
     var pending: [Terminal.ID: Request] = [:]
     /// The replies that go out once the bridge knows their terminals.
     @ObservationIgnored private var unsent: Set<Terminal.ID> = []
-    /// The terminals that the bridges found on their connections.
-    @ObservationIgnored private var known: [UUID: Set<Terminal.ID>] = [:]
+    /// The terminals that the bridges found on their connections, and whether that's all of them.
+    @ObservationIgnored private var known: [UUID: (ids: Set<Terminal.ID>, complete: Bool)] = [:]
     /// Whether the picture is from an earlier connection. The next one can use its numbers again.
     private(set) var stale = false
+    /// Whether an agent had the terminal in that picture.
+    @ObservationIgnored private var staleAgent = false
     @ObservationIgnored private var lines: [UUID: Line] = [:]
     @ObservationIgnored private var paths: Task<Void, Never>?
     @ObservationIgnored private var resting: Task<Void, Never>?
@@ -222,10 +223,16 @@ final class Workspace {
         stay = .invalid
     }
 
+    /// The picture stays, but it says nothing about what the terminal shows by now.
+    private func retire() {
+        if !stale { staleAgent = selected?.agent == true }
+        stale = true
+    }
+
     private func lost(_ server: UUID) {
         composer.capability(nil, for: server)
         known[server] = nil
-        if selected?.server == server { stale = true }
+        if selected?.server == server { retire() }
         if status[server]?.isDown != true, status[server] != .connecting { status[server] = .reconnecting }
         // A bridge without tickets could type them twice.
         for (id, request) in pending where id.hasPrefix(server.uuidString) {
@@ -351,16 +358,18 @@ final class Workspace {
     }
 
     /// Sends the replies that have no answer yet, once the bridge knows their terminals.
-    private func sendAgain(on server: UUID, complete: Bool) {
+    private func sendAgain(on server: UUID) {
+        guard let known = known[server] else { return }
         for id in unsent where id.hasPrefix(server.uuidString) {
             guard let request = pending[id] else { continue }
-            // The bridge finds out last which terminals have an agent.
-            let agent = terminals.first { $0.id == id }?.agent
-            if remembers(server), known[server]?.contains(id) == true,
-               request.agent == nil || request.agent == agent {
+            // The bridge finds a terminal before it knows its agent and its question.
+            let item = terminals.first { $0.id == id }
+            if remembers(server), known.ids.contains(id),
+               request.agent == nil || request.agent == item?.agent,
+               request.question == nil || request.question == item?.question {
                 unsent.remove(id)
                 lines[server]?.link?.send(request)
-            } else if complete {
+            } else if known.complete {
                 unsent.remove(id)
                 pending[id] = nil
                 error = "Check the terminal before sending again."
@@ -387,7 +396,7 @@ final class Workspace {
                 arriving.remove(server.id)
                 known[server.id] = nil
                 awaiting.insert(server.id)
-                if selected?.server == server.id { stale = true }
+                if selected?.server == server.id { retire() }
                 return
             }
             let previous = selected
@@ -404,7 +413,7 @@ final class Workspace {
                          spoken: entry.spoken == true)
             }
             let ids = Set(list.map(\.id))
-            known[server.id] = ids
+            known[server.id] = (ids, complete)
             // After a lost connection the bridge finds the tasks again one by one.
             if !complete {
                 list += terminals.filter { $0.server == server.id && !ids.contains($0.id) }
@@ -416,7 +425,7 @@ final class Workspace {
             terminals.removeAll { $0.server == server.id }
             terminals.insert(contentsOf: list, at: terminals.firstIndex { $0.server.map(later.contains) == true }
                              ?? terminals.endIndex)
-            sendAgain(on: server.id, complete: complete)
+            sendAgain(on: server.id)
             if openStartedTask() { return }
             if wide || !arriving.isEmpty { arrive() }
             if complete { arriving.remove(server.id) }
@@ -447,7 +456,7 @@ final class Workspace {
             }
         case .dropped, .pong: break
         case .paused:
-            if selected?.server == server.id, status[server.id] == .online { frame = nil }
+            if selected?.server == server.id { retire() }
         case .result(let block, let accepted, let changed, let ticket):
             let id = identity(block)
             guard let request = pending[id], request.ticket == ticket else {
@@ -661,7 +670,7 @@ final class Workspace {
             request.ticket = UUID()
             if question == nil {
                 request.id = item.block
-                request.agent = item.agent
+                request.agent = stale ? staleAgent : item.agent
             }
         }
         guard let line = request.line else {
@@ -674,7 +683,7 @@ final class Workspace {
             return
         }
         unsent.insert(item.id)
-        sendAgain(on: server, complete: false)
+        sendAgain(on: server)
         Task {
             try? await Task.sleep(for: Self.patience)
             guard pending[item.id]?.ticket == ticket else { return }
