@@ -55,8 +55,8 @@ def fixture(projects=False):
 class Bridge:
     """The phone. With `sync` it keeps a copy, as the app does now. Older apps get everything."""
 
-    def __init__(self, binary, env, sync=False):
-        self.process = subprocess.Popen([binary, *["sync"] * sync], env=env, text=True,
+    def __init__(self, binary, env, sync=False, device=None):
+        self.process = subprocess.Popen([binary, *["sync"] * sync, *[device] * bool(device)], env=env, text=True,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.epoch = None
         self.sync, self.took, self.tasks, self.order, self.rows = sync, 0, {}, [], []
@@ -286,6 +286,56 @@ def test_drop(binary):
         assert len(api("session.list")["sessions"]) == 2
 
 
+def test_lost(binary):
+    """The phone comes back while its last connection still hangs on."""
+    phone, other = (f"0A1B2C3D-0000-4000-8000-00000000000{n}" for n in (1, 2))
+    with fixture() as (env, api):
+        with Bridge(binary, env, True, other) as stays:
+            tasks = stays.receive(lambda m: len(m.get("tasks", [])) == 2)["tasks"]
+            block, session = tasks[0]["id"], tasks[0]["session"]
+
+            def size():
+                found = api("com.superlogical.terminal.size", session_id=session, block_id=block, args={})
+                return found["columns"], found["rows"]
+
+            before = size()
+            lost = Bridge(binary, env, True, phone)
+            lost.receive(lambda m: len(m.get("tasks", [])) == 2)
+            lost.send(op="show", id=block, cols=50, rows=20)
+            target = lost.receive(lambda m: m.get("cols") == 50)["target"]
+            line = dict(op="send", text="echo $((137 * 43)) >> count",
+                        ticket="0a1b2c3d-0000-4000-8000-000000000003")
+            lost.send(**line, target=target)
+            answer = lost.receive(lambda m: "accepted" in m)
+            assert answer["accepted"] and answer["ticket"] == line["ticket"]
+            start = time.monotonic()
+            with Bridge(binary, env, True, phone) as bridge:
+                bridge.receive(lambda m: len(m.get("tasks", [])) == 2)
+                took = time.monotonic() - start
+                assert lost.process.wait(timeout=1) == 0 and took < 2, took
+                lost.process.stdin.close()
+                # The new connection has other numbers for the same terminal.
+                bridge.send(**line, id=block, agent=False)
+                assert bridge.receive(lambda m: "accepted" in m)["accepted"], "it knows the answer"
+                bridge.send(**dict(line, ticket=line["ticket"][:-1] + "4"), id=block, agent=True)
+                assert not bridge.receive(lambda m: "accepted" in m)["accepted"], "the agent is gone"
+                bridge.send(**dict(line, ticket=line["ticket"][:-1] + "5"), id=block, agent=False)
+                assert bridge.receive(lambda m: "accepted" in m)["accepted"]
+                bridge.send(op="ping")
+                assert bridge.receive(lambda m: "pong" in m)
+                bridge.send(op="show", id=block, cols=50, rows=20)
+                bridge.receive(lambda m: m.get("cols") == 50)
+            assert size() == before
+            deadline = time.monotonic() + 5
+            count = Path(env["HOME"], "Atlas/count")
+            while not count.exists() or len(count.read_text().split()) < 2:
+                assert time.monotonic() < deadline
+                time.sleep(.02)
+            time.sleep(.3)
+            assert count.read_text().split() == ["5891"] * 2, "the first and the last"
+            assert stays.process.poll() is None, "another phone stays"
+
+
 def test_slow(binary):
     """A phone that takes nothing for a while gets the newest picture next, not all of them."""
     with fixture() as (env, api):
@@ -395,5 +445,6 @@ if __name__ == "__main__":
         test(sys.argv[1], sync)
         test_agent(sys.argv[1], sync)
     test_slow(sys.argv[1])
+    test_lost(sys.argv[1])
     test_drop(sys.argv[1])
     print("Passed")
