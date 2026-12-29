@@ -115,7 +115,7 @@ private struct Sends<Content: View>: View {
 
     var body: some View {
         if context.state.stage == .recording {
-            Button(intent: SendIntent()) { content }.buttonStyle(.plain)
+            Button(intent: SendIntent()) { content }.buttonStyle(.plain).accessibilityHint(DropText.send)
         } else {
             content
         }
