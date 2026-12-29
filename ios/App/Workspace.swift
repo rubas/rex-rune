@@ -238,7 +238,9 @@ final class Workspace {
                     link.read()
                     for try await batch in link.batches {
                         guard generation == self.generation else { return }
-                        for event in batch { handle(event, from: server) }
+                        for event in batch.events { handle(event, from: server) }
+                        // The bridge sends the next changes once these are on the screen.
+                        if let took = batch.took { link.send(Request(op: .took, n: took)) }
                         link.read()
                     }
                 } catch {
