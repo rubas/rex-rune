@@ -116,9 +116,11 @@ Your watch hands recordings to your iPhone, which sends voice notes on to your s
 
 Put `drop.json` beside the server's `voice.json`, in Rex Rune's settings
 folder. Its `command` starts the agent. The bridge calls it with one more
-argument, the folder that holds the recording as `note.m4a` and the time as
-`at`. The phone keeps the recording until the command exits with 0, so it has
-to return within seconds. Without the file the app sends the server nothing.
+argument, the folder that holds the recording as `note.m4a`. The phone keeps
+the recording until the command exits with 0, so it has to return within
+seconds. Without the file the app sends the server nothing. The app discards a
+recording that reaches 15 minutes, as somebody forgot it or pressed the button
+by accident.
 
 ```json
 { "command": ["/usr/local/bin/my-voice-notes"] }
@@ -129,10 +131,11 @@ A task gets into the group when its agent reports the status record
 
 The key of the terminals needs an unlocked device. For notes from a locked
 iPhone, authorize the second key that Servers shows. Give it this command,
-which takes one recording and shows no terminal.
+which takes one recording and shows no terminal. `REX_SERVER=none` keeps an
+older bridge, which ignores `drop`, from opening the terminals with this key.
 
 ```text
-from="DEVICE_ADDRESS",restrict,command="exec $HOME/.local/bin/rex-rune-mobile drop" ecdsa-sha2-nistp256 DEVICE_NOTES_KEY
+from="DEVICE_ADDRESS",restrict,command="REX_SERVER=none exec $HOME/.local/bin/rex-rune-mobile drop" ecdsa-sha2-nistp256 DEVICE_NOTES_KEY
 ```
 
 Anyone who holds the locked phone can then give your agents a task. After a

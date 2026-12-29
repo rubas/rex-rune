@@ -219,7 +219,7 @@ private struct TaskRow: View {
                         .font(nested ? .subheadline.weight(.medium) : .callout.weight(.semibold))
                         .foregroundStyle(Color.strong)
                         .lineLimit(1)
-                    if nested && question != nil || item.spoken && workspace.waits(item) {
+                    if nested || item.spoken, workspace.waits(item) {
                         Circle().fill(Color.attention).frame(width: 7, height: 7)
                             .accessibilityLabel("Needs you")
                     }

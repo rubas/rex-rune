@@ -249,7 +249,7 @@ def test_drop(binary):
         with ThreadPoolExecutor() as pool:
             tries = [pool.submit(hand_in, note, *args, **more) for args, more in [
                 (["drop"], {}), ([], dict(SSH_ORIGINAL_COMMAND="rex-rune-mobile drop")),
-                (["drop"], dict(SSH_ORIGINAL_COMMAND="rex-rune-mobile"))]]
+                (["drop"], dict(SSH_ORIGINAL_COMMAND="rex-rune-mobile", REX_SERVER="none"))]]
         for answers, code in map(Future.result, tries):
             assert answers == [{"dropped": note["drop"]}] and code == 0, answers
         folder, = (home / "taken").read_text().splitlines()

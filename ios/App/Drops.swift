@@ -26,6 +26,7 @@ final class Drops {
 
     init() {
         recorder.interrupted = { [weak self] in Task { await self?.finish() } }
+        recorder.forgotten = { [weak self] in Task { await self?.cancel() } }
     }
 
     func begin() async throws {
@@ -105,7 +106,8 @@ final class Drops {
         let link = try await Connection.connect(to: server, identity: key, command: "rex-rune-mobile drop")
         defer { link.disconnect() }
         let deadline = Task {
-            try await Task.sleep(for: .seconds(25))
+            // In the background iOS stops it after about 30 seconds, and it starts over later.
+            try await Task.sleep(for: .seconds(25 + line.count / 50_000))
             link.disconnect()
         }
         defer { deadline.cancel() }

@@ -129,7 +129,7 @@ impl Workspace {
         let window = self.tab_window(target)?;
         let facts = tab_facts(model, window);
         // Its own group keeps a task that he started by voice.
-        if facts.voice {
+        if facts.voice && self.by_state() {
             return None;
         }
         let left = facts.rest.and_then(|rest| rest.left);

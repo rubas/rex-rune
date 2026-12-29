@@ -249,9 +249,10 @@ final class Workspace {
         case .inventory(let online, let tasks, let complete, let epoch, let version, let drops):
             defer { if toShow?.id != shown { show() } }
             api[server.id] = version
+            let took = dropServer == server && status[server.id] == .online
             if drops, dropServer == nil { dropServer = server }
             if !drops, dropServer == server { dropServer = nil }
-            if dropServer == server, status[server.id] != .online { Task { await Drops.shared.flush() } }
+            if dropServer == server, !took { Task { await Drops.shared.flush() } }
             let selectedServerChanged = composer.capability(online ? epoch : nil, for: server.id)
             guard online else {
                 status[server.id] = .offline

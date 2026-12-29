@@ -13,6 +13,8 @@ final class Recorder {
     private(set) var levels: [CGFloat] = []
     /// Gets each recording that ended because of a call or another app.
     @ObservationIgnored var interrupted: (() -> Void)?
+    /// Says that a recording went on for so long that it got discarded.
+    @ObservationIgnored var forgotten: (() -> Void)?
     @ObservationIgnored private var mic: AVAudioRecorder?
     @ObservationIgnored private var meter: Task<Void, Never>?
     @ObservationIgnored private var observer: (any NSObjectProtocol)?
@@ -62,8 +64,12 @@ final class Recorder {
 
     private func measure() {
         guard let mic else { return }
-        // The bridge takes about 25 minutes at most, and he may have forgotten it.
-        if mic.currentTime > 15 * 60 { interrupted?() }
+        // Nobody talks to an agent for that long. He pressed the button by accident or forgot it, so nothing goes out.
+        if mic.currentTime > 15 * 60 {
+            cancel()
+            forgotten?()
+            return
+        }
         mic.updateMeters()
         // Speech lies between about -50 and -10 dB.
         let level = CGFloat((mic.averagePower(forChannel: 0) + 50) / 40)
@@ -71,7 +77,7 @@ final class Recorder {
     }
 
     /// The finished recording, or nothing if it was only a slip of the finger.
-    func stop() -> URL? {
+    func stop(discarding: Bool = false) -> URL? {
         guard let mic else { return nil }
         let length = mic.currentTime
         // Sorted by name, the oldest comes first. The server knows a note by its id.
@@ -84,7 +90,7 @@ final class Recorder {
         observer.map(NotificationCenter.default.removeObserver)
         observer = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        guard length >= 0.5 else {
+        guard length >= 0.5, !discarding else {
             try? FileManager.default.removeItem(at: mic.url)
             return nil
         }
@@ -92,9 +98,7 @@ final class Recorder {
         return url
     }
 
-    func cancel() {
-        if let url = stop() { try? FileManager.default.removeItem(at: url) }
-    }
+    func cancel() { _ = stop(discarding: true) }
 
     #if DEBUG && targetEnvironment(simulator)
     /// Fills the screen for a screenshot, without a microphone.
