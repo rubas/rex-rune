@@ -474,13 +474,20 @@ impl Workspace {
         }
         self.hosts[index].pane_results = results;
         self.wake_snoozed(index, waking);
+        let on_screen = self.row_on_screen();
+        if self.terminal_list.read_here != on_screen {
+            self.terminal_list.read_here = None;
+        }
         for (key, (state, seen, latch, quiet)) in &now {
             if *latch {
                 self.unseen_done.insert(key.clone());
             }
             let runs = matches!(state, ProgramState::Working | ProgramState::Blocked);
             if *seen {
-                self.unseen_done.remove(key);
+                if self.unseen_done.remove(key) {
+                    self.terminal_list.read_here =
+                        (on_screen.clone()).filter(|row| row.host == key.0 && row.window == key.1);
+                }
                 self.covered_done.remove(key);
             } else if runs {
                 if self.unseen_done.remove(key) {

@@ -20,12 +20,16 @@ impl Workspace {
     pub(in crate::app) fn poll_terminal_list(&mut self, now: Instant) -> (bool, Option<Duration>) {
         if !self.by_state() && !self.focus_rail_active() {
             self.terminal_list.running_hold_ends = None;
+            self.terminal_list.still = None;
             return (false, None);
         }
         let held = self
             .terminal_list
             .running_hold_ends
             .is_some_and(|end| end <= now);
+        let still = &mut self.terminal_list.still;
+        let settled = still.take_if(|still| still.until <= now).is_some();
+        let held = held || settled;
         if held {
             // A terminal left Running with no host event to say so: an open find field keeps
             // the keyboard's row, as it does when a host wakes.
@@ -37,7 +41,12 @@ impl Workspace {
             .filter_map(|t| Some(t.run.stopped? + RUNNING_HOLD))
             .filter(|end| *end > now)
             .min();
-        let next = self.terminal_list.running_hold_ends.map(|end| end - now);
+        let still = self.terminal_list.still.as_ref().map(|still| still.until);
+        let next = [self.terminal_list.running_hold_ends, still]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|end| end - now);
         (held, next)
     }
 

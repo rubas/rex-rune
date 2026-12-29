@@ -55,6 +55,7 @@
 
 ### Fixed
 
+- **Tab order in By state.** The list no longer re-sorts while your pointer moves over it or for two seconds after you press Ctrl (Command on macOS) to see the jump keys, so you don't open the wrong tab. It sorts itself again when your pointer leaves or has rested for two seconds. When you open a tab with a new result in By state or Focus, it now stays in Ready until you switch to another tab, instead of moving straight to Watching or Running.
 - **Faster launch on Linux.** Rex Rune now looks up only the fonts it needs before opening its window and reads the rest for the font pickers in the background. Before, it read every installed font first unless your terminal font was the bundled IBM Plex Mono. Without the default JetBrainsMono Nerd Font installed, time from start to window dropped from 0.28 s to 0.12 s with 739 font faces and from 6.7 s to 0.14 s with 3,738.
 - **Tabs in the toolbar.** The scroll arrows now show whenever your tabs don't fit and stay hidden when they do. Before, they came and went several times at window widths where the tabs almost fit because showing them changed how much room the tabs had. Your active tab also stays in view when tab titles grow.
 - **Narrow windows on macOS.** With the toolbar set to Hidden or On hover in a window about 640 pt wide, the status chips beside the traffic lights no longer overlap the space you drag the window by. When room runs short there, the chips get narrower first. If it's still tight, the pane keeps only its Zoom and Close buttons while Retry moves over the terminal.

@@ -131,3 +131,99 @@ fn no_row_moves_while_the_order_stays_the_same() {
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
 }
+
+fn listed(rt: &Runtime<Workspace>) -> Vec<String> {
+    keys(rt, "terminal:")
+}
+
+fn middle(rt: &Runtime<Workspace>, key: &str) -> (f32, f32) {
+    let [x, y, w, h] = crate::app::tests::pane_verb_tests::rect(rt, key);
+    (x + w / 2., y + h / 2.)
+}
+
+/// While the pointer moves over the list, a press opens the row it was aimed at, whatever the
+/// programs did meanwhile. The rows sort themselves once it leaves or rests.
+#[test]
+fn no_row_takes_the_place_of_the_one_the_pointer_aims_at() {
+    const STATES: [ProgramState; 4] = [
+        ProgramState::Working,
+        ProgramState::Blocked,
+        ProgramState::Error,
+        ProgramState::Done,
+    ];
+    let mut rng = Rng(0x51d7_c3a9_0e84_62fb);
+    let mut held = 0;
+    for run in 0..12 {
+        let (mut rt, _rx) = mixed(None);
+        rt.poll = Some(crate::app::poll);
+        rt.update(|s, _| s.settings.running_open = true);
+        settle(&mut rt);
+        let base = Instant::now();
+        for step in 0..12 {
+            let rows = listed(&rt);
+            let aim = &rows[rng.below(rows.len())];
+            let (x, y) = middle(&rt, aim);
+            rt.pointer_move(x, y);
+            rt.frame(1. / 60.);
+            for _ in 0..3 {
+                let h = rng.below(2);
+                let session = ["s", "other", "third"][rng.below(3)];
+                let block = panes(session, rng.below(2)).pop().unwrap();
+                let state = STATES[rng.below(STATES.len())];
+                let ago = rng.next() % 9000;
+                rt.update(|s, _| {
+                    record(s, h, &block, (state, "New"), base, ago);
+                    s.track_activity(h);
+                });
+            }
+            rt.pointer_move(x + 1., y);
+            for _ in 0..10 {
+                rt.frame(1. / 60.);
+            }
+            assert_eq!(listed(&rt), rows, "run {run}, step {step}");
+            rt.pointer_move(900., 600.);
+            settle(&mut rt);
+            let sorted = rt.state.shown_rows(Instant::now());
+            assert!(rt.state.terminal_list.still.is_none());
+            assert_eq!(sorted.len(), rows.len());
+            held += usize::from(listed(&rt) != rows);
+        }
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+    assert!(held > 60, "the order changed too rarely: {held}");
+}
+
+/// What the person does in the list shows at once, also under a moving pointer, and a pointer
+/// at rest holds nothing.
+#[test]
+fn the_rows_wait_for_programs_only_and_not_for_long() {
+    let (mut rt, _rx) = mixed(None);
+    rt.poll = Some(crate::app::poll);
+    settle(&mut rt);
+    let aim = format!("terminal:0:s:{}", window_id("s", 1));
+    let (x, y) = middle(&rt, &aim);
+    rt.pointer_move(x, y);
+    rt.frame(1. / 60.);
+    let before = listed(&rt);
+    rt.update(|s, _| {
+        let target = s.tab_target(0, "s", &window_id("s", 1)).unwrap();
+        s.toggle_pin_in_rail(&target);
+        s.relist();
+    });
+    settle(&mut rt);
+    let pinned = listed(&rt);
+    assert_ne!(pinned, before);
+    let (x, y) = middle(&rt, &aim);
+    rt.pointer_move(x, y);
+    rt.frame(1. / 60.);
+    rt.update(|s, _| {
+        report(s, 0, "other-1-0", status(ProgramState::Blocked, None));
+        s.track_activity(0);
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(listed(&rt), pinned);
+    std::thread::sleep(crate::app::still::STILL);
+    settle(&mut rt);
+    assert_ne!(listed(&rt), pinned);
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}

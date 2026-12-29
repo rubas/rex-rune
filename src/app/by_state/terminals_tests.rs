@@ -696,7 +696,9 @@ fn record(
     ws.hosts[h]
         .model
         .activity
-        .insert(block.into(), [(String::new(), record)].into());
+        .entry(block.into())
+        .or_default()
+        .insert(String::new(), record);
 }
 
 /// Both hosts listed by state. Host 0, the one on screen, has a question, an error, a run and
