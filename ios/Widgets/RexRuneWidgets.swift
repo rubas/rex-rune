@@ -115,7 +115,7 @@ private struct Sends<Content: View>: View {
 
     var body: some View {
         if context.state.stage == .recording {
-            Button(intent: DropIntent()) { content }.buttonStyle(.plain).accessibilityLabel(DropText.send)
+            Button(intent: SendIntent()) { content }.buttonStyle(.plain)
         } else {
             content
         }
@@ -129,6 +129,7 @@ private struct SendArrow: View {
         Image(systemName: "arrow.up").font(.title3.weight(.bold)).foregroundStyle(.white)
             .frame(width: side, height: side)
             .background(Color.record, in: .circle)
+            .accessibilityLabel(DropText.send)
     }
 }
 

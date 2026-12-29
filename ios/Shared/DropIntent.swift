@@ -26,3 +26,16 @@ struct DropIntent: AudioRecordingIntent, LiveActivityIntent {
         return .result()
     }
 }
+
+/// Only sends. The Live Activity shows the recording until the server has it, and another tap then mustn't start a new one.
+struct SendIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Send"
+    static let isDiscoverable = false
+
+    @MainActor func perform() async throws -> some IntentResult {
+        #if !WIDGETS
+        await Drops.shared.send()
+        #endif
+        return .result()
+    }
+}
