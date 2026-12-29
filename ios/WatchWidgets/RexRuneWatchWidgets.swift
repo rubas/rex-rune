@@ -3,7 +3,23 @@ import WidgetKit
 
 @main
 struct RexRuneWatchWidgets: WidgetBundle {
-    var body: some Widget { RecordComplication() }
+    var body: some Widget {
+        RecordControl()
+        RecordComplication()
+    }
+}
+
+/// For the Action button and Control Center.
+struct RecordControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "dev.rubas.rex-rune.record") {
+            ControlWidgetButton(action: RecordIntent()) {
+                Label(DropText.name, systemImage: "mic.fill")
+            }
+            .tint(.record)
+        }
+        .displayName("Voice Note")
+    }
 }
 
 /// On the watch face and in the Smart Stack. A tap opens the app, which records at once.

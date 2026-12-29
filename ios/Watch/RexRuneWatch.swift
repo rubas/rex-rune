@@ -19,7 +19,8 @@ struct RexRuneWatch: App {
 final class PhoneLink: NSObject, WKApplicationDelegate, WCSessionDelegate {
     private(set) static var shared: PhoneLink?
     private(set) var handed = false
-    private(set) var refused = false
+    /// Why the last recording didn't start.
+    private(set) var problem: String?
 
     func applicationDidFinishLaunching() {
         Self.shared = self
@@ -37,9 +38,11 @@ final class PhoneLink: NSObject, WKApplicationDelegate, WCSessionDelegate {
         Task {
             do {
                 try await Recorder.shared.start()
-                refused = false
+                problem = nil
                 WKInterfaceDevice.current().play(.start)
-            } catch { refused = true }
+            } catch {
+                problem = error as? Recorder.Failure == .denied ? DropText.refused : DropText.failed
+            }
         }
     }
 
@@ -91,7 +94,7 @@ struct WatchScreen: View {
             .accessibilityLabel(recording ? DropText.send : DropText.name)
             Group {
                 if let started = recorder.started { Text(started, style: .timer).monospacedDigit() }
-                else if link.refused { Text(DropText.refused) }
+                else if let problem = link.problem { Text(problem) }
                 else if link.handed { Text(DropText.handed) }
                 else { Text(DropText.idle) }
             }
