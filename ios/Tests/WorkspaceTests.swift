@@ -210,6 +210,7 @@ struct WorkspaceTests {
         workspace.handle(.inventory(online: true, tasks: [left], api: 5), from: host)
         workspace.handle(.inventory(online: true, tasks: [task("a", .running)], api: 5), from: host)
         #expect(workspace.families(in: .running).count == 1)
+        workspace.handle(.inventory(online: true, tasks: [task("a", .waiting)], api: 5), from: host)
         workspace.handle(.inventory(online: true, tasks: [watches], api: 5), from: host)
         #expect(workspace.families(in: .ready).count == 1)
         read(workspace.terminals[0], in: workspace, from: host)

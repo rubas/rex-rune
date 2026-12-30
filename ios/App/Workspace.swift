@@ -467,7 +467,7 @@ final class Workspace {
                          left: entry.left, spoken: entry.spoken == true)
             }
             // An agent that a message woke, and that waits again without news, still has its result.
-            for index in list.indices where version >= 5 && list[index].state == .running {
+            for index in list.indices where version >= 5 && list[index].state != .ready {
                 if let last = terminals.first(where: { $0.id == list[index].id }), isUnread(last) {
                     list[index].result = last.result
                 }
@@ -622,7 +622,7 @@ final class Workspace {
         guard resting == nil else { return }
         let item = toShow
         if reading != nil, reading != item?.id { reading = nil }
-        guard let item, frame?.target.id == item.block ?? item.id,
+        guard let item, !stale, frame?.target.id == item.block ?? item.id,
               let result = item.result, !result.isEmpty, seen[item.id] != result else { return }
         seen[item.id] = result
         reading = item.id
