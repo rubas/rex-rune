@@ -5,7 +5,7 @@ use super::{
     theme::*,
     workspace::{HostId, Workspace},
 };
-use rex_rune::connection::HumanClose;
+use rex_rune::connection::{HumanClose, blocks};
 use rune::{Cursor, El, Tx, row, text};
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -23,6 +23,8 @@ pub(super) struct Closed {
     /// Close other tabs and Close other panes send one close each.
     count: usize,
     at: Instant,
+    /// When Rex ends its programs.
+    until: Instant,
     /// Typing in a terminal gives Escape back to it.
     escapes: bool,
 }
@@ -36,12 +38,12 @@ impl Closed {
             (n, HumanClose::Session) => format!("Closed {n} sessions"),
         }
     }
+}
 
-    /// Whole seconds until the card leaves, counted 5 to 1. None once it has left.
-    fn seconds_left(&self, now: Instant) -> Option<u64> {
-        let left = OFFER.checked_sub(now.saturating_duration_since(self.at))?;
-        (!left.is_zero()).then(|| left.as_millis().div_ceil(1000) as u64)
-    }
+/// Whole seconds until the card leaves, counted 5 to 1. None once it has left.
+pub(super) fn seconds_left(age: Duration) -> Option<u64> {
+    let left = OFFER.saturating_sub(age).as_nanos();
+    (left > 0).then(|| left.div_ceil(1_000_000_000) as u64)
 }
 
 #[derive(Default)]
@@ -82,35 +84,40 @@ impl Closes {
 }
 
 impl Workspace {
-    /// Remember a close that Rex holds, by the name it has on screen now.
-    pub(super) fn note_close(&mut self, host: usize, kind: HumanClose, payload: &Value) {
+    /// Remember a close that Rex holds, by the name it has on screen now. Rex holds one only
+    /// for a client that has attached the session, and an empty session leaves nothing to undo.
+    pub(super) fn note_close(
+        &mut self,
+        host: usize,
+        kind: HumanClose,
+        payload: &Value,
+        until: Instant,
+    ) {
         let model = &self.hosts[host].model;
         let session = payload["session_id"].as_str().unwrap_or_default();
-        let windows = || {
-            model
-                .views
-                .get(session)
-                .into_iter()
-                .flat_map(|v| &v.windows)
+        let view = model.views.get(session);
+        let Some(view) = view.filter(|v| !v.windows.is_empty() && model.attached.contains(session))
+        else {
+            return;
         };
         let name = match kind {
             HumanClose::Session => Some(self.session_label(host, session)),
-            HumanClose::Tab => windows()
-                .find(|w| w.window_id.as_deref() == payload["window_id"].as_str())
+            HumanClose::Tab => model
+                .window_in(session, payload["window_id"].as_str())
                 .map(|w| activity::tab_name(model, w, self.generated_titles())),
-            HumanClose::Pane => windows()
-                .flat_map(|w| &w.layers)
-                .flat_map(|l| &l.blocks)
+            HumanClose::Pane => blocks::all(view)
                 .find(|b| b.block_id.as_deref() == payload["block_id"].as_str())
                 .map(|b| activity::pane_name(model, b, self.generated_titles())),
         };
+        let Some(name) = name else { return };
         let closed = Closed {
             host: self.hosts[host].id,
             epoch: model.connection_epoch,
             kind,
-            name: name.unwrap_or_else(|| "Terminal".into()),
+            name,
             count: 1,
             at: Instant::now(),
+            until,
             escapes: true,
         };
         self.closes.list.push(closed);
@@ -120,10 +127,8 @@ impl Workspace {
     fn holding_host(&self, closed: &Closed, now: Instant) -> Option<usize> {
         let index = self.host_index(closed.host)?;
         let model = &self.hosts[index].model;
-        (model.connected
-            && model.connection_epoch == closed.epoch
-            && self.undo_until.get(&closed.host).is_some_and(|u| *u > now))
-        .then_some(index)
+        (model.connected && model.connection_epoch == closed.epoch && closed.until > now)
+            .then_some(index)
     }
 
     /// The newest close that Rex may still hold, by its place in the list, and its host.
@@ -135,7 +140,10 @@ impl Workspace {
     /// The close on the card, and the seconds it has left.
     fn offered_close(&self, now: Instant) -> Option<(&Closed, u64)> {
         let closed = &self.closes.list[self.last_close(now)?.0];
-        Some((closed, closed.seconds_left(now)?))
+        Some((
+            closed,
+            seconds_left(now.saturating_duration_since(closed.at))?,
+        ))
     }
 
     /// Brings back the newest close and goes to its host, which may not be the one on screen:
@@ -147,6 +155,8 @@ impl Workspace {
         let closed = self.closes.list.remove(index);
         if host == self.active {
             self.navigation.cancel();
+            // Else the list by state still moves on once a slow host reports the close.
+            self.aim_screen(None);
         } else {
             self.activate_host(host, tx);
         }
@@ -156,11 +166,13 @@ impl Workspace {
         true
     }
 
-    /// Whether Escape brings the close on the card back. A popup, a question, a page, copy
-    /// mode and a key sequence keep their own Escape.
     pub(super) fn escape_undoes_close(&self, now: Instant) -> bool {
-        self.offered_close(now).is_some_and(|(c, _)| c.escapes)
-            && self.panel.is_none()
+        self.offered_close(now).is_some_and(|(c, _)| c.escapes) && self.escape_is_free()
+    }
+
+    /// A popup, a question, a page, copy mode and a key sequence keep their own Escape.
+    fn escape_is_free(&self) -> bool {
+        self.panel.is_none()
             && self.overlay.is_none()
             && !self.question_card.is_open()
             && !self.page.takes_keys()
@@ -171,10 +183,7 @@ impl Workspace {
 
     /// Counts the card down, one wake a second while it shows.
     pub(super) fn poll_closes(&mut self, now: Instant, tx: &mut Tx) -> bool {
-        let undo_until = &self.undo_until;
-        self.closes
-            .list
-            .retain(|c| undo_until.get(&c.host).is_some_and(|until| *until > now));
+        self.closes.list.retain(|c| c.until > now);
         let shown = self.offered_close(now).map(|(c, left)| (c.at, left));
         if let Some((at, left)) = shown {
             let next = at + OFFER - Duration::from_secs(left - 1);
@@ -199,7 +208,7 @@ pub(super) fn card(s: &Workspace) -> Option<(El, [f32; 2])> {
     let now = Instant::now();
     let (closed, left) = s.offered_close(now)?;
     let measure = |words: &str, font| rune::text::measure(words, &[], font, None).0.ceil();
-    let escape = s.escape_undoes_close(now).then(|| [vec!["Esc".to_owned()]]);
+    let escape = (closed.escapes && s.escape_is_free()).then(|| [vec!["Esc".to_owned()]]);
     let hint = escape
         .as_ref()
         .map_or(0., |keys| BUTTON_GAP + keycaps::width(keys));

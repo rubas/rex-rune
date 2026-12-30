@@ -3693,7 +3693,7 @@ impl Workspace {
             // A new hold never shortens an earlier, longer one.
             let known = self.undo_until.entry(self.hosts[host].id).or_insert(until);
             *known = (*known).max(until);
-            self.note_close(host, kind, &payload);
+            self.note_close(host, kind, &payload, until);
         }
         self.send(
             host,

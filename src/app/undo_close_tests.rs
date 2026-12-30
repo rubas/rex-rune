@@ -20,6 +20,7 @@ fn rig(count: usize) -> Rig {
         host.model.connected = true;
         host.model.protocol.api_revision = Some(37);
         host.model.connection_epoch = 7;
+        host.model.attached.insert("s".into());
     }
     let (sender, pty) = flume::unbounded();
     live_terminal(&mut ws, "block:b", &sender);
@@ -114,6 +115,15 @@ fn the_card_counts_five_seconds_down_and_undo_close_works_after_it() {
 }
 
 #[test]
+fn the_last_moment_still_counts_as_a_second() {
+    use crate::app::undo_close::seconds_left;
+    let almost = Duration::from_secs(5) - Duration::from_micros(500);
+    assert_eq!(seconds_left(Duration::ZERO), Some(5));
+    assert_eq!(seconds_left(almost), Some(1));
+    assert_eq!(seconds_left(Duration::from_secs(5)), None);
+}
+
+#[test]
 fn one_escape_brings_back_every_tab_of_close_other_tabs() {
     let mut rig = rig(1);
     rig.rt.update(|s, _| {
@@ -160,6 +170,11 @@ fn nothing_is_offered_when_rex_holds_nothing_for_this_connection() {
     off.tab(TabAction::Close);
     assert_eq!(off.says(), None);
 
+    let mut unopened = rig(1);
+    unopened.rt.update(|s, _| s.hosts[0].model.attached.clear());
+    unopened.tab(TabAction::Close);
+    assert_eq!(unopened.says(), None);
+
     let mut again = rig(1);
     again.tab(TabAction::Close);
     assert!(again.says().is_some());
@@ -200,6 +215,7 @@ fn undo_close_draw() {
         ws.chrome.palette = crate::app::theme::palette_of(&chrome);
         let model = &mut ws.hosts[0].model;
         model.protocol.api_revision = Some(37);
+        model.attached.insert("s".into());
         model.views.get_mut("s").unwrap().windows[1].label = Some(label.into());
         let (sender, _pty) = flume::unbounded();
         let _b = pane_verb_tests::framed_terminal(&mut ws, "block:b", &sender, b"$ ");
