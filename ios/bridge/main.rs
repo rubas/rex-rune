@@ -463,7 +463,7 @@ fn main() -> Result<()> {
             match message {
                 drop::Message::Part(part) => part.take(&upload::folder())?,
                 drop::Message::Drop(drop) => {
-                    return drop.take(&dirs::state().join("drops"), &drop::config());
+                    return drop.take(&rex_rune::drops::folder(), &drop::config());
                 }
             }
         }

@@ -306,6 +306,13 @@ lucide!(
 );
 
 lucide!(
+    SEND,
+    "lucide-arrow-up",
+    r#"path d="m5 12 7-7 7 7""#,
+    r#"path d="M12 19V5""#
+);
+
+lucide!(
     WAVE,
     "lucide-audio-lines",
     r#"path d="M2 10v3""#,

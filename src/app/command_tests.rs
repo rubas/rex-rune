@@ -139,6 +139,7 @@ const IDS: &[&str] = &[
     "view.font.increase",
     "view.font.decrease",
     "view.font.reset",
+    "client.voice_task",
     "app.shortcuts",
     "app.settings",
     "app.downloads",

@@ -1208,22 +1208,27 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .child(glyph(&PLUS, 14., rgb(muted_on_rail())))
                     .child(text("Add host").font(ui(12.)).color(rgb(muted_on_rail()))),
             )
-            .children((!focus).then(|| {
-                text(count_words(
-                    total,
-                    if activity {
-                        "pane"
-                    } else if by_state {
-                        "terminal"
-                    } else {
-                        "session"
-                    },
-                ))
-                .key("sidebar-session-count")
-                .font(ui(11.))
-                .color(rgb(muted_on_rail()))
-                .pr(6.)
-            })),
+            .child(
+                row()
+                    .center_y()
+                    .children((!focus).then(|| {
+                        text(count_words(
+                            total,
+                            if activity {
+                                "pane"
+                            } else if by_state {
+                                "terminal"
+                            } else {
+                                "session"
+                            },
+                        ))
+                        .key("sidebar-session-count")
+                        .font(ui(11.))
+                        .color(rgb(muted_on_rail()))
+                        .pr(6.)
+                    }))
+                    .children(super::voice_task::button(s, [28., 14.], muted_on_rail())),
+            ),
     );
     panel
 }

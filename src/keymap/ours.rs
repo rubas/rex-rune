@@ -26,6 +26,7 @@ pub(super) fn extend(
     }
     if platform == DefaultPlatform::Linux {
         bindings.push(Binding::new(["ctrl+shift+m"], "pane.voice_note"));
+        bindings.push(Binding::new(["ctrl+alt+m"], "client.voice_task"));
     }
     for direction in ["left", "right", "up", "down"] {
         bindings.push(

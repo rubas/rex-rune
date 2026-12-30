@@ -27,6 +27,7 @@ pub(super) enum Action {
     QuickPreviewToggle,
     Projects,
     VoiceNote,
+    VoiceTask,
     GotoTerminal,
     HighlightTab,
     FullWidth,
@@ -36,7 +37,7 @@ use Action::*;
 impl Action {
     pub(super) fn remote(self) -> Remote {
         Remote::Never(match self {
-            VoiceNote => "Only the person at this computer can record a voice note.",
+            VoiceNote | VoiceTask => "Only the person at this computer can record a voice note.",
             SlotSwapDirection | SlotTuck | SlotGridCap => {
                 "Only the person at this computer can rearrange workspace splits."
             }
@@ -91,6 +92,7 @@ impl Action {
             AnswerStackJump => "Jump to waiting card",
             QuickPreviewToggle => "Quick preview",
             Projects => "Open project",
+            VoiceTask => crate::app::voice_task::NAME,
             VoiceNote => "Record or send a voice note",
             GotoTerminal => "Go to terminal",
             SlotSwapDirection => "Swap slot",
@@ -106,7 +108,7 @@ impl Action {
             SidebarMode | SlotSwapDirection | SlotTuck | SlotGridCap => "Interface",
             NextWaiting | AnswerStackToggle | AnswerStackNext | AnswerStackPrev
             | AnswerStackJump | QuickPreviewToggle | Projects | GotoTerminal => "Navigate",
-            HighlightTab => "Create and close",
+            HighlightTab | VoiceTask => "Create and close",
             FullWidth => "Panes",
             VoiceNote => "Text and view",
         }
@@ -164,6 +166,7 @@ impl Action {
             QuickPreviewToggle => s.toggle_quick_preview(tx),
             Projects => s.open_projects(),
             VoiceNote => s.toggle_voice_note(tx),
+            VoiceTask => s.toggle_voice_task(),
             GotoTerminal => {
                 if let Some(number) = index(args) {
                     s.goto_terminal(number, tx);

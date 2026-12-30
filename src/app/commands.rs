@@ -1506,6 +1506,14 @@ impl Workspace {
         use Group::App as G;
         let mut rows = vec![
             Command::action(
+                super::voice_task::ACTION,
+                G,
+                super::voice_task::NAME,
+                super::voice_task::ACTION,
+            )
+            .keywords("microphone record speak say dictate agent")
+            .blocked_by(self.voice_task_blocked()),
+            Command::action(
                 "app.shortcuts",
                 G,
                 "Change shortcuts…",

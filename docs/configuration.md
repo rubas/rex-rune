@@ -1273,6 +1273,24 @@ clears them.
 
 Restarting clears unsent recordings from memory but keeps written comments.
 
+### New task by voice
+
+On Linux, a small microphone button called "New task by voice" sits at the bottom of the sidebar. Click it or press Ctrl Alt M to record. The microphone turns into an arrow. Click the arrow or press Ctrl Alt M again to send. Esc or the × in the pill that shows your voice level discards the recording.
+
+You don't choose a server or a project. Your own command gets the recording and starts the agents. The task then shows up under "Voice notes" when the sidebar is in By state. In the other views, it appears as a normal terminal.
+
+The button only appears if `drop.json` beside `workspace.json` names that command. Rex Rune reads the file when it starts.
+
+```json
+{ "command": ["/usr/bin/my-voice-task"] }
+```
+
+Rex Rune starts the command directly without a shell and passes one more argument, the folder that holds the recording as `note.mp3`. Your command should return quickly with exit code 0 once it has the recording and do the slow work on its own afterwards. If it fails, Rex Rune keeps the recording. Click the microphone to send it again. A tab goes under "Voice notes" once a program in its terminal reports the `rex-rune/voice` status record with any value.
+
+Recordings go into `~/.local/state/rex-rune/drops`, one folder each. Rex Rune doesn't delete them after sending.
+
+`drop.json` is the same file that the iPhone app's bridge uses on a server, where the recording is `note.m4a`. Like every voice note, New task by voice needs Linux and FFmpeg. It also uses the `recorder` set in `voice.json`.
+
 ### Questions
 
 When a program asks a question, the tab's row under Needs you shows it. So does the pane's row
