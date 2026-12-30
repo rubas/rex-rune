@@ -1511,8 +1511,7 @@ impl Workspace {
                 super::voice_task::NAME,
                 super::voice_task::ACTION,
             )
-            .keywords("microphone record speak say dictate agent")
-            .blocked_by(self.voice_task_blocked()),
+            .keywords("microphone record speak say dictate agent"),
             Command::action(
                 "app.shortcuts",
                 G,

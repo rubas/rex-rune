@@ -1119,14 +1119,16 @@ fn pane_card(
                         cell: m.cell,
                         lowered: retry.is_some(),
                     };
+                    let [x, y, w, h] = pane.bar(t.find.corner);
+                    let bar = [
+                        cx.area[0] + rect[0] + side + left + x,
+                        cx.area[1] + rect[1] + above + y,
+                        w,
+                        h,
+                    ];
+                    super::voice_level::make_way(s, bar);
                     if let Some(stack) = toasts {
-                        let [x, y, w, h] = pane.bar(t.find.corner);
-                        stack.avoid([
-                            cx.area[0] + rect[0] + side + left + x,
-                            cx.area[1] + rect[1] + above + y,
-                            w,
-                            h,
-                        ]);
+                        stack.avoid(bar);
                     }
                     content.child(
                         column()

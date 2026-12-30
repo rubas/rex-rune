@@ -4382,6 +4382,7 @@ impl Workspace {
 
     pub(super) fn take_panel(&mut self) -> Option<Panel> {
         self.leave_projects();
+        self.voice_task.leave();
         let panel = self.panel.take();
         if let Some(Panel {
             kind: PanelKind::ClipboardRead(pending),

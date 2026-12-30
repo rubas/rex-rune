@@ -12,6 +12,7 @@ pub(super) struct Offered {
     pastes: bool,
     voice_note: bool,
     voice_task: bool,
+    composes: bool,
 }
 
 impl Offered {
@@ -23,15 +24,21 @@ impl Offered {
             answer_stack: s.panel.is_none() && s.is_answer_stack_open(),
             pastes: s.answer_stack_lets_type(),
             voice_note: s.chooses_project() || s.records() || s.voice.recording(),
-            voice_task: s.recorded_task().is_some(),
+            voice_task: s.panel.is_none() || s.composes_task(),
+            composes: s.composes_task(),
         }
     }
 
-    /// Whether an action counts over the panel or the preview that is open, although it isn't global.
-    /// What he records ends from anywhere.
-    pub(super) fn in_panel(&self, action: &str) -> bool {
-        self.voice_note && action == voice_note::ACTION
-            || self.voice_task && action == voice_task::ACTION
+    /// Whether an action counts over the panel or the preview that is open. What he records ends
+    /// from anywhere, and a new task starts from anywhere but a dialog. Answer Stack would replace
+    /// the task that he writes.
+    pub(super) fn in_panel(&self, spec: &actions::Spec) -> bool {
+        match spec.name {
+            voice_note::ACTION => self.voice_note,
+            voice_task::ACTION => self.voice_task,
+            overlay::ANSWER_STACK_TOGGLE => !self.composes,
+            _ => spec.global(),
+        }
     }
 
     pub(super) fn includes(&self, binding: &Binding, local: &Resolved) -> bool {

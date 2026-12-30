@@ -19,7 +19,7 @@ use rune_kit::TextInput;
 /// Beside a server that gets the project once its agent starts there.
 const CLONES: &str = "Will clone";
 
-pub(super) fn agent_name(agent: Agent) -> &'static str {
+pub(in crate::app) fn agent_name(agent: Agent) -> &'static str {
     match agent {
         Agent::Codex => "Codex",
         Agent::Claude => "Claude Code",
@@ -27,7 +27,7 @@ pub(super) fn agent_name(agent: Agent) -> &'static str {
     }
 }
 
-fn agent_icon(agent: Agent, size: f32) -> El {
+pub(in crate::app) fn agent_icon(agent: Agent, size: f32) -> El {
     widgets::program_tile(
         program_icons::program_icon(Some(agent_name(agent)), None, None),
         size,

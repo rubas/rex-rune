@@ -24,6 +24,7 @@ use std::{
 mod choices;
 mod view;
 mod voice;
+pub(super) use choices::{agent_icon, agent_name};
 pub(super) use view::control;
 pub use view::{dialog, server_buttons};
 
@@ -47,7 +48,7 @@ impl HostState {
         (*epoch == self.model.connection_epoch && available(&self.model)).then_some(listing)
     }
 
-    fn catalog(&self) -> Option<&Arc<Catalog>> {
+    pub(super) fn catalog(&self) -> Option<&Arc<Catalog>> {
         match self.project_listing()? {
             Listing::Ready(c, _) => Some(c),
             _ => None,
@@ -615,13 +616,13 @@ impl Workspace {
 
     // Fetch once when the action becomes available, then refresh on each
     // open. Keep a usable list on screen while that same server replies.
-    fn read_projects(&mut self, refresh: bool) -> bool {
+    pub(super) fn read_projects(&mut self, refresh: bool) -> bool {
         let mut changed = false;
         for index in 0..self.hosts.len() {
             let refresh = refresh
                 && self
                     .browser()
-                    .is_some_and(|b| b.includes(self.hosts[index].id));
+                    .is_none_or(|b| b.includes(self.hosts[index].id));
             let host = &mut self.hosts[index];
             let epoch = host.model.connection_epoch;
             if !available(&host.model) {

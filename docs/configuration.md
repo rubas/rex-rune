@@ -1292,23 +1292,46 @@ clears them.
 
 Restarting clears unsent recordings from memory but keeps written comments.
 
-### New task by voice
+### New task
 
-On Linux, a small microphone button called "New task by voice" sits at the bottom of the sidebar. Click it or press Ctrl Alt M to record. The microphone turns into an arrow. Click the arrow or press Ctrl Alt M again to send. Esc or the × in the pill that shows your voice level discards the recording.
+On Linux, press Ctrl Alt M or click the round microphone in the bottom right corner of the window. A card opens over the dimmed window and starts listening right away, so you can speak or type. Press Enter, click Send or press Ctrl Alt M again to send. Shift Enter makes a new line and Esc discards everything. A click beside the card does nothing. If you press Ctrl Alt M again before you've said or typed anything, the card closes and Open project opens instead.
 
-You don't choose a server or a project. Your own command gets the recording and starts the agents. The task then shows up under "Voice notes" when the sidebar is in By state. In the other views, it appears as a normal terminal.
+The first letter you type ends the recording. If you had already said something, the recording stays and goes along with your text, shown with its length and a × to remove it. Click the microphone button there to record again and replace it.
 
-The button only appears if `drop.json` beside `workspace.json` names that command. Rex Rune reads the file when it starts.
+You don't choose a project. Your own command gets the task, works out where it belongs and starts the agents. If you want, you can choose the server and the agent along with its model and effort, picking from Claude Code, Codex or Antigravity. It starts on "Auto server", which leaves the server to your command. For the agent, it starts on Claude Code at the server's default model and effort. Any change counts for that one task. Press Tab to open the list of servers and Tab again for the agents. Use the arrow keys to move in them and Enter to pick a row. The lists come from the connected servers that offer projects, the same ones as in Open project. Without one of those servers, the lists don't show.
+
+The task then shows up under "Voice notes" when the sidebar is in By state. In the other views it appears as a normal terminal.
+
+New task is on only if `drop.json` beside `workspace.json` names your command. Rex Rune reads the file when it starts. Without it, there is no microphone in the corner and the shortcut opens Open project.
 
 ```json
-{ "command": ["/usr/bin/my-voice-task"] }
+{ "command": ["/usr/bin/my-task"] }
 ```
 
-Rex Rune starts the command directly without a shell and passes one more argument, the folder that holds the recording as `note.mp3`. Your command should return quickly with exit code 0 once it has the recording and do the slow work on its own afterwards. If it fails, Rex Rune keeps the recording. Click the microphone to send it again. A tab goes under "Voice notes" once a program in its terminal reports the `rex-rune/voice` status record with any value.
+We start the command directly without a shell and pass one more argument, a folder. The folder always holds `task.json`. If you spoke, it holds `note.mp3` too. Your command should return quickly with exit code 0 once it has the task and do the slow work afterwards. If it fails, we keep the task and clicking the microphone sends it again. A tab goes under "Voice notes" once a program in its terminal reports the `rex-rune/voice` status record with any value.
 
-Recordings go into `~/.local/state/rex-rune/drops`, one folder each. Rex Rune doesn't delete them after sending.
+```json
+{
+  "text": "Fix the retry loop in the upload worker",
+  "agent": "claude",
+  "model": "sonnet",
+  "effort": "high",
+  "changed": true,
+  "server": "devbox"
+}
+```
 
-`drop.json` is the same file that the iPhone app's bridge uses on a server, where the recording is `note.m4a`. Like every voice note, New task by voice needs Linux and FFmpeg. It also uses the `recorder` set in `voice.json`.
+Each field in `task.json` is left out when there is nothing to say.
+
+- `text` is what you typed.
+- `agent` is `claude`, `codex` or `agy`.
+- `model` and `effort` are the IDs named by the server's `project_agent` list.
+- `changed` is `true` if you changed the agent, model or effort yourself, so your command can tell your choice from our default.
+- `server` is the server's name in Rex Rune, left out with Auto server.
+
+Tasks go into `~/.local/state/rex-rune/drops`, one folder each. We don't delete them after sending.
+
+The iPhone app's bridge uses the same `drop.json` on a server. There the folder holds only the recording, as `note.m4a`, without a `task.json`. Like every voice note, recording needs Linux and FFmpeg. It also uses the `recorder` set in `voice.json`.
 
 ### Questions
 

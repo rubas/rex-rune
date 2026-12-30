@@ -29,7 +29,7 @@ fn agent(size: (f32, f32), recorder: &str) -> (Runtime<Workspace>, flume::Receiv
     (rt, rx)
 }
 
-fn recorder_named(recorder: &str) -> crate::app::spoken::Spoken {
+pub(super) fn recorder_named(recorder: &str) -> crate::app::spoken::Spoken {
     let folder = tempfile::tempdir().unwrap();
     let config = serde_json::json!({"note": "", "recorder": recorder});
     std::fs::write(folder.path().join("voice.json"), config.to_string()).unwrap();
@@ -144,6 +144,97 @@ fn a_note_on_its_way_leaves_the_shortcut_to_the_next_recording() {
     ctrl_shift(&mut rt, 'm');
     assert!(!rt.state.records());
     assert!(rt.state.voice.recording());
+}
+
+/// Shows the microphone for a new task.
+fn takes_tasks(rt: &mut Runtime<Workspace>) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("drop.json"), r#"{"command": ["true"]}"#).unwrap();
+    rt.update(|s, _| {
+        s.voice_task = crate::app::voice_task::VoiceTask::start(&folder.path().join("a.json"));
+        s.drops = folder.path().join("drops");
+    });
+    folder
+}
+
+#[test]
+fn a_search_field_in_the_corner_has_it_alone() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, _rx) = agent((640., 480.), "ffmpeg");
+    let _folder = takes_tasks(&mut rt);
+    ctrl_shift(&mut rt, 'f');
+    rt.frame(1.);
+    assert!(has(&rt, "voice-task"));
+    rt.update(|s, _| {
+        s.active_terminal_mut().unwrap().find.corner = crate::app::find::Corner::BottomRight;
+    });
+    rt.frame(1.);
+    assert!(!has(&rt, "voice-task"));
+}
+
+#[test]
+fn a_new_task_opens_over_anything_and_gives_the_keyboard_back() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let shortcut = KeyEvent {
+        key: Key::Command('m'),
+        mods: Mods {
+            ctrl: true,
+            alt: true,
+            ..Mods::default()
+        },
+    };
+    for over in ["terminal", "find", "answer stack", "both"] {
+        for close in [Key::Escape, Key::Enter] {
+            let (mut rt, _rx) = agent((1280., 800.), "ffmpeg");
+            let _folder = takes_tasks(&mut rt);
+            let (sender, terminal) = flume::unbounded();
+            live_terminal(&mut rt.state, "block:a", &sender);
+            let (find, stack) = match over {
+                "find" => (true, false),
+                "answer stack" => (false, true),
+                "both" => (true, true),
+                _ => (false, false),
+            };
+            if find {
+                ctrl_shift(&mut rt, 'f');
+                rt.frame(1.);
+            }
+            if stack {
+                answer(&mut rt);
+                question_card_tests::write(&mut rt, "Go on");
+            }
+            rt.frame(1.);
+            rt.key(shortcut.clone());
+            question_card_tests::settle(&mut rt);
+            question_card_tests::write(&mut rt, "x");
+            let task =
+                |rt: &Runtime<Workspace>| Some(rt.state.panel.as_ref()?.inputs[0].text.clone());
+            assert_eq!(task(&rt).as_deref(), Some("x"), "{over}");
+            press(&mut rt, close);
+            question_card_tests::settle(&mut rt);
+            assert!(task(&rt).is_none());
+            terminal.drain();
+            question_card_tests::write(&mut rt, "y");
+            let typed = |c| {
+                let HostCommand::Terminal { command, .. } = c else {
+                    return false;
+                };
+                matches!(command, rex_rune::connection::Command::Key(_))
+            };
+            assert_eq!(terminal.try_iter().any(typed), over == "terminal", "{over}");
+            if stack {
+                let typed = element_text(&rt, "question-reply").join(" ");
+                assert!(typed.contains("Go ony"), "{typed}");
+            } else if find {
+                let search = rt.state.active_terminal().unwrap().search.as_ref();
+                assert_eq!(search.unwrap().text, "y");
+            }
+        }
+    }
 }
 
 #[test]

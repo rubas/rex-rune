@@ -2,7 +2,7 @@
 use super::*;
 use crate::app::{
     bindings, dialogs, drag, input, machine_icons, platform::keys, project_icons,
-    settings_kit::on_return, spoken, theme::*, voice_level, voice_task, widgets::glyph,
+    settings_kit::on_return, spoken, theme::*, voice_level, widgets::glyph,
 };
 use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Spinner, TextArea, TextAreaMetrics, TextInput};
@@ -45,9 +45,6 @@ pub fn server_buttons(s: &Workspace) -> El {
             button.help(label)
         }
     });
-    let voice = voice_task::button(s, [32., 17.], list_inks().ink)
-        // Under the arrows that fold the sections, with its fill as far right as theirs.
-        .map(|button| button.mr(-3.));
     col()
         .key("project-servers")
         .mt(6.)
@@ -56,29 +53,15 @@ pub fn server_buttons(s: &Workspace) -> El {
         .child(el().h(1.).mx(7.).fill(rgb(list_inks().line)))
         // Let long server lists scroll after two rows, keeping room for terminals.
         .child(
-            row()
-                .center_y()
-                // As much room as on the other side, so the servers stay in the middle.
-                .children(
-                    voice
-                        .is_some()
-                        .then(|| el().key("project-servers-room").w(29.)),
-                )
-                .child(
-                    col()
-                        .key("project-servers-list")
-                        .grow(1.)
-                        .min_w(0.)
-                        .max_h(76.)
-                        .scroll(ScrollSpec {
-                            stick_bottom: false,
-                        })
-                        .child(s.rearrange.measure_rail(
-                            row().flex_wrap().justify_center().gap(4.).children(buttons),
-                            drag::Rail::Servers,
-                        )),
-                )
-                .children(voice),
+            col()
+                .max_h(76.)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(s.rearrange.measure_rail(
+                    row().flex_wrap().justify_center().gap(4.).children(buttons),
+                    drag::Rail::Servers,
+                )),
         )
         .children(server_usage::card(s))
 }
@@ -155,17 +138,7 @@ pub(super) fn field_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.project_launch.is_some() {
         return true;
     }
-    // Rune handles Ctrl+V. Send the terminal shortcut to the focused field too.
-    if ev.is_command('v')
-        && keys::control(ev.mods)
-        && ev.mods.shift
-        && !ev.mods.alt
-        && !ev.mods.logo
-        && !input::unnamed_chord(tx)
-    {
-        if !tx.key_repeat() {
-            tx.request_paste();
-        }
+    if input::pastes(ev, tx) {
         return true;
     }
     let pressed = bindings::Input::from_tx(ev, tx);

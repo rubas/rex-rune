@@ -189,6 +189,7 @@ impl Workspace {
                         | PanelKind::Form(_)
                         | PanelKind::PairDevice(_)
                         | PanelKind::Download(_)
+                        | PanelKind::NewTask
                         | PanelKind::Prompt(_)
                 )
             })

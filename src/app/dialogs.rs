@@ -805,9 +805,9 @@ pub(super) fn toasts(s: &Workspace, viewport: [f32; 2]) -> Option<Toasts> {
         width = 340.;
         height = h;
     }
-    if let Some((card, h)) = voice {
+    if let Some((card, [w, h])) = voice {
         region = region.child(card);
-        width = super::voice_level::NOTICE;
+        width = width.max(w);
         height += h + if height == 0. { 0. } else { 8. };
     }
     // Each message has 20 pt of padding, two gaps, a 14 pt icon and a 24 pt button.

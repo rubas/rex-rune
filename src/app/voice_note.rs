@@ -142,9 +142,7 @@ impl Workspace {
 
     /// How well he is heard, and the tab that he records for.
     pub(super) fn recorded_for(&self) -> Option<(&Level, String)> {
-        let Some(r) = self.voice.open() else {
-            return self.recorded_task();
-        };
+        let r = self.voice.open()?;
         let tab = self.voice_tab(&r.target);
         Some((&r.level, tab))
     }
@@ -265,10 +263,6 @@ impl Workspace {
         if self.finish_voice_note() {
             return;
         }
-        if let Some((_, task)) = self.recorded_task() {
-            self.still_records(&task);
-            return;
-        }
         if self.voice.recording() || self.voice.sending.is_some() {
             self.inform("Sending your voice note…");
             return;
@@ -315,7 +309,7 @@ impl Workspace {
             Some(bytes) => self.send_voice_note(r.target, bytes.into()),
             None => {
                 let text = voice_level::lost(Some(&self.voice_tab(&r.target)));
-                self.say_in_project(text.clone());
+                self.say_in_dialog(text.clone());
                 self.voice.lost = Some((r.target, text));
             }
         }
