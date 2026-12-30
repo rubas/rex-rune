@@ -74,6 +74,10 @@ final class Workspace {
     @ObservationIgnored private var askers: [Terminal.ID: Asker] = [:]
     /// The results he opened, by their time. One that he read on the desktop still counts as new.
     var seen: [Terminal.ID: String] = [:] { didSet { if !isSample { defaults.set(seen, forKey: "seen") } } }
+    /// The servers whose results the phone keeps count of. What one had finished before is no news, as on the desktop.
+    @ObservationIgnored private var met: Set<String> = [] {
+        didSet { if !isSample { defaults.set(Array(met), forKey: "met") } }
+    }
     /// The task whose result he reads now. It stays under Ready until he leaves it.
     private var reading: Terminal.ID?
     var pins: Set<String> = [] { didSet { if !isSample { defaults.set(Array(pins), forKey: "pins") } } }
@@ -187,6 +191,7 @@ final class Workspace {
         self.snoozes = defaults.dictionary(forKey: "snoozes") as? [String: Date] ?? [:]
         putOff = defaults.dictionary(forKey: "putOff") as? [String: Date] ?? [:]
         seen = defaults.dictionary(forKey: "seen") as? [String: String] ?? [:]
+        met = Set(defaults.stringArray(forKey: "met") ?? [])
         if let data = defaults.data(forKey: "servers") {
             servers = (try? JSONDecoder().decode([Server].self, from: data)) ?? []
         }
@@ -219,6 +224,7 @@ final class Workspace {
         pins = pins.filter { !$0.hasPrefix(prefix) }
         snoozes = snoozes.filter { !$0.key.hasPrefix(prefix) }
         seen = seen.filter { !$0.key.hasPrefix(prefix) }
+        met.remove(server.id.uuidString)
         drafts = drafts.filter { !$0.key.hasPrefix(prefix) }
         attached = attached.filter { !$0.key.hasPrefix(prefix) }
         expanded = expanded.filter { !$0.hasPrefix(prefix) }
@@ -486,6 +492,9 @@ final class Workspace {
             terminals.insert(contentsOf: list, at: terminals.firstIndex { $0.server.map(later.contains) == true }
                              ?? terminals.endIndex)
             wake()
+            if complete, version >= 5, met.insert(server.id.uuidString).inserted {
+                for item in list { if let result = item.result, !result.isEmpty { seen[item.id] = result } }
+            }
             sendAgain(on: server.id)
             if openStartedTask() { return }
             if wide || !arriving.isEmpty { arrive() }

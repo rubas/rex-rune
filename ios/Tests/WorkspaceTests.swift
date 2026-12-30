@@ -174,6 +174,8 @@ struct WorkspaceTests {
         let shell = task("shell")
         var left = task("left", result: "1")
         left.left = "watching"
+        workspace.handle(.inventory(online: true, tasks: [task("a", result: "0")], api: 5), from: host)
+        #expect(titles(.idle, workspace) == ["a"], "what was there before is no news")
         workspace.handle(.inventory(online: true, tasks: [task("a", result: "1"), shell, paused, left], api: 5), from: host)
         #expect(titles(.ready, workspace) == ["a", "paused", "left"])
         #expect(titles(.idle, workspace) == ["shell"])
@@ -207,6 +209,7 @@ struct WorkspaceTests {
         left.left = "watching"
         var watches = task("a", .running)
         watches.watching = true
+        workspace.handle(.inventory(online: true, tasks: [], api: 5), from: host)
         workspace.handle(.inventory(online: true, tasks: [left], api: 5), from: host)
         workspace.handle(.inventory(online: true, tasks: [task("a", .running)], api: 5), from: host)
         #expect(workspace.families(in: .running).count == 1)

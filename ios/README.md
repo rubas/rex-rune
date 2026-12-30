@@ -20,11 +20,14 @@ under Running with an amber dot. While Running is folded at the bottom, its
 counter also shows how many are asking, like "2 asking". If the question is
 still open once that work finishes, the task moves to "Needs you".
 
-Ready only has paused work and any result you haven't opened on this phone yet.
-The phone tracks that on its own, so a result you've read on the desktop stays
+delegate: thread b88e8350-35c2-462a-a46e-35e61f431b5f delegate: took 23s Ready
+only has paused work and any result you haven't opened on this phone yet. The
+phone tracks that on its own, so a result you've read on the desktop stays
 under Ready until you open it on the phone. Once you've opened a task and gone
 back, it moves to Idle. If something still runs there, it goes to Running or
-Watching instead. Idle also has shells where nothing runs.
+Watching instead. Idle also has shells where nothing runs. When the phone
+connects to a server for the first time, results already there count as read
+and start under Idle.
 
 Running, Watching, Idle and Snoozed sit at the bottom as counters that open
 with a tap. Snooze lasts an hour. If the agent asks a new question in that
