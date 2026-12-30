@@ -406,7 +406,7 @@ impl Workspace {
         let passing = self.navigation.pending.as_ref().is_some_and(|p| {
             let there =
                 p.visit.session == session && p.visit.window.as_deref().is_none_or(|w| w == window);
-            !there && (p.from.as_ref()).is_some_and(|row| row.host != self.hosts[index].id)
+            !there && (p.from.as_ref()).is_none_or(|row| row.host != self.hosts[index].id)
         });
         self.window_focused && !passing && self.tab_in_front(index, session, window)
     }
