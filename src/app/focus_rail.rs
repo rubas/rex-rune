@@ -677,7 +677,7 @@ fn section_heading(s: &Workspace, section: RailSection, total: usize) -> El {
             tx.instant();
         })
         .child(el().grow(1.))
-        .children((!open && section != RailSection::Snoozed).then(|| {
+        .children((!open).then(|| {
             text(total.to_string())
                 .font(label_caps().features("'tnum' 1"))
                 .color(rgb(muted_on_rail()))
