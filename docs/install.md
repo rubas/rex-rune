@@ -401,11 +401,9 @@ Uninstalling does not remove preferences or change any Rex server:
 
 ## Releases, package builds and signatures
 
-[docs/releases.md](releases.md) documents the release workflow, its twelve
-packages, attestations, signing keys, manual/offline signing and recovery.
-The [install-script review](install-script-review.md) records the independent
+[Our releases](releases.md) describes how we build our own packages. The [install-script review](install-script-review.md) records the independent
 supply-chain review and the findings applied to the installer.
 
-Packaging includes Linux tarballs, Debian/Ubuntu packages, the
+Upstream's packaging includes Linux tarballs, Debian/Ubuntu packages, the
 pacman package and AppImages. RPM packages are provided for Fedora, Enterprise
 Linux 10 and openSUSE. Flatpak and AUR packages are not provided.

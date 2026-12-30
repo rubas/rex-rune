@@ -1,6 +1,6 @@
 # Contributor and agent guide
 
-Rex Rune is a native client for Rex terminal servers, written in Rust on Rune. We ship it as an Arch package for x86_64 and aarch64 Linux, from source on macOS and as the iPhone app in `ios/` with its bridge in `ios/bridge/`. See [README.md](README.md) for what it does and how to run it, [PRODUCT.md](PRODUCT.md) for product principles and [DESIGN.md](DESIGN.md) for the design system.
+Rex Rune is a native client for Rex terminal servers, written in Rust on Rune. We ship it as an Arch package for aarch64 Linux, from source on macOS and as the iPhone app in `ios/` with its bridge in `ios/bridge/`. See [README.md](README.md) for what it does and how to run it, [PRODUCT.md](PRODUCT.md) for product principles and [DESIGN.md](DESIGN.md) for the design system.
 
 ## Build and test
 
@@ -25,7 +25,7 @@ limit of 1,024 open files. Raise it for this run only with
 
 CI pins Rust 1.99.1 through `mise.toml` (there is no `rust-toolchain.toml`, so a source build uses whatever Rust 1.99 or newer it finds), and the Clippy command above is also kept clean on the current stable Rust.
 
-Requirements are listed in the README (Rust 1.99+, Zig 0.17.x for `ghostty-vt`, Linux graphics and input libraries, and macOS with the Xcode command-line tools). `Cargo.lock` is committed; keep `--locked` working. `.github/workflows/ci.yml` runs the Linux checks above and the private SSH install on every pull request into `terminal-sidebar`. Pushes to it and manual runs also run the release packaging tests and a macOS build with Clippy and tests.
+Requirements are listed in the README (Rust 1.99+, Zig 0.17.x for `ghostty-vt`, Linux graphics and input libraries, and macOS with the Xcode command-line tools). `Cargo.lock` is committed; keep `--locked` working. `.github/workflows/ci.yml` runs the Linux checks above and the private SSH install on every pull request into `terminal-sidebar`. Pushes to it and manual runs also run a macOS build with Clippy and tests.
 
 Run `REX_TEST_SNAP_DIR` captures individually into a fresh directory. A single-colour
 frame fails before PNG writing and reports the actual adapter. NVIDIA GL under private
@@ -243,7 +243,7 @@ Rex Rune began as a fork of `shuv1337/rex-rune`, which we call upstream. It is o
 - A test owns the files it makes: a fixture creates a folder of its own under `TMPDIR` (`app::scratch::Folder`, `download::tests::Temp` make each name exclusively, so a stranger's folder is never adopted, emptied or removed) and removes it when the fixture drops, so a test that fails mid-way cleans up too. Never a fixed or shared path, never a hand-written cleanup, never anything the test did not create; see [docs/test-fixtures.md](docs/test-fixtures.md).
 - A `cfg` for an operating system goes in `src/platform` (library) or `src/app/platform` (app), not at a call site. Something a platform cannot do says so through that interface, so the feature is left out there instead of failing quietly. Tests that need Linux (`/proc`, the installer) live behind the same boundary; keep the macOS CI job green.
 - Keep the README's claims honest: don't document features that aren't implemented or checked.
-- The client was `rex-linux` through 0.7.x, and four things keep that name so those installs still update: the product id in signed release metadata, the bridge tarballs, the `rex-linux` command, and the `[rex-linux]` package repository. Do not rename them; [docs/releases.md](docs/releases.md#the-rex-linux-bridge) says what depends on each and how to retire them.
+- The client was `rex-linux` through 0.7.x, and some names in our code stay so, because upstream's releases, which our updater reads, use them. Do not rename them; [docs/releases.md](docs/releases.md#the-rex-linux-names) says what depends on each.
 - Outside pull requests are not accepted. Never ask a contributor to open a PR or invite one in issue replies; welcome issues (including issues pointing at fork commits or branches), harvest changes from forks following [`docs/fork-harvest-2026-11.md`](docs/fork-harvest-2026-11.md)'s approach (cherry-pick or rewrite what fits), credit the author with a `Co-authored-by:` trailer, and mention the author in [CHANGELOG.md](CHANGELOG.md).
 
 ## Vendored patches

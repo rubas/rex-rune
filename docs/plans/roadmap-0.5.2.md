@@ -1,6 +1,6 @@
 # Roadmap from 0.5.2
 
-Written 2026-11-10 (PST) against `master` at `61e0f2a` (API 13 support merged, unreleased). This is a plan only: nothing here is built, no release was cut and no setting was changed. It re-orders the approved [auto-update plan](https://github.com/shuv1337/rex-rune/blob/plan/auto-update/docs/plans/auto-update.md) (on the `plan/auto-update` branch) for two facts that plan did not have: both of the owner's client machines run Arch, and the owner has decided that **Arch packaging comes first, together with a GitHub-hosted install script, and the APT repository moves later**. The operator's view of the same system is in [the walkthrough](../auto-update-operator-walkthrough.md).
+Written 2026-11-10 (PST) against `master` at `61e0f2a` (API 13 support merged, unreleased). This is a plan only: nothing here is built, no release was cut and no setting was changed. It re-orders the approved [auto-update plan](https://github.com/shuv1337/rex-rune/blob/plan/auto-update/docs/plans/auto-update.md) (on the `plan/auto-update` branch) for two facts that plan did not have: both of the owner's client machines run Arch, and the owner has decided that **Arch packaging comes first, together with a GitHub-hosted install script, and the APT repository moves later**. The operator's view of the same system is in [the walkthrough](https://github.com/rubas/rex-rune/blob/4541acc2/docs/auto-update-operator-walkthrough.md).
 
 ## Sprint 1 — approved 2026-11-10 (PST)
 

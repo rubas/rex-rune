@@ -23,8 +23,7 @@ What is in this folder, one line per document or subfolder.
 
 ## Publishing releases
 
-- [releases.md](releases.md): how `.github/workflows/release.yml` builds, checks and signs a binary release, and the release sequence to follow.
-- [auto-update-operator-walkthrough.md](auto-update-operator-walkthrough.md): the order of work for whoever runs Rex Rune releases and update channels, with `releases.md` as the reference for signing.
+- [releases.md](releases.md): how `.github/workflows/release.yml` builds the files our machines install, and where the public release jobs went.
 
 ## Server compatibility
 

@@ -53,8 +53,7 @@ for the in-app update notice (never self-updating or downloading binaries).
 
 The same certificate authenticates pacman packages and databases, the RPM
 repository copies and their signed metadata. GitHub's original RPM assets
-are covered by the signed checksums and attestations. See [RPM repository
-signing](../../docs/releases.md#signed-rpm-repository).
+are covered by the signed checksums and attestations.
 
 Generated on shuvbot on 2026-11-10. The encrypted primary and revocation certificate
 stay in `~/rex-signing-backup/openpgp/gnupg/` as the working copy. Since 2026-11-10
@@ -72,4 +71,5 @@ and then shredded with `gshred -u` on shuvbot. SSD/APFS snapshots can defeat phy
 overwrite guarantees; neither exporting nor deleting promises forensic erasure.
 The primary's passphrase was never uploaded to GitHub.
 
-See [release setup](../../docs/releases.md) for verification and recovery.
+The [setup of upstream's releases](https://github.com/rubas/rex-rune/blob/4541acc2/docs/releases.md)
+covers verification and recovery.
