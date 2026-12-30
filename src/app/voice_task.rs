@@ -147,7 +147,7 @@ impl VoiceTask {
         listens.filter(|l| l.id == id).map(|l| &mut l.level)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn level(&mut self) -> Option<&mut Level> {
         self.hears(self.last)
     }
