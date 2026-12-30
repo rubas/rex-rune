@@ -92,8 +92,8 @@ final class Workspace {
     private var reading: Terminal.ID?
     var pins: Set<String> = [] { didSet { if !isSample { defaults.set(Array(pins), forKey: "pins") } } }
     /// The tasks that got their pin because he started them on the go. One that he unpins stays without.
-    @ObservationIgnored private var followed: Set<Terminal.ID> = [] {
-        didSet { if !isSample { defaults.set(Array(followed), forKey: "followed") } }
+    @ObservationIgnored private var followed: [Terminal.ID] = [] {
+        didSet { if !isSample { defaults.set(followed, forKey: "followed") } }
     }
     var snoozes: [String: Date] = [:] {
         didSet {
@@ -192,7 +192,7 @@ final class Workspace {
         composer = TaskDraft(directory: draftDirectory)
         self.defaults = defaults
         self.pins = Set(defaults.stringArray(forKey: "pins") ?? [])
-        followed = Set(defaults.stringArray(forKey: "followed") ?? [])
+        followed = defaults.stringArray(forKey: "followed") ?? []
         if let saved = defaults.stringArray(forKey: "foldedGroups") {
             folded = Set(saved.compactMap(Group.init))
         } else if let saved = defaults.stringArray(forKey: "folded") {
@@ -234,7 +234,7 @@ final class Workspace {
         if selected?.server == server.id { selection = nil }
         let prefix = server.id.uuidString + "/"
         pins = pins.filter { !$0.hasPrefix(prefix) }
-        followed = followed.filter { !$0.hasPrefix(prefix) }
+        followed.removeAll { $0.hasPrefix(prefix) }
         snoozes = snoozes.filter { !$0.key.hasPrefix(prefix) }
         seen = seen.filter { !$0.key.hasPrefix(prefix) }
         met.remove(server.id.uuidString)
@@ -570,7 +570,7 @@ final class Workspace {
         guard !new.isEmpty else { return }
         pins.formUnion(new)
         // The list also leaves out what a zoom on the desktop hides, so only their number tells when to forget.
-        followed = followed.count > 500 ? followed.intersection(listed.map(\.id)).union(new) : followed.union(new)
+        followed = (followed + new).suffix(500)
     }
 
     func openingTimedOut(_ start: UUID) {
@@ -1060,20 +1060,16 @@ final class Workspace {
         groups[.waiting] = groups[.waiting].map(byQuestion)
         groups[.pinned] = groups[.pinned].map { pinned in
             // What he just answered keeps its place.
-            let asking = pinned.filter { $0.all.contains(where: asks) }
-            let others = Dictionary(grouping: pinned.filter { !$0.all.contains(where: asks) }, by: activity)
-            return byQuestion(asking) + [Group.ready, .running, .watching, .idle].flatMap { group in
-                (others[group] ?? []).enumerated().sorted { a, b in
-                    let one = a.element.root.since ?? .distantPast, two = b.element.root.since ?? .distantPast
-                    return one == two ? a.offset < b.offset : one > two
-                }.map(\.element)
+            let states = Dictionary(grouping: pinned) { $0.all.contains(where: asks) ? .waiting : activity(of: $0) }
+            return byQuestion(states[.waiting] ?? []) + [Group.ready, .running, .watching, .idle].flatMap { group in
+                (states[group] ?? []).sorted { ($0.root.since ?? .distantPast) > ($1.root.since ?? .distantPast) }
             }
         }
         return groups
     }
 
     private func byQuestion(_ families: [Family]) -> [Family] {
-        families.enumerated().sorted { (asked($0.element), $0.offset) < (asked($1.element), $1.offset) }.map(\.element)
+        families.sorted { asked($0) < asked($1) }
     }
 
     func families(in group: Group) -> [Family] { groups[group] ?? [] }

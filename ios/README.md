@@ -29,7 +29,11 @@ yellow.
 A task you start from the phone or the watch, typed or as a voice note, gets
 pinned on its own. It stays pinned until you unpin or close it. If you unpin it,
 the app doesn't pin it again. For new tasks to get pinned this way, the server
-needs an updated `rex-rune-mobile` helper and `project_agent` action.
+needs an updated `rex-rune-mobile` helper to tell the phone about the status
+record `rex-rune/phone` and each task's agent has to report it. An updated
+`project_agent` action takes care of that for New Task, while [Take voice notes
+on a server](#take-voice-notes-on-a-server) shows what to do for a setup of your
+own.
 
 Ready only has paused work and any result you haven't opened on this phone yet.
 The phone tracks that on its own, so a result you've read on the desktop stays
@@ -61,13 +65,14 @@ agent's own empty prompt and status lines to leave room for its text.
 
 Tap a choice to send it. The app stays on that task so you see the agent take
 the answer. The task keeps its place in the list, marked "Answered", until you
-go to another task. If the agent asks something else after your answer, the task
-moves to the end of "Needs you" once you leave it. The previous and next arrows
-step through the open questions in Pinned first and then those in "Needs you",
-in list order. They wrap from the last back to the first. If the agent replaced
-the question in the meantime, the app sends nothing and says so. Tap Page in the
-toolbar to open the web page an agent made for its question. It does not open on
-its own.
+go to another task. If the agent asks something else after your answer, an
+unpinned task moves to the end of "Needs you" once you leave it, while a pinned
+one stays under Pinned and goes behind the other open questions there. The
+previous and next arrows step through the open questions in Pinned first and
+then those in "Needs you", in list order. They wrap from the last back to the
+first. If the agent replaced the question in the meantime, the app sends nothing
+and says so. Tap Page in the toolbar to open the web page an agent made for its
+question. It does not open on its own.
 
 ## Set up the server
 
@@ -175,8 +180,12 @@ by accident.
 { "command": ["/usr/local/bin/my-voice-notes"] }
 ```
 
-The "Voice notes" group on the phone goes away after 90 seconds or as soon as
-the new task's agent reports the status record `rex-rune/voice`.
+While a note is being sorted out, a row at the top of Pinned says so. That row
+goes away after 90 seconds or as soon as the new task's agent reports the
+status record `rex-rune/voice`. The app pins the task only if its agent also
+reports `rex-rune/phone`. If your command starts the agent through the
+`project_agent` action, passing `phone = true` takes care of it. Otherwise your
+command has to make sure the agent reports it.
 
 The key of the terminals needs an unlocked device. For notes from a locked
 iPhone, authorize the second key that Servers shares, with its options and the

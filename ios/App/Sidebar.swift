@@ -67,7 +67,8 @@ struct Sidebar: View {
         .background(Color.canvas)
         .contentMargins(.top, 0, for: .scrollContent)
         .safeAreaInset(edge: .top) {
-            if searching {
+            // Folding the phone starts the list anew, and what he searches for stays.
+            if searching || !workspace.query.isEmpty {
                 HStack {
                     TextField("Find a task or project", text: $workspace.query)
                         .autocorrectionDisabled()
