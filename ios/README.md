@@ -2,7 +2,8 @@
 
 The app stays dark in both light and dark appearance. On a folded iPhone Duo
 and other iPhones, the app opens full screen on the terminal of the first task
-in "Needs you". If nothing is waiting there, it shows the task list. A question
+in "Needs you". If nothing is waiting there and a task in "Voice notes" has an
+open question, it opens that one. Otherwise it shows the task list. A question
 that arrives later does not take you out of the list. Tap a task to open its
 terminal. Tasks that need you, pinned tasks and ready ones are tabs along the
 top. Tap Back to return to the task list.
@@ -38,10 +39,11 @@ Tap a choice to send it. The app stays on that task so you see the agent take
 the answer. The task keeps its place in the list, marked "Answered", until you
 go to another task. If the agent asks something else after your answer, the
 task moves to the end of "Needs you" once you leave it. The previous and next
-arrows step through "Needs you" in list order. They wrap from the last back to
-the first. If the agent replaced the question in the meantime, the app sends
-nothing and says so. Tap Page in the toolbar to open the web page an agent made
-for its question. It does not open on its own.
+arrows step through the open questions in "Needs you" and then those in
+"Voice notes", in list order. They wrap from the last back to the first. If
+the agent replaced the question in the meantime, the app sends nothing and says
+so. Tap Page in the toolbar to open the web page an agent made for its
+question. It does not open on its own.
 
 ## Set up the server
 

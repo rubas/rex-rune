@@ -379,8 +379,8 @@ fn watching_draw() {
     }
 }
 
-/// An agent that asks needs the person, also while its own subagents work, and so does its task.
-/// The folded Running shows only its count.
+/// An agent that asks needs the person, also while its own subagents work. The folded Running
+/// shows only its count.
 #[test]
 fn a_question_beside_work_needs_the_person() {
     for (mode, heading, running, row) in [
@@ -416,25 +416,27 @@ fn a_question_beside_work_needs_the_person() {
         for quiet in 0..2 {
             assert!(asks < rect(&rt, &row("other", quiet))[1], "{mode:?}");
         }
-
-        // A child that asks brings its family up, and the older question comes first.
-        let ws = &mut rt.state;
-        report(ws, 0, "third-1-0", fact("opener", "third-0-0", 7));
-        ask(ws, "third-1-0");
-        let listed = ws.terminals_by_state(Instant::now());
-        let windows = |rows: &[crate::app::terminals::Listed]| -> Vec<_> {
-            rows.iter().map(|l| l.terminal.window.clone()).collect()
-        };
-        assert_eq!(listed[0].0, Section::NeedsYou);
-        assert_eq!(
-            windows(&listed[0].1),
-            [
-                window_id("s", 1),
-                window_id("third", 0),
-                window_id("third", 1)
-            ]
-        );
     }
+}
+
+/// A helper that asks beside its work brings its task along, and the older question comes first.
+#[test]
+fn a_helper_that_asks_beside_its_work_brings_its_task_along() {
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    look_at(&mut ws, "other", 0);
+    report(&mut ws, 0, "third-1-0", fact("opener", "third-0-0", 7));
+    for block in ["s-1-0", "third-0-0", "third-1-0"] {
+        agent(&mut ws, 0, block, ProgramState::Working, None);
+    }
+    ask(&mut ws, "s-1-0");
+    ask(&mut ws, "third-1-0");
+    let (section, rows) = ws.terminals_by_state(Instant::now()).swap_remove(0);
+    assert_eq!(section, Section::NeedsYou);
+    let windows: Vec<_> = rows.iter().map(|l| l.terminal.window.as_str()).collect();
+    let [older, task, helper] =
+        [("s", 1), ("third", 0), ("third", 1)].map(|(s, i)| window_id(s, i));
+    assert_eq!(windows, [older, task, helper]);
 }
 
 /// A task whose agent is done stands under Running while an agent it started works.

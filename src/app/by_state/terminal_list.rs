@@ -770,7 +770,7 @@ fn terminal_row(
         line = line.child(icon(hint.as_deref()))
     }
     let helper = t.facts.opener.is_some();
-    if helper || t.waiting() || t.show_snooze_clock() {
+    if helper || t.show_snooze_clock() {
         let hover_id = (s.hosts[host].id, t.window.clone());
         let hovered = !s.terminal_list.show_terminal_keys
             && s.terminal_list.hovered_terminal.as_ref() == Some(&hover_id);

@@ -727,7 +727,8 @@ final class Workspace {
 
     /// The tasks of the groups that can hold a question.
     private var steps: [Terminal] {
-        [Group.waiting, .voice].flatMap { families(in: $0) }.flatMap(\.all)
+        let groups = groups
+        return [Group.waiting, .voice].flatMap { groups[$0] ?? [] }.flatMap(\.all)
     }
 
     /// The questions before and after a task, round from the last to the first.
