@@ -32,6 +32,9 @@ pub fn statuses(records: &BTreeMap<String, StatusRecord>) -> impl Iterator<Item 
 /// a turn that ended with a question. It says of itself, in the record without an id, that it
 /// works, and asks in a record of its own beside it. One that needs a permission or a sign-in is
 /// stuck, whichever record says so.
+///
+/// TODO(revert: with the next change to `ios/bridge`): Only an older iPhone app reads this, as
+/// `beside`. It kept such a question under Running.
 pub fn asks_beside_work(records: &BTreeMap<String, StatusRecord>) -> bool {
     let own = records.get("").filter(|r| r.state == ProgramState::Working);
     let mut asks = statuses(records)

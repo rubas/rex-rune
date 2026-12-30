@@ -114,28 +114,24 @@ struct WorkspaceTests {
         workspace.handle(.frame(Snapshot(target: Target(id: item.block!, host: 1, stream: 1), rows: [], bg: 0)), from: host)
     }
 
-    @Test func aQuestionBesideWorkWaitsUnderRunning() throws {
+    @Test func aQuestionBesideWorkNeedsHim() throws {
         let workspace = makeWorkspace()
         let host = server()
         workspace.wide = true
-        var beside = asking("a")
-        beside.beside = true
-        beside.works = true
-        workspace.handle(.inventory(online: true, tasks: [beside], complete: false, api: 5), from: host)
-        #expect(workspace.selection == nil, "nothing there waits for him")
-        workspace.handle(.inventory(online: true, tasks: [beside, asking("b"), task("c", .running)], api: 5), from: host)
-        let ids = workspace.terminals.map(\.id)
-        #expect(workspace.selection == ids[1])
-        #expect(workspace.families(in: .waiting).map(\.id) == [ids[1]])
-        #expect(workspace.families(in: .running).map(\.id) == [ids[0], ids[2]])
-        #expect(workspace.asking.map(\.id) == [ids[1], ids[0]], "the way through the questions still leads there, last")
-        workspace.selection = ids[0]
-        workspace.reply(to: workspace.terminals[0], with: "1. Yes")
-        #expect(workspace.isAnswered(workspace.terminals[0]))
-        #expect(workspace.families(in: .waiting).map(\.id) == [ids[1]], "an answer doesn't move it")
-        // It asks something else, and its work is over.
-        workspace.handle(.inventory(online: true, tasks: [asking("a", stamp: "2"), asking("b")], api: 5), from: host)
-        #expect(workspace.families(in: .waiting).map(\.id) == [ids[0], ids[1]])
+        // Its subagents work on. The bridge says so for an older app, which kept such a question under Running.
+        func busy(_ id: String, parent: String = "null") throws -> Entry {
+            try JSONDecoder().decode(Entry.self, from: Data("""
+                {"id": "\(id)", "project": "P", "title": "\(id)", "topic": "", "state": "waiting", "parent": \(parent),
+                 "works": true, "beside": true, "question": {"record": "ask", "text": "Ship it?", "choices": ["Yes", "No"]}}
+                """.utf8))
+        }
+        workspace.handle(.inventory(online: true, tasks: [try busy("a")], complete: false, api: 5), from: host)
+        #expect(workspace.selected?.title == "a")
+        let tasks = [task("b", .running), try busy("c", parent: "\"b\""), task("d", .running), try busy("a")]
+        workspace.handle(.inventory(online: true, tasks: tasks, api: 5), from: host)
+        #expect(workspace.families(in: .waiting).map(\.root.title) == ["b", "a"], "a subtask brings its task along")
+        #expect(workspace.families(in: .running).map(\.root.title) == ["d"])
+        #expect(workspace.asking.map(\.title) == ["c", "a"])
     }
 
     @Test func theOldestQuestionComesFirst() {

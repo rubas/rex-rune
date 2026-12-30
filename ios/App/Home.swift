@@ -21,13 +21,13 @@ struct Switcher: View {
     let workspace: Workspace
 
     var body: some View {
-        let stuck = workspace.asking.filter(workspace.isStuck)
+        let asking = workspace.asking
         HStack(spacing: 0) {
             // While he reads something else, what waits stays one tap away.
-            if let first = stuck.first, workspace.selection != workspace.held?.id,
+            if let first = asking.first, workspace.selection != workspace.held?.id,
                workspace.selected.flatMap(workspace.question) == nil {
                 Button { workspace.selection = first.id } label: {
-                    Text(stuck.count, format: .number)
+                    Text(asking.count, format: .number)
                         .font(.footnote.weight(.bold)).monospacedDigit()
                         .foregroundStyle(Color.canvas)
                         .frame(minWidth: 34, minHeight: 34)

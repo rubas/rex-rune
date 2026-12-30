@@ -595,20 +595,23 @@ fn an_alert_the_person_did_not_put_off_always_wins() {
 #[test]
 fn a_question_can_be_put_off() {
     let asks = |ws: &mut Workspace, at: &str| {
-        let BlockEvent::StatusChanged { id, mut record } =
+        let BlockEvent::StatusChanged { mut record, .. } =
             status(ProgramState::Blocked, Some(BlockedKind::Question))
         else {
             unreachable!()
         };
         record.stamp = Some(at.into());
+        let id = "rubas.mark".to_owned();
         report(ws, 0, "s-1-0", BlockEvent::StatusChanged { id, record });
     };
     let now = |ws: &Workspace| find(&ws.terminals(0, Instant::now()), "s", 1).clone();
     let (mut ws, _, _) = by_state();
     let target = ws.tab_target(0, "s", &window_id("s", 1)).unwrap();
+    // Its subagents work on meanwhile.
+    report(&mut ws, 0, "s-1-0", status(ProgramState::Working, None));
     asks(&mut ws, "10:00");
-    let stuck = now(&ws);
-    assert!(stuck.stuck() && stuck.show_snooze_clock());
+    let open = now(&ws);
+    assert!(open.waiting() && open.show_snooze_clock());
     assert_eq!(ws.snooze_option(&target).2, None);
     ws.snooze_tab(&target, When::Hours(4));
     asks(&mut ws, "10:00");

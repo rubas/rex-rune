@@ -19,7 +19,7 @@ use std::{borrow::Cow, collections::HashMap};
 
 mod tab_facts;
 use super::results_read::ResultsRead;
-use rex_rune::connection::activity::{Facts, asks_beside_work, statuses};
+use rex_rune::connection::activity::{Facts, statuses};
 pub use rex_rune::connection::titles::default_title;
 pub use tab_facts::*;
 

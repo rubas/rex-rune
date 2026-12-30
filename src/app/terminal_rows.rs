@@ -134,7 +134,6 @@ mod tests {
                 pane_title: None,
                 progress: None,
                 running: false,
-                works: false,
                 bell: false,
                 shown: true,
                 muted: false,

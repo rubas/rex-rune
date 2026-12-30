@@ -22,7 +22,7 @@ nonisolated struct Entry: Decodable, Sendable {
     var since: String?
     var agent, voice: Bool?
     var works, spoken: Bool?
-    var beside, paused: Bool?
+    var paused: Bool?
     var result, left: String?
     /// Stands for all of the above.
     var tag: String?

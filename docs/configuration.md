@@ -590,14 +590,14 @@ Empty sections disappear. **Running**, **Watching** and **Idle** start folded to
 one line each with a count. Rex remembers if you open them. The current tab
 stays visible.
 
-**Needs you** holds agents that can't go on without an answer, oldest question
-first. An agent that asks again after an answer goes to the end. Errors and
-bells come after the questions. When an agent asks something while its own
-subagents still work, it stays under **Running** with an amber dot and moves to
-**Needs you** on its own once that work ends. While **Running** is folded, its
-line says something like "2 asking" beside the count. A request for a permission
-or a sign-in always goes to **Needs you**. Answer Stack still goes through all
-the questions, starting with the ones that block an agent.
+**Needs you** holds agents with an open question, even if they or their
+subagents are still working. The oldest question comes first. An agent that
+asks again after an answer goes to the end. Errors and bells come after the
+questions. A request for a permission or a sign-in goes to **Needs you** too.
+When an agent asks something, a pinned tab stays under **Pinned** and one
+started by voice stays under **Voice notes**. An amber dot marks it there.
+Answer Stack goes through all open questions from the top of the sidebar to the
+bottom, so **Pinned** comes first, then **Needs you** and then **Voice notes**.
 
 **Ready** holds only results you haven't read yet, paused work and tabs whose
 activity is muted. A dot marks a new result until you open that tab. A result

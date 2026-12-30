@@ -607,7 +607,7 @@ fn check(ws: &Workspace, run: usize) {
         let age = |l: &crate::app::terminals::Listed| {
             l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now))
         };
-        let (asking, others): (Vec<_>, Vec<_>) = rows.iter().partition(|l| l.terminal.stuck());
+        let (asking, others): (Vec<_>, Vec<_>) = rows.iter().partition(|l| l.terminal.waiting());
         assert!(
             asking.iter().rev().is_sorted_by_key(|l| age(l)),
             "run {run}: the oldest question first"
@@ -617,7 +617,7 @@ fn check(ws: &Workspace, run: usize) {
             "run {run}: newest first in {section:?}"
         );
         assert!(
-            rows.iter().map(|l| !l.terminal.stuck()).is_sorted(),
+            rows.iter().map(|l| !l.terminal.waiting()).is_sorted(),
             "run {run}: questions before trouble"
         );
         // The random script's opener values are never real block IDs.

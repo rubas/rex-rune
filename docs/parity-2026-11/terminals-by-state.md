@@ -9,9 +9,9 @@ to see the first nine jump keys there. Press a digit while holding the key to sw
 
 | Section | What goes here |
 | --- | --- |
-| Needs you | Agents that can't go on without an answer, errors, failed progress reports and unseen bells. The oldest question comes first and trouble after the questions. |
+| Needs you | Agents with an open question, also while their subagents still work, errors, failed progress reports and unseen bells. The oldest question comes first and trouble after the questions. |
 | Ready | Results you haven't read, marked with a small dot, and paused work. |
-| Running | Active work in a quieter colour, without a program title's leading dot spinner. A short pause between updates keeps the tab in place for two seconds. Starts folded to a line with its count. An agent that asks while its own subagents work stays here with an amber dot, and the folded line says how many ask. |
+| Running | Active work in a quieter colour, without a program title's leading dot spinner. A short pause between updates keeps the tab in place for two seconds. Starts folded to a line with its count. |
 | Watching | Agents whose turn is over and that only wait for something outside, such as a chat message, and running tabs moved there by hand. Also starts folded to a line with its count. |
 | Idle | Results you read and shells where nothing runs. Also starts folded to a line with its count. |
 
@@ -51,9 +51,7 @@ records of the same program don't count. A result shows under Ready until the ta
 and another tab is on screen, then the tab goes to Watching or Running by what is left, or to Idle when nothing is.
 `state.json` keeps the time of the last result read in each pane, so one that came while the app
 was closed is new and one read before isn't. On a host without such an entry everything that is
-done counts as read. Whether an agent works beside its question (`activity::asks_beside_work`)
-shows in its record without an id, which says it works while a record of its own asks. With
-`rex-rune/rest` beside it the turn is over, so the question is stuck. When a message wakes an agent that only
+done counts as read. When a message wakes an agent that only
 watches, the end of that turn is no news, and an unread result from before shows again. The agent
 removes the record when its next turn starts.
 
