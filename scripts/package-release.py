@@ -41,16 +41,7 @@ def main():
         shutil.copytree(root / "resources", stage / "resources", ignore=shutil.ignore_patterns("*.ttf"))
         # The pacman package's update helper checks packages against this certificate.
         shutil.copy2(root / "packaging/keys/rex-linux-archive-key.asc", stage / "resources/pacman/archive-key.asc")
-        (stage / "scripts").mkdir()
-        shutil.copy2(root / "scripts/install-desktop.sh", stage / "scripts/install-desktop.sh")
-        for filename in ("LICENSE", "README.md", "CHANGELOG.md"):
-            shutil.copy2(root / filename, stage / filename)
-        (stage / "install.sh").write_text(
-            '#!/usr/bin/env bash\nset -euo pipefail\n'
-            'root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"\n'
-            f'exec bash "$root/scripts/install-desktop.sh" --copy --receipt-version {version} "$root/bin/rex-rune"\n'
-        )
-        (stage / "install.sh").chmod(0o755)
+        shutil.copy2(root / "LICENSE", stage / "LICENSE")
         licenses = stage / "licenses"
         licenses.mkdir()
         index = []

@@ -202,7 +202,7 @@ Published binaries are Linux-only.
 
 | Area | Linux | macOS |
 | --- | --- | --- |
-| Published builds | x86_64 and aarch64 packages as [prereleases](https://github.com/rubas/rex-rune/releases) | Source only; no release, installer or notarization |
+| Published builds | aarch64 packages as [prereleases](https://github.com/rubas/rex-rune/releases) | Source only; no release, installer or notarization |
 | Native UI and input | Exercised with private X11 and Wayland fixtures, not every desktop, compositor or input method | Title row and window checked by hand on macOS 27 Apple silicon; physical Option, dead keys and Finder-started acceptance not checked |
 | Server attachment | Unix socket, HTTPS/WSS and SSH hosts | Local socket, HTTPS/WSS and SSH hosts checked from source builds |
 | Links and folders | `xdg-open` and the file manager | `open` and Finder |

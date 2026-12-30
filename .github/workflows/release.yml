@@ -95,7 +95,7 @@ jobs:
       - name: Pacman package
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          python3 scripts/package-arch.py --version "$version" --arch aarch64
+          python3 scripts/package-arch.py --version "$version"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-pacman

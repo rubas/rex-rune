@@ -5,17 +5,13 @@ Only stable X.Y.Z releases are supported. No network access or signing keys.
 
 Two names appear because the client was rex-linux through 0.7.x and those clients still
 read this file. `product` stays "rex-linux", which their updater requires. Each target's
-`tarball` is the bridge archive laid out for that updater (scripts/package-release.py),
-and `archive` is the rex-rune tarball that current clients and install.sh install.
+`tarball` is the bridge archive laid out for that updater, and `archive` is the rex-rune
+tarball that current clients and install.sh install.
 """
 
-import argparse
 from datetime import datetime
 import hashlib
-import json
-from pathlib import Path
 import re
-from zoneinfo import ZoneInfo
 
 
 RELEASE_URL = "https://github.com/shuv1337/rex-rune/releases"
@@ -93,22 +89,3 @@ def generate(dist, version, update_from, published, min_glibc="2.39"):
         "update_from": update_from,
         "targets": targets,
     }
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dist", type=Path, default=Path("dist"))
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--update-from", required=True)
-    parser.add_argument("--min-glibc", default="2.39")
-    parser.add_argument("--published", default=datetime.now(ZoneInfo("America/Los_Angeles")).isoformat(timespec="seconds"))
-    args = parser.parse_args()
-    try:
-        manifest = generate(args.dist, args.version, args.update_from, args.published, args.min_glibc)
-        (args.dist / "latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    except (OSError, ValueError) as error:
-        parser.exit(1, f"release manifest: {error}\n")
-
-
-if __name__ == "__main__":
-    main()

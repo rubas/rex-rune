@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repackage a native tarball with real makepkg; no secrets or server access.
+"""Repackage our aarch64 tarball with real makepkg; no secrets or server access.
 
 Requires Docker. The x86_64 container also repackages aarch64: no cross-compilation
 or emulation, and the executable bytes are compared, never run on the wrong CPU.
@@ -72,6 +72,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dist', type=Path, default=Path('dist'))
     parser.add_argument('--version', required=True)
-    parser.add_argument('--arch', required=True, choices=ARCHES)
     args = parser.parse_args()
-    package(args.dist, args.version, arches=(args.arch,))
+    package(args.dist, args.version, arches=('aarch64',))
