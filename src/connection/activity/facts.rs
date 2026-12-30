@@ -33,15 +33,9 @@ pub fn statuses(records: &BTreeMap<String, StatusRecord>) -> impl Iterator<Item 
 /// works, and asks in a record of its own beside it. One that needs a permission or a sign-in
 /// says that in the record without an id, and is stuck.
 pub fn asks_beside_work(records: &BTreeMap<String, StatusRecord>) -> bool {
-    let own = records.get("");
-    let mut works = false;
-    let mut asks = false;
-    for record in statuses(records) {
-        works |= record.state == ProgramState::Working
-            && own.is_some_and(|own| std::ptr::eq(own, record));
-        asks |= record.state == ProgramState::Blocked;
-    }
-    works && asks
+    let own = records.get("").filter(|r| r.state == ProgramState::Working);
+    own.is_some_and(|own| statuses(records).any(|r| std::ptr::eq(own, r)))
+        && statuses(records).any(|r| r.state == ProgramState::Blocked)
 }
 
 /// What an agent whose turn is over says of it: `finished` when its reply is a result to read,

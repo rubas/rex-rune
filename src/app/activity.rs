@@ -468,7 +468,7 @@ impl Workspace {
             }
         }
         let unread = (now.iter())
-            .filter(|(key, (_, seen, latch, _))| *latch || !seen && self.unseen_done.contains(*key))
+            .filter(|(key, (_, _, latch, _))| *latch || self.unseen_done.contains(*key))
             .map(|((_, window), _)| window.as_str())
             .collect();
         let read = results_read.settle(model, &unread);
