@@ -12,6 +12,10 @@ pub struct SnoozedTab {
     /// A wall clock time so the snooze survives sleep and a restart. Write null for
     /// activity so that choosing it in another window also replaces a timer on disk.
     pub until: Option<std::time::SystemTime>,
+    /// When the server got the question that the person put off with the tab. The same one
+    /// doesn't wake it, and a newer one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 
 pub(super) fn marked_identity(tab: &Value) -> Option<Value> {

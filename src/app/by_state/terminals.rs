@@ -10,7 +10,7 @@
 use super::{
     activity::{
         PaneProgram, TabActivity, default_title, naming_block, own_name, tab_activity, tab_facts,
-        tab_word,
+        tab_word, works_on,
     },
     workspace::Workspace,
 };
@@ -137,7 +137,7 @@ pub(super) fn short_elapsed(age: Age, now: Instant) -> String {
     }
 }
 
-/// Ready collects quiet terminals, new results and paused work.
+/// What the person still has to do comes first: answer (Needs you) and read (Ready).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     NeedsYou,
@@ -148,16 +148,19 @@ pub enum Section {
     /// Agents that only wait for something outside, such as a message ([`Left::Watching`]), and
     /// the running tabs that the person set aside ([`Workspace::tab_watched`]).
     Watching,
+    /// Results that were read, and shells where nothing runs.
+    Done,
     Snoozed,
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::NeedsYou,
         Self::Ready,
         Self::Tools,
         Self::Running,
         Self::Watching,
+        Self::Done,
         Self::Snoozed,
     ];
 
@@ -168,6 +171,7 @@ impl Section {
             Self::Running => "Running",
             Self::Tools => "Tools",
             Self::Watching => "Watching",
+            Self::Done => "Done",
             Self::Snoozed => "Snoozed",
         }
     }
@@ -175,7 +179,8 @@ impl Section {
     /// Trouble, a question or an unseen bell needs the person, a paused or failed progress bar
     /// says so, and one that stopped running less than [`RUNNING_HOLD`] ago (`held`) stays
     /// in Running. A terminal whose activity isn't shown (muted, or Activity in tabs off) is
-    /// Ready, whatever its programs do.
+    /// Ready, whatever its programs do. A question that an agent asks beside its work waits in
+    /// Running until the work is over.
     pub fn of(terminal: &Terminal, held: bool) -> Self {
         use TerminalProgress::{Error, Paused};
         if terminal.tools {
@@ -185,6 +190,7 @@ impl Section {
             return Self::Ready;
         }
         match terminal.state {
+            State::NeedsYou(_) if terminal.works && !terminal.bell => Self::Running,
             State::NeedsYou(_) | State::Error => Self::NeedsYou,
             _ if terminal.bell || matches!(terminal.progress, Some(Error(_))) => Self::NeedsYou,
             _ if matches!(terminal.progress, Some(Paused(_))) => Self::Ready,
@@ -222,6 +228,8 @@ pub struct Terminal {
     pub progress: Option<TerminalProgress>,
     /// Its programs run ([`running`]).
     pub running: bool,
+    /// Its agent goes on working beside the question it asks ([`works_on`]).
+    pub works: bool,
     /// Its bell rang while it was out of sight.
     pub bell: bool,
     /// It shows its activity: Activity in tabs is on and it isn't muted.
@@ -257,13 +265,18 @@ impl Terminal {
     }
 
     pub fn show_snooze_clock(&self) -> bool {
-        self.section == Section::Ready && self.facts.opener.is_none()
+        (self.section == Section::Ready || self.stuck()) && self.facts.opener.is_none()
     }
 
-    /// Its agent waits for the person: a question, a permission or a sign-in, listed under
-    /// Needs you. Trouble, a bell or a failed progress bar there wait for no answer.
+    /// Its agent asks the person something: a question, a permission or a sign-in. Trouble, a
+    /// bell or a failed progress bar wait for no answer, and a snoozed question for none yet.
     pub fn waiting(&self) -> bool {
-        self.shown && matches!(self.state, State::NeedsYou(_))
+        self.shown && self.wake.is_none() && matches!(self.state, State::NeedsYou(_))
+    }
+
+    /// It asks, and nothing goes on until the person answers.
+    pub fn stuck(&self) -> bool {
+        self.waiting() && !self.works
     }
 
     /// Another agent opened it, so it stays with that agent.
@@ -283,7 +296,8 @@ pub fn age(terminal: &Terminal, now: Instant) -> Duration {
     terminal.age.map_or(Duration::MAX, |a| a.elapsed(now))
 }
 
-/// The age of the latest question in each family, at the index of its root.
+/// The age of the oldest question in each family that keeps an agent from working, at the index
+/// of its root.
 pub fn asked<'a>(
     rows: impl ExactSizeIterator<Item = &'a Listed>,
     roots: &[usize],
@@ -291,35 +305,47 @@ pub fn asked<'a>(
 ) -> Vec<Option<Duration>> {
     let mut asked = vec![None; rows.len()];
     for (l, &root) in rows.zip(roots) {
-        if l.terminal.waiting() {
+        if l.terminal.stuck() {
             let age = age(&l.terminal, now);
-            asked[root] = Some(asked[root].map_or(age, |other| age.min(other)));
+            asked[root] = Some(asked[root].map_or(age, |other| age.max(other)));
         }
     }
     asked
 }
 
 /// Each family stays together in its root's section, or in Needs you while any of it waits for
-/// the person. Families sort newest first, by their latest question or else by their root, with
-/// equal ages and unknown ones in the server's order. A child that waits comes right after the
-/// root, then the others, newest first.
+/// the person. One whose root is done runs as long as a child does. Under Needs you the oldest
+/// question comes first, so an agent that asks again after an answer goes to the end, and
+/// trouble follows the questions. The other families sort newest first by their root, with equal
+/// ages and unknown ones in the server's order. A child that asks comes right after the root,
+/// then the others, newest first.
 pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
     let age = |t: &Terminal| age(t, now);
     // Resolve families before splitting the list. Only a question brings up the parent. An
     // error doesn't, as the parent's agent gets it.
     let roots = super::terminal_rows::roots(&terminals);
     let asked = asked(terminals.iter(), &roots, now);
-    let families: Vec<_> = (terminals.iter().zip(&asked))
-        .map(|(l, &asked)| {
+    let mut child_runs = vec![false; terminals.len()];
+    for (l, &root) in terminals.iter().zip(&roots) {
+        child_runs[root] |= l.terminal.section == Section::Running;
+    }
+    let families: Vec<_> = (terminals.iter().zip(&asked).zip(child_runs))
+        .map(|((l, &asked), child_runs)| {
             let section = if asked.is_some() {
                 Section::NeedsYou
             } else if l.terminal.helper() {
                 Section::Ready
+            } else if child_runs && l.terminal.section == Section::Done {
+                Section::Running
             } else {
                 l.terminal.section
             };
             // A short-lived viewer must not move its caller up the list.
-            let place = (l.terminal.helper(), asked.unwrap_or(age(&l.terminal)));
+            let place = (
+                l.terminal.helper(),
+                asked.is_none(),
+                asked.map_or(age(&l.terminal), |asked| Duration::MAX - asked),
+            );
             (section, place)
         })
         .collect();
@@ -429,6 +455,7 @@ impl Workspace {
                         .then(|| self.tab_clock(index, &session.session_id, id, state.timed(), now))
                         .flatten(),
                     running: running(&activity),
+                    works: works_on(model, window),
                     message: activity.msg.filter(|_| shown),
                     progress: activity.progress,
                     bell,
@@ -462,13 +489,16 @@ impl Workspace {
                     match terminal.facts.rest.and_then(|rest| rest.left) {
                         Some(Left::Watching) => terminal.section = Section::Watching,
                         Some(Left::Working) => terminal.section = Section::Running,
+                        None if !matches!(terminal.progress, Some(TerminalProgress::Paused(_))) => {
+                            terminal.section = Section::Done;
+                        }
                         None => {}
                     }
                 }
                 if terminal.section == Section::Running && self.tab_watched(index, id) {
                     terminal.section = Section::Watching;
                 }
-                if terminal.section != Section::NeedsYou
+                if (terminal.section != Section::NeedsYou || terminal.waiting())
                     && let Some(wake) = self.snooze_label(index, id)
                 {
                     terminal.wake = Some(wake);

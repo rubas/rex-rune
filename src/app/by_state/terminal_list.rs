@@ -307,6 +307,7 @@ pub fn key(section: Group) -> &'static str {
         Group::Activity(Section::Running) => "running",
         Group::Activity(Section::Tools) => "tools",
         Group::Activity(Section::Watching) => "watching",
+        Group::Activity(Section::Done) => "done",
         Group::Activity(Section::Snoozed) => "snoozed",
     }
 }
@@ -315,8 +316,10 @@ struct Arranged {
     pub section: Group,
     pub rows: Vec<Listed>,
     pub entries: Vec<terminal_rows::Entry>,
-    /// How many tabs Running and Watching hold while they are folded to one line.
+    /// How many tabs a section at the foot holds while it is folded to one line.
     pub count: Option<usize>,
+    /// How many of its tabs ask something while they are out of sight.
+    pub asking: usize,
     /// Its height with every task in sight.
     pub unfolded: f32,
 }
@@ -427,7 +430,7 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
             let mut body = col()
                 .key(section_key(a.section))
                 .instant_changes()
-                .child(group_header(a.section, open, a.count, stays));
+                .child(group_header(a.section, open, a.count, a.asking, stays));
             let mut current = None;
             for (i, entry) in a.entries.iter().enumerate() {
                 let listed = &a.rows[entry.index];
@@ -476,7 +479,7 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
 pub fn at_foot(section: Group) -> bool {
     matches!(
         section,
-        Group::Activity(Section::Running | Section::Watching | Section::Snoozed)
+        Group::Activity(Section::Running | Section::Watching | Section::Done | Section::Snoozed)
     )
 }
 
@@ -497,19 +500,30 @@ fn unfolded(s: &Workspace, section: Group) -> bool {
         Group::Activity(Section::Running) => set.running_open,
         Group::Activity(Section::Tools) => !set.tools_folded,
         Group::Activity(Section::Watching) => set.watching_open,
+        Group::Activity(Section::Done) => set.done_open,
         Group::Activity(Section::Snoozed) => s.terminal_list.snoozed_open,
     }
 }
 
 /// `stays` says that it stays put at the foot by itself once pressed. Holding it there too would
 /// scroll the other sections.
-fn group_header(section: Group, open: bool, count: Option<usize>, stays: bool) -> El {
+fn group_header(
+    section: Group,
+    open: bool,
+    count: Option<usize>,
+    asking: usize,
+    stays: bool,
+) -> El {
     let l = list_inks();
     let rest = match section {
         Group::Activity(Section::NeedsYou) => l.amber,
         Group::Pinned | Group::Voice | Group::Activity(Section::Ready) => l.sec,
         Group::Activity(
-            Section::Running | Section::Tools | Section::Watching | Section::Snoozed,
+            Section::Running
+            | Section::Tools
+            | Section::Watching
+            | Section::Done
+            | Section::Snoozed,
         ) => l.muted,
     };
     let id = format!("terminal-section-header:{}", key(section));
@@ -540,6 +554,7 @@ fn group_header(section: Group, open: bool, count: Option<usize>, stays: bool) -
                 Group::Activity(Section::Running) => &mut s.settings.running_open,
                 Group::Activity(Section::Tools) => &mut s.settings.tools_folded,
                 Group::Activity(Section::Watching) => &mut s.settings.watching_open,
+                Group::Activity(Section::Done) => &mut s.settings.done_open,
                 Group::Activity(Section::Snoozed) => &mut s.terminal_list.snoozed_open,
             };
             *flag = !*flag;
@@ -554,6 +569,16 @@ fn group_header(section: Group, open: bool, count: Option<usize>, stays: bool) -
         })
         .child(text(label).font(medium(11.5).lh(17.)).color(rgb(rest)))
         .child(el().h(1.).grow(1.).fill(rgb(l.line)).inert())
+        .children((asking > 0).then(|| {
+            text(if asking == 1 {
+                "1 asks".to_owned()
+            } else {
+                format!("{asking} ask")
+            })
+            .key(format!("terminal-section-asks:{}", key(section)))
+            .font(medium(11.5).lh(17.).features("'tnum' 1"))
+            .color(rgb(l.amber))
+        }))
         .children(count.map(|n| {
             text(n.to_string())
                 .font(medium(11.5).lh(17.).features("'tnum' 1"))
@@ -739,8 +764,8 @@ fn terminal_row(
         );
     }
     // The section can be the family's, for a question of a child.
-    let needs_you = !layout.delegate && Section::of(t, false) == Section::NeedsYou;
-    if layout.asks || layout.mixed && needs_you {
+    let needs_you = !layout.delegate && (t.waiting() || Section::of(t, false) == Section::NeedsYou);
+    if layout.asks || (layout.mixed || t.works) && needs_you {
         line = line.child(
             el().key(format!("terminal-attention:{id}"))
                 .size(6., 6.)
@@ -1311,8 +1336,13 @@ impl Workspace {
             .map(|(section, rows)| {
                 let counted = matches!(
                     section,
-                    Group::Activity(Section::Running | Section::Watching)
+                    Group::Activity(Section::Running | Section::Watching | Section::Done)
                 ) && !unfolded(self, section);
+                let asking = if counted {
+                    rows.iter().filter(|l| l.terminal.waiting()).count()
+                } else {
+                    0
+                };
                 let count = counted.then(|| {
                     let tabs = rows.iter().filter(|l| l.terminal.facts.opener.is_none());
                     tabs.count()
@@ -1353,6 +1383,7 @@ impl Workspace {
                     rows,
                     entries,
                     count,
+                    asking,
                     unfolded: unfolded_height,
                 }
             })

@@ -87,6 +87,33 @@ fn has_closed(model: &HostModel, block: &str) -> bool {
     views.all(|view| view.is_some_and(|v| !v.windows.iter().flat_map(blocks).any(|b| b == block)))
 }
 
+/// When the server got the question that this tab's row shows.
+pub fn question_stamp(model: &HostModel, window: &session::Window) -> Option<String> {
+    let records = blocks(window).filter_map(|block| model.activity.get(block));
+    deciding(records.flat_map(statuses))
+        .filter(|r| r.state == ProgramState::Blocked)?
+        .stamp
+        .clone()
+}
+
+/// Whether everything this tab asks comes from agents that go on working meanwhile, such as with
+/// subagents after a turn that ended with a question. Such an agent says of itself, in the record
+/// without an id, that it works, and asks in one of its own beside it. One that needs a
+/// permission or a sign-in says so in the record without an id, and is stuck.
+pub fn works_on(model: &HostModel, window: &session::Window) -> bool {
+    let mut asking = blocks(window)
+        .filter_map(|block| model.activity.get(block))
+        .filter(|records| statuses(records).any(|r| r.state == ProgramState::Blocked))
+        .peekable();
+    asking.peek().is_some()
+        && asking.all(|records| {
+            let own = records.get("");
+            statuses(records).any(|r| {
+                r.state == ProgramState::Working && own.is_some_and(|own| std::ptr::eq(own, r))
+            })
+        })
+}
+
 /// The pane of `window` whose program waits for the person: the pane of the record that
 /// speaks for the tab ([`tab_activity`]), so it is the question the tab's row shows.
 pub fn waiting_block(model: &HostModel, window: &session::Window) -> Option<String> {

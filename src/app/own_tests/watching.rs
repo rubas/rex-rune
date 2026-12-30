@@ -359,3 +359,215 @@ fn watching_draw() {
         camera.snap(&mut rt, &format!("{name}-open"));
     }
 }
+
+/// A morning with many agents: some are stuck on a question, two ask while their subagents work,
+/// a few results are new and most were read long ago. Run individually with REX_TEST_SNAP_DIR.
+#[test]
+fn busy_morning_draw() {
+    let Some(mut camera) = Camera::new() else {
+        return;
+    };
+    let (mut ws, _rx) = busy_morning();
+    let size = (1024., 1100.);
+    ws.viewport = [size.0, size.1];
+    ws.settings.sidebar_width = 271.;
+    let mut rt = studio(ws, size, Env::new(true, 2.), true);
+    settle(&mut rt);
+    camera.snap(&mut rt, "busy-morning");
+    rt.update(|s, _| s.settings.running_open = true);
+    settle(&mut rt);
+    camera.snap(&mut rt, "busy-morning-running");
+}
+
+#[derive(Clone, Copy)]
+enum Doing {
+    /// It asked and does nothing until the answer comes.
+    Asks(&'static str),
+    /// It asked, and its subagents go on.
+    AsksAndWorks(&'static str),
+    Works,
+    Watches,
+    /// Its result, and whether the person read it.
+    Done(&'static str, bool),
+}
+
+fn busy_morning() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
+    use Doing::*;
+    let agents: [(&str, u64, Option<usize>, Doing); 24] = [
+        (
+            "Shop: checkout copy",
+            9,
+            None,
+            Asks("Which of the three headlines should go live?"),
+        ),
+        (
+            "Search: faster index",
+            4,
+            None,
+            AsksAndWorks("Can I also move the old index to the new format?"),
+        ),
+        (
+            "Launch: landing page",
+            760,
+            None,
+            Asks("Can the new hero go to staging?"),
+        ),
+        ("Launch: pricing", 700, Some(2), Works),
+        (
+            "Launch: screenshots",
+            720,
+            Some(2),
+            Done("Six screenshots at both sizes.", true),
+        ),
+        (
+            "Mail: spam filter",
+            35,
+            None,
+            Asks("Block the whole domain or only this sender?"),
+        ),
+        (
+            "Phone: pair two devices",
+            6,
+            None,
+            AsksAndWorks("Can you send me the key from your second phone?"),
+        ),
+        (
+            "Desk: compare chairs",
+            62,
+            None,
+            Asks("Should I order the grey one for 240?"),
+        ),
+        (
+            "Docs: rewrite the guide",
+            3,
+            None,
+            Done("The guide is half as long and every example runs.", false),
+        ),
+        (
+            "Backup: weekly restore",
+            18,
+            None,
+            Done("Restored last night's backup in 4 minutes.", false),
+        ),
+        (
+            "Fonts: smaller files",
+            130,
+            None,
+            Done("The page loads 180 KB less.", true),
+        ),
+        (
+            "Calendar: time zones",
+            170,
+            None,
+            Done("Fixed, with a test for the change to summer time.", true),
+        ),
+        (
+            "Invoices: December",
+            200,
+            None,
+            Done("All 14 invoices are booked.", true),
+        ),
+        (
+            "Kitchen: find a lamp",
+            260,
+            None,
+            Done("Three lamps under 150, all in stock.", true),
+        ),
+        ("Crash on wake", 320, None, Done("The fix is merged.", true)),
+        (
+            "Icons: dark mode",
+            400,
+            None,
+            Done("All 32 icons read well on dark.", true),
+        ),
+        (
+            "Trip: train tickets",
+            500,
+            None,
+            Done("Booked for the 12th.", true),
+        ),
+        (
+            "Upgrade the database",
+            640,
+            None,
+            Done("Staging runs on the new version.", true),
+        ),
+        ("API: rate limits", 2, None, Works),
+        ("Tests: flaky login", 14, None, Works),
+        ("Player: subtitles", 22, None, Works),
+        ("Import: old archive", 48, None, Works),
+        ("Sofa: seller chat", 90, None, Watches),
+        ("Parcel: delivery date", 210, None, Watches),
+    ];
+    let (mut ws, rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    ws.settings.hosts[0].label = "laptop".into();
+    let window = |i: usize| format!("window:busy-{i}");
+    let block = |i: usize| format!("busy-{i}-0");
+    let windows: Vec<_> = (agents.iter().enumerate())
+        .map(|(i, (name, ..))| {
+            json!({"window_id":window(i),"label":name,"focused_block_id":block(i),
+                "layers":[{"kind":"tiled","blocks":[
+                    {"block_id":block(i),"creator_name":activity::TERMINAL}]}]})
+        })
+        .collect();
+    let view = json!({"session_id":"busy","revision":1,"active_window_id":window(18),
+        "windows":windows});
+    ws.hosts[1].model.sessions.clear();
+    ws.hosts[1].model.views.clear();
+    let host = ws.hosts[0].id;
+    let m = &mut ws.hosts[0].model;
+    m.sessions = vec![session("busy")];
+    m.views = [("busy".to_owned(), serde_json::from_value(view).unwrap())].into();
+    m.selected = Some("busy".into());
+    m.local_tabs.clear();
+    let now = Instant::now();
+    for (i, (name, minutes, parent, doing)) in agents.into_iter().enumerate() {
+        m.status_read.insert(block(i));
+        m.foreground.insert(block(i), vec![7]);
+        let record = |state, msg: Option<&str>| StatusRecord {
+            state,
+            msg: msg.map(Into::into),
+            owner: Some(7),
+            age: Some(Age {
+                observed: now,
+                initial: Duration::from_secs(minutes * 60),
+                reported: false,
+            }),
+            ..Default::default()
+        };
+        let mut records = std::collections::BTreeMap::new();
+        let mut says = |fact: &str, value: String| {
+            let mut record = record(ProgramState::Idle, None);
+            record.title = Some(value);
+            records.insert(format!("{}/{fact}", activity::FACTS), record);
+        };
+        let project = name.split(':').next().unwrap().to_lowercase();
+        says("model", "opus".into());
+        says("repo", project);
+        if let Some(parent) = parent {
+            says("opener", block(parent));
+        }
+        if matches!(doing, Watches) {
+            says("rest", "watching".into());
+        }
+        let (own, question) = match doing {
+            Asks(question) => (record(ProgramState::Done, None), Some(question)),
+            AsksAndWorks(question) => (record(ProgramState::Working, None), Some(question)),
+            Works | Watches => (record(ProgramState::Working, None), None),
+            Done(result, _) => (record(ProgramState::Done, Some(result)), None),
+        };
+        records.insert(String::new(), own);
+        if let Some(question) = question {
+            let mut asked = record(ProgramState::Blocked, Some(question));
+            asked.kind = Some(BlockedKind::Question);
+            records.insert("rubas.mark".into(), asked);
+        }
+        m.activity.insert(block(i), records);
+        if matches!(doing, Done(_, false)) {
+            ws.unseen_done.insert((host, window(i)));
+        }
+    }
+    ws.track_activity(0);
+    (ws, rx)
+}

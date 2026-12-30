@@ -589,7 +589,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
                 Section::Running => &mut working_rows,
                 Section::Watching => &mut watching_rows,
                 Section::Tools => &mut tool_rows,
-                Section::NeedsYou | Section::Ready => &mut ready_rows,
+                Section::NeedsYou | Section::Ready | Section::Done => &mut ready_rows,
             };
             rows.push(build_row(s, RowSource::Live(host, t), row_key, now));
         }

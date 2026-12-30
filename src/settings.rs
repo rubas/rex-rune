@@ -476,6 +476,8 @@ pub struct Settings {
     pub watched_tabs: Vec<MarkedTab>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub watching_open: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub done_open: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub page_comments: Vec<PageComment>,
     pub pane_density: PaneDensity,
@@ -690,6 +692,7 @@ impl Default for Settings {
             snoozed_tabs: Vec::new(),
             watched_tabs: Vec::new(),
             watching_open: false,
+            done_open: false,
             page_comments: Vec::new(),
             pane_density: PaneDensity::default(),
             pane_header: PaneHeader::default(),

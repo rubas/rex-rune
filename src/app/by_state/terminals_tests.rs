@@ -670,7 +670,7 @@ fn check(ws: &Workspace, run: usize) {
                         && (t.state == State::Working || t.running || held)
                 }
                 Section::Ready => matches!(t.state, State::Done { .. } | State::Idle) && !held,
-                Section::Tools | Section::Watching | Section::Snoozed => false, // None is in this run.
+                Section::Tools | Section::Watching | Section::Done | Section::Snoozed => false, // None is in this run.
             };
             assert!(placed, "run {run}: {t:?} held {held}");
         }

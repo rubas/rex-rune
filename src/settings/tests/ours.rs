@@ -104,6 +104,7 @@ fn snoozes_merge_by_tab_and_expiry_only_removes_the_timer_it_saw() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("workspace.json");
     let tab = |window: &str, until| SnoozedTab {
+        question: None,
         tab: MarkedTab {
             endpoint: E1.into(),
             session: "work".into(),
