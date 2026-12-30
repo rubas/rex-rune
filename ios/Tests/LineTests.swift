@@ -22,7 +22,7 @@ struct LineTests {
     @Test func aServerThatRefusesThePhoneIsNotAskedAgain() async throws {
         for (error, attempts) in [(ConnectionError.refused, 1), (.wrongHost, 1), (.disconnected, 2)] {
             var dialed = 0, ended = false
-            let line = Line { @MainActor in
+            let line = Line { @MainActor _ in
                 dialed += 1
                 throw error
             } tell: { change in

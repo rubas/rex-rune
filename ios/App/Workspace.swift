@@ -302,8 +302,12 @@ final class Workspace {
             }
             for server in new {
                 let command = Self.command(for: server)
-                lines[server.id] = Line {
-                    try await Connection.connect(to: server, identity: key, command: command)
+                lines[server.id] = Line { copy in
+                    // Without tags we can't say what we have, so the bridge starts from nothing.
+                    let tags = copy.tags
+                    return try await Connection.connect(to: server, identity: key,
+                                                        command: [command, tags].joined(separator: " "),
+                                                        copy: tags.isEmpty ? Copy() : copy)
                 } tell: { [weak self] in self?.hear($0, from: server) }
             }
         }
@@ -324,6 +328,13 @@ final class Workspace {
                 }
                 last = now
             }
+        }
+    }
+
+    /// Whether a server may still bring tasks. It says that it's there before it knows them.
+    var isConnecting: Bool {
+        status.contains { id, status in
+            status == .connecting || status == .reconnecting || status == .online && known[id]?.complete == false
         }
     }
 

@@ -1,9 +1,11 @@
 //! What the phone has already. It gets only what changed, and no more than it can take, so that a
 //! slow network shows the newest state and not a queue of old ones.
 use super::{Entry, screen::Run};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -85,17 +87,30 @@ impl Pace {
     }
 }
 
-/// The tasks that the phone doesn't have like this, and all their ids if those or their order
-/// changed.
-pub fn tasks<'a>(before: &[Entry], now: &'a [Entry]) -> (Vec<&'a Entry>, Option<Vec<&'a str>>) {
-    let had: HashMap<&str, &Entry> = before.iter().map(|e| (e.id.as_str(), e)).collect();
-    let changed = now
-        .iter()
-        .filter(|e| had.get(e.id.as_str()) != Some(e))
-        .collect();
-    let ids = |entries: &'a [Entry]| entries.iter().map(|e| e.id.as_str()).collect();
-    let same = before.iter().map(|e| &e.id).eq(now.iter().map(|e| &e.id));
-    (changed, (!same).then(|| ids(now)))
+/// The length of a tag, which stands for a task and all that we said about it. The phone keeps the
+/// tags and names them on its next connection, so that it gets only what it missed.
+pub const TAG: usize = 8;
+
+pub fn tags(tasks: &[Entry]) -> Vec<String> {
+    let tag = |task| {
+        let hash = Sha256::digest(serde_json::to_vec(task).expect("a task"));
+        URL_SAFE_NO_PAD.encode(&hash[..TAG / 4 * 3])
+    };
+    tasks.iter().map(tag).collect()
+}
+
+#[derive(Serialize)]
+pub struct Tagged<'a> {
+    #[serde(flatten)]
+    task: &'a Entry,
+    tag: &'a str,
+}
+
+/// The tasks whose tag the phone doesn't have.
+pub fn tasks<'a>(had: &[String], now: &'a [Entry], tags: &'a [String]) -> Vec<Tagged<'a>> {
+    let had: HashSet<&String> = had.iter().collect();
+    let all = now.iter().zip(tags).filter(|(_, tag)| !had.contains(tag));
+    all.map(|(task, tag)| Tagged { task, tag }).collect()
 }
 
 /// Rows that the phone has: where they go, where they are in its last picture and how many.

@@ -527,6 +527,8 @@ fn serve(
     let mut rows = vec![];
     let mut list: Option<Arc<List>> = None;
     let mut told: Option<Arc<List>> = None;
+    let mut tags = phone.tasks.clone();
+    let mut started = None;
     let mut overlay = None;
     let mut refresh = true;
     let mut projects = Projects::Empty;
@@ -576,16 +578,31 @@ fn serve(
             && told.as_ref() != Some(list)
         {
             let now = Instant::now();
+            let mut message = json!({"api":4, "online":list.online, "complete":list.complete,
+                "projects":list.projects, "drops":drop::config().exists()});
             match pace.wait(Kind::List, now) {
+                // Until we know them all, the phone keeps the tasks from its last connection. It
+                // hears only that we are here.
+                _ if told.is_none() && !(list.online && list.complete) => {
+                    message["complete"] = json!(false);
+                    message["tasks"] = json!([]);
+                    if started.as_ref() != Some(&message) {
+                        emit(&message)?;
+                        started = Some(message);
+                    }
+                }
                 Some(Duration::ZERO) => {
-                    let mut message = json!({"api":4, "online":list.online, "complete":list.complete,
-                        "projects":list.projects, "drops":drop::config().exists()});
                     if let Some(n) = pace.next() {
-                        let before = told.as_ref().map_or(&[][..], |told| &told.tasks);
-                        let (changed, order) = sync::tasks(before, &list.tasks);
+                        let next = sync::tags(&list.tasks);
+                        let ids = || list.tasks.iter().map(|task| &task.id);
+                        let same = match &told {
+                            Some(told) => told.tasks.iter().map(|task| &task.id).eq(ids()),
+                            None => tags == next,
+                        };
                         message["n"] = json!(n);
-                        message["tasks"] = json!(changed);
-                        message["order"] = json!(order);
+                        message["tasks"] = json!(sync::tasks(&tags, &list.tasks, &next));
+                        message["order"] = json!((!same).then(|| ids().collect::<Vec<_>>()));
+                        tags = next;
                     } else {
                         message["tasks"] = json!(list.tasks);
                     }

@@ -233,10 +233,10 @@ class Protocol:
     # An older bridge ignores the words after its name and sends everything each time.
     command = "rex-rune-mobile sync 0A1B2C3D-0000-4000-8000-000000000001"
 
-    def __init__(self, write):
+    def __init__(self, write, last=None):
         self.write = write
-        self.copy = Copy()
-        self.tasks, self.complete = 0, False
+        self.copy = Copy(last and last.copy)
+        self.tasks, self.complete, self.list_bytes = 0, False, 0
         self.target, self.screen = None, ""
         self.waits = False
 
@@ -246,6 +246,7 @@ class Protocol:
         if "n" in message:
             self.write(dict(op="took", n=message["n"]))
         if "tasks" in message:
+            self.list_bytes += len(line)
             self.tasks = len(message["tasks"])
             self.complete = message["online"] and message["complete"]
             return "tasks"
@@ -273,14 +274,14 @@ class Protocol:
 class Phone:
     """An ssh client that notes when each message was here."""
 
-    def __init__(self, ssh, log):
+    def __init__(self, ssh, log, last=None):
         self.log = log
         self.lists, self.frames = [], []
         self.changed, self.over = threading.Condition(), None
-        self.protocol = Protocol(self.write)
+        self.protocol = Protocol(self.write, last and last.protocol)
         self.started = time.time()
         with log.open("w") as errors:
-            self.process = subprocess.Popen([*ssh, self.protocol.command], stdin=subprocess.PIPE,
+            self.process = subprocess.Popen([*ssh, self.protocol.command, *self.protocol.copy.words()], stdin=subprocess.PIPE,
                                             stdout=subprocess.PIPE, stderr=errors)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
@@ -542,26 +543,39 @@ def measure(binary, profile):
             seen = [when and round(when - at, 3) for when, at in zip(shows, pressed)]
             frames = [entry for entry in phone.frames if entry[0] < end]
             old = ages(frames, start, end)
+            # He was away for a moment. The app shows the same terminal again.
+            network.cut()
+            time.sleep(2)
+            with Phone([*ssh, "-p", str(network.port), "127.0.0.1"], Path(env["HOME"], "ssh.log"), phone) as again:
+                again.protocol.show(pane, COLS, ROWS)
+                back = again.first(again.lists, lambda _, tasks, complete: complete and tasks == count)
+                seen_again = again.first(again.frames, lambda _, shown, keys: shown)
+                if None in (back, seen_again):
+                    raise RuntimeError("The next connection brought no list or no frame")
+                after = dict(again_list=round(back - again.started, 3),
+                             again_frame=round(seen_again - again.started, 3),
+                             again_bytes=again.protocol.list_bytes)
             return dict(
                 first_list=round(first - phone.started, 3),
                 complete_list=round(whole - phone.started, 3), first_frame=round(start - asked, 3),
                 bytes_per_second=round(passed / (end - start)),
                 age_median=round(statistics.median(old), 3), age_worst=round(max(old), 3),
                 frames_per_second=round(len(frames) / (end - start), 1),
-                key=None if None in seen else statistics.median(seen), keys=seen)
+                key=None if None in seen else statistics.median(seen), keys=seen, **after)
 
 
 COLUMNS = dict(first_list="first list s", complete_list="full list s", first_frame="first frame s",
                bytes_per_second="down B/s", age_median="age s", age_worst="worst age s",
-               frames_per_second="frames/s", key="key s")
+               frames_per_second="frames/s", key="key s", again_list="list again s",
+               again_frame="frame again s", again_bytes="list again B")
 
 
 def table(results):
     lines = [["profile", *COLUMNS.values()]]
     for profile, result in results.items():
         lines.append([profile, *(f"over {LIMIT}" if result[name] is None else
-                                 f"{result[name]:.2f}" if name != "bytes_per_second" else
-                                 str(result[name]) for name in COLUMNS)])
+                                 str(result[name]) if name in ("bytes_per_second", "again_bytes") else
+                                 f"{result[name]:.2f}" for name in COLUMNS)])
     widths = [max(map(len, column)) for column in zip(*lines)]
     return "\n".join("  ".join(cell.rjust(width) for cell, width in zip(line, widths))
                      for line in lines)

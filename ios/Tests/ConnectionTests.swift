@@ -47,4 +47,22 @@ struct ConnectionTests {
         #expect(throws: (any Error).self) { try take(4, [:], order: "[\"b\"]") }
         #expect(try take(nil, ["d": "D"], order: "null") == ["D"], "an older bridge sends all of them")
     }
+
+    @Test func theNextConnectionBringsOnlyWhatChanged() throws {
+        func take(_ copy: inout Copy, _ n: String, _ tasks: [(String, String)], order: String) throws -> [String] {
+            let list = tasks.map {
+                "{\"id\":\"\($0)\",\"project\":\"P\",\"title\":\"\($1)\",\"topic\":\"\",\"state\":\"ready\",\"tag\":\"tag-\($1)\"}"
+            }.joined(separator: ",")
+            let line = "{\(n)\"online\":true,\"complete\":true,\"tasks\":[\(list)],\"order\":\(order)}"
+            guard case .inventory(_, let entries, _, _, _, _) = try copy.take(Data(line.utf8)).event else { return [] }
+            return entries.map(\.title)
+        }
+        var copy = Copy()
+        #expect(copy.tags.isEmpty)
+        _ = try take(&copy, "\"n\":1,", [("a", "AAAA"), ("b", "BBBB")], order: "[\"b\",\"a\"]")
+        #expect(copy.tags == "tag-BBBBtag-AAAA")
+        #expect(try take(&copy, "", [], order: "null") == [], "the bridge is there and still looks for the tasks")
+        #expect(try take(&copy, "\"n\":1,", [("a", "A2A2")], order: "null") == ["BBBB", "A2A2"])
+        #expect(copy.tags == "tag-BBBBtag-A2A2")
+    }
 }

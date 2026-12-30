@@ -4007,7 +4007,11 @@ async fn run_host(
             // Dropping this connection cancels all reads on its discovery sockets.
             let mut usage_reader = server_usage::Reader::default();
             let mut discovery_reads = tokio::task::JoinSet::new();
-            let mut pace = tokio::time::interval(prefetch::PACE);
+            // A client without a window has nothing else to do, and its list waits for these.
+            let mut pace = tokio::time::interval(match kind {
+                rexrs::ClientKind::Other => Duration::from_millis(1),
+                _ => prefetch::PACE,
+            });
             pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut expiry = tokio::time::interval(Duration::from_millis(100));
             let mut metadata_due = false;
@@ -4112,8 +4116,9 @@ async fn run_host(
                 let out = sweep.in_flight() + usize::from(prefetch.in_flight());
                 let naming = matches!(next, Some(status_sweep::Work::Name(..)));
                 if !exclusive {
-                    status_sweep::coverage(shared, &state, (next.is_some() && !naming) || out > sweep.names_in_flight());
+                    // The names first, or the pass would seem over between the two.
                     status_sweep::names::coverage(shared, naming || sweep.names_in_flight() > 0);
+                    status_sweep::coverage(shared, &state, (next.is_some() && !naming) || out > sweep.names_in_flight());
                 }
                 // A layout the sidebar is waiting for goes before the names.
                 let next = next.filter(|_| {

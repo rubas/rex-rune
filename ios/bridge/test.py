@@ -56,8 +56,13 @@ def fixture(projects=False):
 class Copy:
     """What the phone has already, so that the bridge sends only what changed."""
 
-    def __init__(self):
-        self.took, self.tasks, self.order, self.rows = 0, {}, [], []
+    def __init__(self, last=None):
+        self.took, self.rows = 0, []
+        self.tasks, self.order = (dict(last.tasks), last.order) if last else ({}, [])
+
+    def words(self):
+        """What the phone says about it when it connects again."""
+        return ["".join(self.tasks[id].get("tag", "") for id in self.order)] * bool(self.order)
 
     def whole(self, message):
         if "n" not in message:
@@ -79,11 +84,12 @@ class Copy:
 class Bridge:
     """The phone. With `sync` it keeps a copy, as the app does now. Older apps get everything."""
 
-    def __init__(self, binary, env, sync=False, device=None):
-        self.process = subprocess.Popen([binary, *["sync"] * sync, *[device] * bool(device)], env=env, text=True,
+    def __init__(self, binary, env, sync=False, device=None, last=None):
+        self.epoch, self.listed = None, False
+        self.sync, self.copy = sync, Copy(last)
+        words = [*["sync"] * sync, *[device] * bool(device), *self.copy.words()]
+        self.process = subprocess.Popen([binary, *words], env=env, text=True,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        self.epoch = None
-        self.sync, self.copy = sync, Copy()
 
     def __enter__(self):
         return self
@@ -99,7 +105,9 @@ class Bridge:
     def receive(self, predicate):
         for line in self.process.stdout:
             message = json.loads(line)
-            assert ("n" in message) == (self.sync and ("tasks" in message or "rows" in message)), message
+            # Until the bridge knows all tasks, it says only that it is here.
+            self.listed = self.listed or bool(message.get("complete"))
+            assert ("n" in message) == (self.sync and ("rows" in message or "tasks" in message and self.listed)), message
             message = self.copy.whole(message)
             if self.copy.took:
                 self.send(op="took", n=self.copy.took)
@@ -372,6 +380,34 @@ def test_lost(binary):
             assert stays.process.poll() is None, "another phone stays"
 
 
+def test_again(binary):
+    """The next connection brings only what the phone missed."""
+    phone = "0A1B2C3D-0000-4000-8000-000000000001"
+
+    def again(last):
+        with Bridge(binary, env, True, phone, last) as bridge:
+            for line in bridge.process.stdout:
+                message = json.loads(line)
+                if message["complete"]:
+                    return bridge.copy, message, bridge.copy.whole(dict(message))["tasks"]
+                assert message["tasks"] == [], "the phone keeps what it has"
+
+    with fixture() as (env, api):
+        first, sent, all = again(None)
+        assert len(sent["tasks"]) == len(sent["order"]) == 2, sent
+        same, sent, tasks = again(first)
+        assert (sent["tasks"], sent["order"], tasks) == ([], None, all), sent
+        made = api("session.create", label="Later", initial_windows=[{"layout": {"block": {
+            "flavor": "com.superlogical.terminal.shell", "options": {"shell": "/bin/sh", "cwd": env["HOME"]}}}}])
+        more, sent, tasks = again(same)
+        assert len(sent["tasks"]) == 1 and len(sent["order"]) == 3, sent
+        api("session.destroy", session_id=made["session_id"])
+        assert again(more)[2] == all
+        # He comes back with tags that nobody knows, as after an update of the bridge.
+        more.tasks = {id: dict(task, tag="x" * 8) for id, task in more.tasks.items()}
+        assert again(more)[2] == all
+
+
 def test_slow(binary):
     """A phone that takes nothing for a while gets the newest picture next, not all of them."""
     with fixture() as (env, api):
@@ -481,6 +517,7 @@ if __name__ == "__main__":
     for sync in (True, False):
         test(sys.argv[1], sync)
         test_agent(sys.argv[1], sync)
+    test_again(sys.argv[1])
     test_slow(sys.argv[1])
     test_lost(sys.argv[1])
     test_drop(sys.argv[1])
