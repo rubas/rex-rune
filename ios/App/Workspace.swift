@@ -331,6 +331,13 @@ final class Workspace {
         }
     }
 
+    /// Whether a server may still bring tasks. It says that it's there before it knows them.
+    var isConnecting: Bool {
+        status.contains { id, status in
+            status == .connecting || status == .reconnecting || status == .online && known[id]?.complete == false
+        }
+    }
+
     /// The bridge knows from the name which connection this one replaces. Two addresses of the same
     /// server are two connections, so each has its own name.
     private static func command(for server: Server) -> String {

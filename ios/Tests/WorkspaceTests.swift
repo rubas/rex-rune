@@ -121,6 +121,15 @@ struct WorkspaceTests {
         #expect(workspace.selection == nil, "it never opens by itself")
     }
 
+    @Test func aServerWithoutItsTasksStillConnects() {
+        let workspace = makeWorkspace()
+        let host = server()
+        workspace.handle(.inventory(online: true, tasks: [], complete: false), from: host)
+        #expect(workspace.isConnecting)
+        workspace.handle(.inventory(online: true, tasks: [], complete: true), from: host)
+        #expect(!workspace.isConnecting)
+    }
+
     @Test func anOfflineServerEndsTheLoading() {
         let workspace = makeWorkspace()
         let off = server(), on = server()
