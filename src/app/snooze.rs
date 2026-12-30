@@ -1,6 +1,6 @@
-//! Keep a quiet tab out of Ready without moving it, muting it or marking it read.
+//! Keep a quiet tab out of Ready, or a question out of Needs you, without moving it, muting it or marking it read.
 use super::{
-    activity::{TabActivity, blocks, tab_facts},
+    activity::{TabActivity, blocks, question_stamp, tab_facts},
     panel::{Entry, Intent, Panel, PanelKind},
     tabs::{TabAction, TabTarget},
     terminals::{Section, Terminal, running},
@@ -230,7 +230,8 @@ pub(super) fn wake_line(
         )
 }
 
-/// A timer can outlast an ordinary run. A question, failure or bell always comes first.
+/// A timer can outlast an ordinary run. A failure, a bell or a question that the person didn't put
+/// off with the tab always comes first.
 pub(super) fn urgent(activity: &TabActivity, bell: bool) -> bool {
     bell || matches!(activity.state, ProgramState::Blocked | ProgramState::Error)
         || matches!(activity.progress, Some(TerminalProgress::Error(_)))
@@ -278,7 +279,13 @@ impl Waking {
             || (!self.work_started.is_empty()
                 && blocks(window).any(|b| self.work_started.contains(b)));
         if let Some(mark) = s.snooze(index, id) {
-            if alert || (mark.until.is_none() && (changed || (visible && running(activity)))) {
+            let put_off = !bell
+                && activity.state == ProgramState::Blocked
+                && mark.question.is_some()
+                && mark.question == question_stamp(&host.model, window);
+            if alert && !put_off
+                || (mark.until.is_none() && (changed || (visible && running(activity))))
+            {
                 self.woken.insert(id.clone());
             }
         } else if (alert || changed) && tab_facts(&host.model, window).opener.is_some() {
@@ -391,8 +398,8 @@ impl Workspace {
             return Some("Snooze the parent tab");
         }
         // A finished job can be set aside during the brief Running hold.
-        if Section::of(tab, false) != Section::Ready {
-            return Some("Only for ready tabs");
+        if !tab.stuck() && Section::of(tab, false) != Section::Ready {
+            return Some("Only when ready or waiting for you");
         }
         let needs_you = |t: &Terminal| t.section == Section::NeedsYou && t.facts.opener.is_some();
         if rows.iter().any(needs_you)
@@ -461,6 +468,10 @@ impl Workspace {
             self.warn("Can't determine tomorrow's local time. Choose a duration instead.");
             return;
         };
+        let model = &self.hosts[target.host].model;
+        let question = model
+            .window_in(&target.session, Some(&target.window))
+            .and_then(|window| question_stamp(model, window));
         self.settings.snoozed_tabs.push(SnoozedTab {
             tab: MarkedTab {
                 endpoint: self.settings.hosts[target.host].endpoint.clone(),
@@ -468,6 +479,7 @@ impl Workspace {
                 window: target.window.clone(),
             },
             until,
+            question,
         });
         self.save();
         self.relist();

@@ -28,6 +28,20 @@ pub fn statuses(records: &BTreeMap<String, StatusRecord>) -> impl Iterator<Item 
         .map(|(_, record)| record)
 }
 
+/// Whether the agent in a pane goes on working beside what it asks, such as with subagents after
+/// a turn that ended with a question. It says of itself, in the record without an id, that it
+/// works, and asks in a record of its own beside it. One that needs a permission or a sign-in is
+/// stuck, whichever record says so.
+pub fn asks_beside_work(records: &BTreeMap<String, StatusRecord>) -> bool {
+    let own = records.get("").filter(|r| r.state == ProgramState::Working);
+    let mut asks = statuses(records)
+        .filter(|r| r.state == ProgramState::Blocked)
+        .peekable();
+    own.is_some_and(|own| statuses(records).any(|r| std::ptr::eq(own, r)))
+        && asks.peek().is_some()
+        && asks.all(|r| !matches!(r.kind, Some(BlockedKind::Permission | BlockedKind::Auth)))
+}
+
 /// What an agent whose turn is over says of it: `finished` when its reply is a result to read,
 /// and `working` or `watching` for what it left running, separated by a space.
 const REST: &str = "rex-rune/rest";
@@ -168,5 +182,13 @@ impl HostModel {
         self.foreground.get(block)?;
         self.facts(block).rest.filter(|rest| rest.finished)?;
         self.activity.get(block)?.get(REST)
+    }
+
+    /// The report of the agent or program in `block` that is done with everything.
+    pub fn done(&self, block: &str) -> Option<&StatusRecord> {
+        let records = self.activity.get(block)?;
+        statuses(records)
+            .max_by_key(|&r| (r.state, r.stamp.as_ref()))
+            .filter(|r| r.state == ProgramState::Done)
     }
 }

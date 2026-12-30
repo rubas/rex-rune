@@ -157,6 +157,7 @@ fn by_state_middle_click_checks_the_clicked_tab_for_a_quiet_close() {
     let (mut ws, rx) = idle(CloseConfirm::IfProgram);
     busy(&mut ws, "block:b");
     ws.set_tab_position(rex_rune::settings::TabPosition::ByState);
+    ws.settings.idle_open = true;
     // The list by state's row for tab "single" of session "s" on host 0.
     let key = "terminal:0:s:single";
     let mut rt = runtime(ws);

@@ -263,7 +263,7 @@ fn overlay_fixture() -> (
         (ProgramState::Blocked, Some(BlockedKind::Permission)),
         "Deploy staging",
         Some("Approve terraform apply?"),
-        90,
+        420,
     );
     set_status(
         &mut ws,
@@ -281,7 +281,7 @@ fn overlay_fixture() -> (
         (ProgramState::Blocked, Some(BlockedKind::Question)),
         "Release tag review",
         Some("Confirm release tag?"),
-        420,
+        90,
     );
     set_status(
         &mut ws,
