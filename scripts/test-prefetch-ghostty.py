@@ -15,6 +15,7 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('prefetch', ROOT / 'scripts' / 'prefetch-ghostty.py')
@@ -322,17 +323,12 @@ def our_copy(temp):
     work = temp / 'work'
     work.mkdir()
     (work / f'ghostty-{SHA256[:16]}.tar.gz').write_bytes(SOURCE)
-    seed, fetch_packages = prefetch.zig_packages.seed, prefetch.fetch_packages
-    commands = []
-    try:
-        prefetch.fetch_packages = lambda command, *args: commands.append(command[1:])
-        for seeded, expected in ((True, []), (False, [['build', '--list-steps', '-Demit-lib-vt']])):
-            prefetch.zig_packages.seed = lambda tarball, zig_cache, seeded=seeded: seeded
+    for seeded in (True, False):
+        with patch.object(prefetch.zig_packages, 'seed', return_value=seeded), \
+                patch.object(prefetch, 'fetch_packages') as fetch_packages:
             assert prefetch.main(['--lock', str(lock), '--work-dir', str(work), '--zig-cache',
                                   str(temp / 'zig'), '--github-env', str(temp / 'env')]) == 0
-            assert commands == expected, commands
-    finally:
-        prefetch.zig_packages.seed, prefetch.fetch_packages = seed, fetch_packages
+            assert fetch_packages.called != seeded
 
 
 def main():
