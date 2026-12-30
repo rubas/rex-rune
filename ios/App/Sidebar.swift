@@ -66,7 +66,7 @@ struct Sidebar: View {
         .scrollContentBackground(.hidden)
         .background(Color.canvas)
         .contentMargins(.top, 0, for: .scrollContent)
-        .safeAreaInset(edge: .top) {
+        .safeAreaInset(edge: .top, spacing: 0) {
             // Folding the phone starts the list anew, and what he searches for stays.
             if searching || !workspace.query.isEmpty {
                 HStack {
@@ -84,6 +84,7 @@ struct Sidebar: View {
                     .frame(width: 44, height: 44)
                 }
                 .padding(.leading, 14)
+                .padding(.bottom, 8)
                 .background(Color.canvas)
             } else if !split {
                 // Without a bar up there, the rows would go on behind the clock.
