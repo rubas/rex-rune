@@ -50,6 +50,7 @@
 
 ### Changed
 
+- **Task list at launch on your iPhone.** On a folded iPhone Duo and other iPhones, Rex Rune now starts on the task list instead of jumping straight into a waiting agent's terminal. On iPad and an unfolded iPhone Duo, the first task in "Needs you" still opens beside the list.
 - Rex Rune now uses the official Rex app icon on desktop, iPhone and iPad, without the BETA badge. If you never picked an icon on desktop, you now see Rex instead of Shell. Choose Shell under App icon in Settings → Interface to switch back.
 - Open project no longer lists running agents. Use the sidebar or Find a terminal to open them.
 - In By state, helpers always stay under their tab, so a waiting helper brings its tab to Needs you and shows right underneath. Running now sits at the bottom above Watching and Snoozed, with Tools right after Ready. When the list is too long for the window, those bottom sections stay in sight if they fit.

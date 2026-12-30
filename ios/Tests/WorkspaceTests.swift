@@ -89,15 +89,15 @@ struct WorkspaceTests {
         #expect(workspace.asking.map(\.id) == ids)
     }
 
-    @Test func theFirstQuestionOpensOnlyWhileTheTasksLoad() {
+    @Test func theFirstQuestionOpensOnlyBesideTheList() {
         let host = server()
-        for (complete, opens) in [(false, true), (true, false)] {
+        for wide in [false, true] {
             let workspace = makeWorkspace()
-            workspace.arriving = [host.id]
-            workspace.handle(.inventory(online: true, tasks: [], complete: complete), from: host)
+            workspace.wide = wide
+            workspace.handle(.inventory(online: true, tasks: [], complete: false), from: host)
             workspace.handle(.inventory(online: true, tasks: [asking("a")]), from: host)
-            #expect(workspace.full == opens)
-            #expect((workspace.selection != nil) == opens, "a later question leaves him in the list")
+            #expect((workspace.selection != nil) == wide, "the folded phone stays on the list")
+            #expect(workspace.full == wide)
         }
     }
 
@@ -117,7 +117,7 @@ struct WorkspaceTests {
     @Test func aQuestionBesideWorkNeedsHim() throws {
         let workspace = makeWorkspace()
         let host = server()
-        workspace.arriving = [host.id]
+        workspace.wide = true
         // Its subagents work on. The bridge says so for an older app, which kept such a question under Running.
         func busy(_ id: String, parent: String = "null") throws -> Entry {
             try JSONDecoder().decode(Entry.self, from: Data("""
@@ -300,16 +300,6 @@ struct WorkspaceTests {
         #expect(!workspace.isConnecting)
     }
 
-    @Test func anOfflineServerEndsTheLoading() {
-        let workspace = makeWorkspace()
-        let off = server(), on = server()
-        workspace.arriving = [off.id, on.id]
-        workspace.handle(.inventory(online: false, tasks: []), from: off)
-        workspace.handle(.inventory(online: true, tasks: [], complete: true), from: on)
-        workspace.handle(.inventory(online: true, tasks: [asking("a")]), from: on)
-        #expect(!workspace.full)
-    }
-
     @Test func foldingGoesOnWithTheOpenTerminal() {
         let workspace = makeWorkspace()
         workspace.handle(.inventory(online: true, tasks: [asking("a")]), from: server())
@@ -320,6 +310,10 @@ struct WorkspaceTests {
         #expect(workspace.full)
         workspace.selection = nil
         #expect(!workspace.full, "no empty screen after its terminal closed")
+        workspace.wide = true
+        workspace.selection = nil
+        workspace.wide = false
+        #expect(!workspace.full, "without a terminal beside it, the list stays")
     }
 
     @Test func aNewSizeKeepsTheLinesUntilTheNextOnesCome() {
