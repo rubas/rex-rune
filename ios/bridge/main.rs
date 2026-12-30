@@ -179,6 +179,8 @@ struct Entry {
     voice: bool,
     /// He started it by voice.
     spoken: bool,
+    /// He started it from his iPhone or his watch.
+    phone: bool,
 }
 
 /// What the list of the phone shows.
@@ -333,6 +335,7 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                     state,
                     parent: facts.opener,
                     spoken: facts.voice,
+                    phone: facts.phone,
                     question: records.and_then(questions::question).map(Wait::from),
                     works: records
                         .into_iter()

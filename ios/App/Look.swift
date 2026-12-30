@@ -10,6 +10,7 @@ extension Color {
     static let strong = Color(rgb: 0xe6edf3)
     static let quiet = Color(rgb: 0x93a5b5)
     static let attention = Color(rgb: 0xe9b44c)
+    static let done = Color(rgb: 0x8fce8b)
     static let action = Color(rgb: 0x7cc4ff)
 }
 

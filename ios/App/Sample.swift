@@ -40,23 +40,23 @@ extension Workspace {
         composer.plan.recents = projects.prefix(3).map { .init(server: laptop, project: $0) }
         func row(_ id: String, _ project: String, _ title: String, _ topic: String,
                  _ state: Terminal.State = .ready, parent: String? = nil,
-                 ago minutes: Double = 5, question: Question? = nil, watching: Bool = false, spoken: Bool = false) -> Terminal {
+                 ago minutes: Double = 5, phone: Bool = false, question: Question? = nil, watching: Bool = false) -> Terminal {
             Terminal(id: id, server: project == "Studio" ? build : laptop, host: project == "Studio" ? "build" : "laptop", project: project,
                      title: title, topic: topic, state: state, parent: parent,
                      question: question, watching: watching, since: .now.addingTimeInterval(-60 * minutes),
-                     agent: true, voice: true, result: state == .ready ? "\(minutes)" : nil, spoken: spoken)
+                     agent: true, voice: true, result: state == .ready ? "\(minutes)" : nil, phone: phone)
         }
         listed = [
             row("search", "Atlas", "Improve project search", "Show exact matches before recent projects", .running, ago: 12),
             row("typos", "Atlas", "Test typo matching", "Find a project with a missing letter", .running, parent: "search", ago: 9),
             row("recent", "Atlas", "Check recent results", "Keep the order of recent projects", parent: "search", ago: 3),
             row("keys", "Studio", "Keyboard shortcuts", "Move between tabs without switching projects", ago: 47),
-            row("export", "Atlas", "Calendar exports", "Use local time or UTC for shared events?", .waiting, ago: 2, question: Question(
+            row("export", "Atlas", "Calendar exports", "Use local time or UTC for shared events?", .waiting, ago: 2, phone: true, question: Question(
                 record: "ask", text: "Which time zone should shared events use?",
                 why: "They have no owner, so I can’t tell whose zone counts.", page: "/demo/zones.html",
                 choices: ["Local time of each guest", "UTC in every export", "Ask when exporting"])),
             row("folders", "Studio", "Search folder names", "Search inside folders as well as project names", ago: 18),
-            row("archive", "Inbox", "Empty inbox", "Open the next unread thread after archiving", ago: 130),
+            row("archive", "Inbox", "Empty inbox", "Open the next unread thread after archiving", ago: 130, phone: true),
             row("migrate", "Website", "Plan the schema change", "Run the migration?", .waiting, ago: 21, question: Question(
                 record: "ask", text: "May I run the migration on staging?",
                 why: "It adds one column and takes about 20 seconds.", choices: ["Yes, run it", "Not yet"])),
@@ -71,12 +71,12 @@ extension Workspace {
             row("cache", "Search", "Warm the cache", "Measure the first search of the day", .running, ago: 4),
             row("backup", "Fleet", "Test the backups", "Restore the newest one", .running, ago: 16),
             row("invoice", "Billing", "Round invoice totals", "Add the missing cases", .running, ago: 22),
-            row("photos", "Notes", "Answer the supplier", "Waits for a reply", .running, ago: 95, watching: true),
-            row("receipt", "Billing", "Send receipts by email", "Adding the email to the checkout", .running, ago: 1, spoken: true),
-            row("hours", "Website", "Holiday opening hours", "The page shows the new hours", ago: 6, spoken: true),
+            row("photos", "Notes", "Answer the supplier", "Waits for a reply", .running, ago: 95, phone: true, watching: true),
+            row("receipt", "Billing", "Send receipts by email", "Adding the email to the checkout", .running, ago: 1, phone: true),
+            row("hours", "Website", "Holiday opening hours", "The page shows the new hours", ago: 6, phone: true),
             row("icons", "Studio", "Refresh the icons", "Check dark mode contrast", ago: 300)
         ]
-        pins = ["search", "keys"]
+        pins = Set(["search", "keys"] + listed.filter(\.phone).map(\.id))
         seen = ["archive": "130.0", "docs": "65.0"]
         snoozes = ["icons": Date.now.addingTimeInterval(3600)]
     }

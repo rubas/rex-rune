@@ -76,6 +76,7 @@ extension Workspace {
             gone = closing.ids.subtracting(known.ids)
         }
         listed.removeAll { gone.contains($0.id) }
+        pins.subtract(gone)
         if let selection, gone.contains(selection) { self.selection = nil }
     }
 

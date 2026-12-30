@@ -1039,6 +1039,7 @@ impl Options {
             model: self.model.clone(),
             effort: self.effort.clone(),
             task,
+            phone: false,
             reply,
         }
     }

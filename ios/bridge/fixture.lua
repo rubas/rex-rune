@@ -2,16 +2,17 @@
 rex.action {
   name = "project_agent",
   title = "Project fixture",
-  args = { op = "string", project = "string?", agent = "string?", task = "string?", effort = "string?" },
+  args = { op = "string", project = "string?", agent = "string?", task = "string?", effort = "string?", phone = "boolean?" },
   run = function(ctx, args)
     if ctx.server or ctx.session_id then error("Unexpected target") end
     if args.op == "list" then
       return {
         projects = { "demo/Atlas", "demo/Studio", "demo/Inbox", "demo/Website", "tools/Studio" },
-        agents = { "codex", "claude", "agy" }, without_project = true, codex_effort = true
+        agents = { "codex", "claude", "agy" }, without_project = true, codex_effort = true, phone = true
       }
     end
     local project = args.project or "No project"
+    if not args.phone then error("It comes from the phone") end
     if args.op ~= (args.project and "start" or "start_without_project") then error("Unexpected operation") end
     local command = { "/bin/sh", "-c", [[printf '%s\n' "$@"; read -r reply]], "stub",
                       project, args.agent, args.effort or "default", args.task }

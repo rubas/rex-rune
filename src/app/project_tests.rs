@@ -386,6 +386,7 @@ fn new_task_prefers_the_configured_host_and_preserves_the_text_on_failure() {
         effort: Some(effort),
         reply,
         origin: None,
+        phone: false,
     } = request(&rx[1])
     else {
         panic!()

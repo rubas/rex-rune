@@ -174,7 +174,6 @@ struct RootView: View {
                 }
             }
             .toolbar {
-                Button("New Task", systemImage: "plus") { workspace.compose() }
                 // Folded, the list has it beside its counters.
                 if width == .regular {
                     Button("Servers", systemImage: "server.rack") { workspace.showsServers = true }
@@ -182,5 +181,7 @@ struct RootView: View {
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            // Folded, the bar would only hold empty space.
+            .toolbarVisibility(width == .regular ? .automatic : .hidden, for: .navigationBar)
     }
 }

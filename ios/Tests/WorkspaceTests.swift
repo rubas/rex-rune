@@ -36,29 +36,64 @@ struct WorkspaceTests {
         workspace.handle(.inventory(online: true, tasks: [parent, child, waiting]), from: host)
         let item = workspace.terminals[0]
         workspace.pins.insert(item.id)
-        // What waits comes before a pin, and right below its task.
-        let family = workspace.families(in: .waiting)
+        // What waits comes right below its task, which says so itself.
+        let family = workspace.families(in: .pinned)
         #expect(family.map(\.root) == [item])
         #expect(family.first?.children == [workspace.terminals[2], workspace.terminals[1]])
-        #expect(workspace.families(in: .pinned).isEmpty)
+        #expect(family.map(workspace.standing) == [.waiting])
+        #expect(workspace.families(in: .waiting).isEmpty)
         workspace.snoozes[item.id] = .distantFuture
         #expect(workspace.families(in: .snoozed).map(\.root) == [item])
-        #expect(workspace.families(in: .waiting).isEmpty)
+        #expect(workspace.families(in: .pinned).isEmpty)
     }
 
-    @Test func pinnedTasksThatStoppedComeFirst() {
+    @Test func pinnedTasksComeInTheOrderHeNeedsThem() {
         let workspace = makeWorkspace()
         let host = server()
         var watches = task("watches", .running)
         watches.watching = true
         let tasks = [task("runs", .running), watches, task("done"), task("parent"),
-                     task("child", .running, parent: "parent"), task("new", result: "1")]
+                     task("child", .running, parent: "parent"), task("new", result: "1"), asking("asks")]
         workspace.handle(.inventory(online: true, tasks: [], api: 5), from: host)
         workspace.handle(.inventory(online: true, tasks: tasks, api: 5), from: host)
         for item in workspace.terminals { workspace.pins.insert(item.id) }
         let pinned = workspace.families(in: .pinned)
-        #expect(pinned.map(\.root.title) == ["done", "new", "runs", "watches", "parent"])
-        #expect(pinned.map(workspace.stopped) == [true, true, false, false, false])
+        #expect(pinned.map(\.root.title) == ["asks", "new", "runs", "parent", "watches", "done"])
+        #expect(pinned.map(workspace.standing) == [.waiting, .ready, .running, .running, .watching, .idle])
+        #expect(workspace.asking.map(\.title) == ["asks"])
+        #expect(workspace.switcher.map(\.title) == ["asks", "new", "runs", "parent", "watches", "done"])
+    }
+
+    @Test func whatHeStartedOnTheGoGetsOnePin() {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let host = server()
+        var mine = task("mine", .running)
+        mine.phone = true
+        let tasks = [mine, task("other", .running)]
+        var workspace = Workspace(defaults: defaults)
+        workspace.handle(.inventory(online: true, tasks: tasks), from: host)
+        #expect(workspace.families(in: .pinned).map(\.root.title) == ["mine"])
+        workspace.pins = []
+        workspace.handle(.inventory(online: true, tasks: tasks), from: host)
+        #expect(workspace.pins.isEmpty, "he took it away")
+        workspace = Workspace(defaults: defaults)
+        workspace.handle(.inventory(online: true, tasks: tasks), from: host)
+        #expect(workspace.pins.isEmpty, "also after the app starts again")
+    }
+
+    @Test func anAnswerKeepsItsPlaceUnderPinned() {
+        let workspace = makeWorkspace()
+        let host = server()
+        workspace.handle(.inventory(online: true, tasks: [task("new", result: "1"), asking("a"), asking("b")], api: 5), from: host)
+        for item in workspace.terminals { workspace.pins.insert(item.id) }
+        let id = workspace.terminals[1].id
+        workspace.selection = id
+        workspace.pending[id] = Request(op: .answer, id: "a", text: "1. Yes", question: workspace.terminals[1].question)
+        workspace.handle(.result(id: "a", accepted: true), from: host)
+        #expect(workspace.families(in: .pinned).map(\.root.title).prefix(2) == ["a", "b"])
+        #expect(workspace.families(in: .pinned).first.map(workspace.standing) == .running)
+        workspace.selection = nil
+        #expect(workspace.families(in: .pinned).first?.root.title == "b")
     }
 
     private func asking(_ id: String, stamp: String = "1") -> Entry {
@@ -359,7 +394,6 @@ struct WorkspaceTests {
         let ids = workspace.terminals.map(\.id)
         #expect(workspace.families(in: .waiting).map(\.root.id) == [ids[0], ids[2]])
         #expect(workspace.families(in: .running).map(\.root.id) == [ids[1]])
-        #expect(workspace.families(in: .voice).isEmpty)
     }
 
     @Test func voiceNotesGoToTheServerThatTakesThem() {

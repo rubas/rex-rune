@@ -137,6 +137,7 @@ ask() {
     report "state=idle:id=ask/why:msg=$(text 'CI is green.')"
     report "state=blocked:kind=question:id=ask:msg=$(text "$1")"
 }
+report "state=idle:id=rex-rune/phone:title=$(text 1)"
 ask 'Ship now?'
 while read -r line; do
     case $line in
@@ -186,7 +187,7 @@ def test_agent(binary, sync):
             task = asks("Ship now?")
             question = task["question"]
             assert question["choices"] == ["Ship it", "Wait"] and question["why"] == "CI is green.", question
-            assert task["voice"] and task["state"] == "waiting" and "." not in task["since"], task
+            assert task["voice"] and task["phone"] and task["state"] == "waiting" and "." not in task["since"], task
             assert not task["beside"] and "result" not in task, task
 
             # He answers from the list, with no terminal open.
