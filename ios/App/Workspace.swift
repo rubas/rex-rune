@@ -22,6 +22,14 @@ struct Terminal: Identifiable, Hashable {
     var voice = false
     /// Whether the agent works, also while its question is open.
     var works = false
+    /// Whether it asks something and goes on working, such as with subagents.
+    var beside = false
+    /// Whether its progress bar is paused.
+    var paused = false
+    /// When the result came that its agent left. Empty when the server doesn't say.
+    var result: String?
+    /// What goes on beside the result: "working" or "watching".
+    var left: String?
     /// Whether he started it by voice, from the record button.
     var spoken = false
 
@@ -37,6 +45,7 @@ enum Group: String, CaseIterable {
     case ready = "Ready"
     case running = "Running"
     case watching = "Watching"
+    case idle = "Idle"
     case snoozed = "Snoozed"
 }
 
@@ -60,12 +69,25 @@ final class Workspace {
     /// The tasks he had started by voice before that note.
     @ObservationIgnored private var heard: Set<Terminal.ID> = []
     /// The task he just answered. It keeps its place until he goes to another one.
-    private(set) var held: Terminal.ID?
+    private(set) var held: Asker?
+    /// Where the tasks that he answers stood, from the answer until the server took it.
+    @ObservationIgnored private var askers: [Terminal.ID: Asker] = [:]
+    /// The results he opened, by their time. One that he read on the desktop still counts as new.
+    var seen: [Terminal.ID: String] = [:] { didSet { if !isSample { defaults.set(seen, forKey: "seen") } } }
+    /// The task whose result he reads now. It stays under Ready until he leaves it.
+    private var reading: Terminal.ID?
     var pins: Set<String> = [] { didSet { if !isSample { defaults.set(Array(pins), forKey: "pins") } } }
-    var snoozes: [String: Date] = [:] { didSet { if !isSample { defaults.set(snoozes, forKey: "snoozes") } } }
-    // The desktop keeps what works or only waits to one line each.
-    var folded: Set<Group> = [.running, .watching, .snoozed] {
-        didSet { if !isSample { defaults.set(folded.map(\.rawValue), forKey: "folded") } }
+    var snoozes: [String: Date] = [:] {
+        didSet {
+            putOff = putOff.filter { snoozes[$0.key] != nil }
+            if !isSample { defaults.set(snoozes, forKey: "snoozes") }
+        }
+    }
+    /// When the last question came that he snoozed with a task. Only a newer one wakes it.
+    private var putOff: [Terminal.ID: Date] = [:] { didSet { if !isSample { defaults.set(putOff, forKey: "putOff") } } }
+    // The desktop keeps what needs nothing from him to one line each.
+    var folded: Set<Group> = [.running, .watching, .idle, .snoozed] {
+        didSet { if !isSample { defaults.set(folded.map(\.rawValue), forKey: "foldedGroups") } }
     }
     /// The size of the open terminal while it takes the phone's width.
     private(set) var grid: Grid?
@@ -155,11 +177,16 @@ final class Workspace {
         composer = TaskDraft(directory: draftDirectory)
         self.defaults = defaults
         self.pins = Set(defaults.stringArray(forKey: "pins") ?? [])
-        if let saved = defaults.stringArray(forKey: "folded") {
+        if let saved = defaults.stringArray(forKey: "foldedGroups") {
             folded = Set(saved.compactMap(Group.init))
+        } else if let saved = defaults.stringArray(forKey: "folded") {
+            // TODO(revert: 2027-03-01): Saved before there was the group Idle.
+            folded = Set(saved.compactMap(Group.init)).union([.idle])
         }
         fits = !defaults.bool(forKey: "desktopWidth")
         self.snoozes = defaults.dictionary(forKey: "snoozes") as? [String: Date] ?? [:]
+        putOff = defaults.dictionary(forKey: "putOff") as? [String: Date] ?? [:]
+        seen = defaults.dictionary(forKey: "seen") as? [String: String] ?? [:]
         if let data = defaults.data(forKey: "servers") {
             servers = (try? JSONDecoder().decode([Server].self, from: data)) ?? []
         }
@@ -191,6 +218,7 @@ final class Workspace {
         let prefix = server.id.uuidString + "/"
         pins = pins.filter { !$0.hasPrefix(prefix) }
         snoozes = snoozes.filter { !$0.key.hasPrefix(prefix) }
+        seen = seen.filter { !$0.key.hasPrefix(prefix) }
         drafts = drafts.filter { !$0.key.hasPrefix(prefix) }
         attached = attached.filter { !$0.key.hasPrefix(prefix) }
         expanded = expanded.filter { !$0.hasPrefix(prefix) }
@@ -403,7 +431,10 @@ final class Workspace {
         case .file(let id, let bytes):
             reads.removeValue(forKey: id)?.reply.resume(returning: bytes)
         case .inventory(let online, let tasks, let complete, let epoch, let version, let drops):
-            defer { if toShow?.id != shown { show() } }
+            defer {
+                if toShow?.id != shown { show() }
+                noteResult()
+            }
             api[server.id] = version
             lines[server.id]?.answers = remembers(server.id)
             let took = dropServer == server && status[server.id] == .online
@@ -430,7 +461,10 @@ final class Workspace {
                          question: entry.question, watching: entry.watching == true,
                          since: entry.since.flatMap { try? Date($0, strategy: .iso8601) },
                          agent: entry.agent == true, voice: entry.voice == true, works: entry.works == true,
-                         spoken: entry.spoken == true)
+                         beside: entry.beside == true, paused: entry.paused == true,
+                         // An older bridge doesn't tell a result from an idle shell.
+                         result: entry.result ?? (version < 5 && entry.state == .ready ? entry.since ?? "" : nil),
+                         left: entry.left, spoken: entry.spoken == true)
             }
             let ids = Set(list.map(\.id))
             known[server.id] = (ids, complete)
@@ -445,6 +479,11 @@ final class Workspace {
             terminals.removeAll { $0.server == server.id }
             terminals.insert(contentsOf: list, at: terminals.firstIndex { $0.server.map(later.contains) == true }
                              ?? terminals.endIndex)
+            wake()
+            if complete {
+                let left = seen.filter { !$0.key.hasPrefix(identity("")) || ids.contains($0.key) }
+                if left.count < seen.count { seen = left }
+            }
             sendAgain(on: server.id)
             if openStartedTask() { return }
             if wide || !arriving.isEmpty { arrive() }
@@ -570,12 +609,29 @@ final class Workspace {
         full = true
     }
 
-    /// Goes to the first question, unless he already chose a task.
+    /// Goes to the first question that keeps an agent from working, unless he already chose a task.
     func arrive() {
-        if selection == nil, let first = asking.first { open(first) }
+        if selection == nil, let first = asking.first(where: isStuck) { open(first) }
+    }
+
+    /// He has read a result once its terminal was on the screen.
+    private func noteResult() {
+        guard resting == nil else { return }
+        let item = toShow
+        if reading != nil, reading != item?.id { reading = nil }
+        guard let item, let result = item.result, !result.isEmpty, seen[item.id] != result else { return }
+        seen[item.id] = result
+        reading = item.id
+    }
+
+    private func isUnread(_ item: Terminal) -> Bool {
+        guard let result = item.result else { return false }
+        // Without its time we can't tell whether he read this one or an earlier one.
+        return result.isEmpty || reading == item.id || seen[item.id] != result
     }
 
     private func show() {
+        noteResult()
         #if DEBUG && targetEnvironment(simulator)
         if isSample {
             shown = toShow?.id
@@ -649,19 +705,20 @@ final class Workspace {
         answered[Asked(id: id, question: question)] = true
     }
 
-    /// Everything that waits for an answer, in the order of the list.
+    /// Every question, in the order of the list. Those of agents that work on meanwhile come last.
     var asking: [Terminal] {
-        askers.filter { waits($0) && $0.question != nil }
+        steps.filter { waits($0) && $0.question != nil }
     }
 
-    /// The groups that can hold a question.
-    private var askers: [Terminal] {
-        [Group.waiting, .voice].flatMap { families(in: $0) }.flatMap { [$0.root] + $0.children }
+    /// The questions and the one he just answered.
+    private var steps: [Terminal] {
+        let all = Group.allCases.filter { $0 != .snoozed }.flatMap { families(in: $0) }.flatMap(\.all)
+        return all.filter(stays) + all.filter { !stays($0) && asks($0) }
     }
 
     /// The questions before and after a task, round from the last to the first.
     func questions(around item: Terminal) -> (previous: Terminal, next: Terminal)? {
-        let list = askers
+        let list = steps
         let start = list.firstIndex { $0.id == item.id } ?? list.endIndex
         let others = (list[start...] + list[..<start]).filter {
             $0.id != item.id && waits($0) && $0.question != nil
@@ -696,6 +753,7 @@ final class Workspace {
             return
         }
         let question = question(of: item)
+        if question != nil { askers[item.id] = Asker(item) }
         #if DEBUG && targetEnvironment(simulator)
         if isSample {
             if choice == nil { drafts[item.id] = nil; attached[item.id] = nil }
@@ -779,13 +837,14 @@ final class Workspace {
             // The sample has no agent that takes the answer.
             if !isSample { doubt(question, of: id) }
         }
-        if selection == id { held = id }
+        let asker = askers.removeValue(forKey: id) ?? terminals.first { $0.id == id }.map(Asker.init)
+        if selection == id { held = asker }
     }
 
     /// The tasks one tap away from an open terminal.
     var switcher: [Terminal] {
         let near = [Group.waiting, .voice, .pinned, .ready].flatMap { families(in: $0) }.flatMap { family in
-            [family.root] + family.children.filter(stays)
+            [family.root] + family.children.filter(asks)
         }
         return near + terminals.filter { item in item.id == selection && !near.contains { $0.id == item.id } }
     }
@@ -842,51 +901,134 @@ final class Workspace {
         let root: Terminal
         let children: [Terminal]
         var id: Terminal.ID { root.id }
+        var all: [Terminal] { [root] + children }
     }
 
+    /// A task that asks something, and since when.
+    struct Asker {
+        let id: Terminal.ID
+        let since: Date?
+        let beside: Bool
+
+        init(_ item: Terminal) {
+            id = item.id
+            since = item.since
+            beside = item.beside
+        }
+    }
+
+    /// Whether it asks him something.
     func waits(_ item: Terminal) -> Bool {
         item.state == .waiting && snoozes[item.id] == nil && (item.question == nil || question(of: item) != nil)
     }
 
-    func stays(_ item: Terminal) -> Bool { waits(item) || (item.id == held && snoozes[item.id] == nil) }
+    /// Whether nothing goes on there until he answers.
+    func isStuck(_ item: Terminal) -> Bool { waits(item) && !item.beside }
+
+    /// Whether he just answered it and is still there.
+    func isAnswered(_ item: Terminal) -> Bool {
+        item.id == held?.id && snoozes[item.id] == nil && !waits(item)
+    }
+
+    /// Whether its question shows in the list, or that he just answered it.
+    func asks(_ item: Terminal) -> Bool { waits(item) || isAnswered(item) }
+
+    /// Whether it belongs under Needs you.
+    private func stays(_ item: Terminal) -> Bool {
+        isStuck(item) || isAnswered(item) && held?.beside == false
+    }
+
+    /// Since when a family waits for him. An agent that asks again after his answer goes to the
+    /// end, but not before he leaves it.
+    private func asked(_ family: Family) -> Date {
+        family.all.filter(stays).map { item in
+            (held?.id == item.id && held?.beside == false ? held?.since : item.since) ?? .distantPast
+        }.min() ?? .distantPast
+    }
+
+    /// The same question doesn't wake it, a newer one does.
+    func snooze(_ item: Terminal) {
+        putOff[item.id] = lastAsked(in: item.id)
+        snoozes[item.id] = .now.addingTimeInterval(3600)
+    }
+
+    private func wake() {
+        let asleep = snoozes.filter { id, _ in (lastAsked(in: id) ?? .distantPast) <= putOff[id] ?? .distantPast }
+        if asleep.count < snoozes.count { snoozes = asleep }
+    }
+
+    /// When the last question of a task and its subtasks came.
+    private func lastAsked(in id: Terminal.ID) -> Date? {
+        let lineages = lineages
+        return terminals.filter { $0.state == .waiting && lineages[$0.id]?.contains(id) == true }
+            .compactMap(\.since).max()
+    }
 
     private func group(for family: Family) -> Group {
-        let all = [family.root] + family.children
+        let all = family.all
         if snoozes[family.root.id] != nil { return .snoozed }
         let pinned = all.contains { pins.contains($0.id) }
         if family.root.spoken && !pinned { return .voice }
         // On a phone a pin never hides that something waits.
         if all.contains(where: stays) { return .waiting }
         if pinned { return .pinned }
-        switch family.root.state {
-        // He answered, and the agent hasn't said yet that it goes on.
-        case .waiting: return .running
-        case .ready: return .ready
-        case .running: return family.root.watching ? .watching : .running
+        let own = group(of: family.root)
+        // It runs as long as a subtask does.
+        let runs = own == .idle && family.children.contains { snoozes[$0.id] == nil && group(of: $0) == .running }
+        return runs ? .running : own
+    }
+
+    /// Where a task belongs that he doesn't have to answer first.
+    private func group(of item: Terminal) -> Group {
+        switch item.state {
+        // Its agent works on beside the question, or he answered and it hasn't said yet that it goes on.
+        case .waiting: .running
+        case .running: item.watching ? .watching : .running
+        case .ready where item.paused || isUnread(item): .ready
+        case .ready:
+            switch item.left {
+            case "working": .running
+            case "watching": .watching
+            default: .idle
+            }
         }
     }
 
-    private var families: [Family] {
-        let ids = Set(terminals.map(\.id))
+    /// Each task with the one whose agent opened it, and so on up to the root.
+    private var lineages: [Terminal.ID: [Terminal.ID]] {
         let parents = Dictionary(terminals.map { ($0.id, $0.parent) }, uniquingKeysWith: { a, _ in a })
-        func root(of item: Terminal) -> Terminal.ID {
-            var id = item.id, seen: Set = [item.id]
-            while let parent = parents[id] ?? nil, ids.contains(parent), seen.insert(parent).inserted { id = parent }
-            return id
-        }
-        let members = Dictionary(grouping: terminals) { root(of: $0) }
+        return Dictionary(uniqueKeysWithValues: parents.keys.map { id in
+            var line = [id], last = id
+            while let parent = parents[last] ?? nil, parents.keys.contains(parent), !line.contains(parent) {
+                line.append(parent)
+                last = parent
+            }
+            return (id, line)
+        })
+    }
+
+    private var families: [Family] {
+        let lineages = lineages
+        let members = Dictionary(grouping: terminals) { lineages[$0.id]?.last ?? $0.id }
         return terminals.compactMap { item in
             guard let family = members[item.id] else { return nil }
             let children = family.filter { $0.id != item.id }
             // What asks comes right below its task.
-            return Family(root: item, children: children.filter(stays)
-                          + children.filter { !stays($0) })
+            return Family(root: item, children: children.filter(asks)
+                          + children.filter { !asks($0) })
         }
     }
 
+    /// Under Needs you the oldest question comes first.
     func families(in group: Group) -> [Family] {
-        families.filter { self.group(for: $0) == group }
+        let found = families.filter { self.group(for: $0) == group }
+        guard group == .waiting else { return found }
+        return found.enumerated().sorted { (asked($0.element), $0.offset) < (asked($1.element), $1.offset) }
+            .map(\.element)
     }
+
+    /// How many tasks in a group ask something.
+    func asking(in group: Group) -> Int { families(in: group).flatMap(\.all).count(where: waits) }
 
     var found: [Terminal] {
         terminals.filter { item in

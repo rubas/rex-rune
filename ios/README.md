@@ -1,9 +1,10 @@
 # Rex Rune for iPhone and iPad
 
 The app stays dark in both light and dark appearance. On a folded iPhone Duo
-and other iPhones, the app opens full screen on the terminal of the first
-question. If no question is waiting, it shows the task list. A question that
-arrives later does not take you out of the list. Tap a task to open its
+and other iPhones, the app opens full screen on the terminal of the first task
+in "Needs you". If nothing is waiting there, it shows the task list. Questions
+on tasks that are still running never open on their own at launch. A question
+that arrives later does not take you out of the list. Tap a task to open its
 terminal. Tasks that need you, pinned tasks and ready ones are tabs along the
 top. Tap Back to return to the task list.
 
@@ -11,9 +12,23 @@ On an unfolded iPhone Duo and on iPad, the list stays beside the terminal.
 Folding the phone keeps the open terminal on screen. Your selection, draft and
 connection survive folding.
 
-Tasks that need an answer come first in the list, followed by pinned and ready
-ones. On the desktop, pinned tasks come first. Running, watching and snoozed
-tasks sit at the bottom as counters that open with a tap.
+"Needs you" comes first in the list, followed by pinned tasks and Ready. On the
+desktop, pinned tasks come first. "Needs you" only has tasks whose agent can't
+go on until you answer. The question that has waited longest is first. If an
+agent asks a question while its own helpers are still working, that task stays
+under Running with an amber dot. While Running is folded at the bottom, its
+counter also shows how many are asking, like "2 asking". If the question is
+still open once that work finishes, the task moves to "Needs you".
+
+Ready only has paused work and any result you haven't opened on this phone yet.
+The phone tracks that on its own, so a result you've read on the desktop stays
+under Ready until you open it on the phone. Once you've opened a task and gone
+back, it moves to Idle. If something still runs there, it goes to Running or
+Watching instead. Idle also has shells where nothing runs.
+
+Running, Watching, Idle and Snoozed sit at the bottom as counters that open
+with a tap. Snooze lasts an hour. If the agent asks a new question in that
+time, the task wakes up. The question you snoozed doesn't wake it.
 
 You read a question in the terminal. Its choices sit in one row of buttons
 under the terminal. Each button shows a number and the first words of the
@@ -23,8 +38,10 @@ agent's own empty prompt and status lines to leave room for its text.
 
 Tap a choice to send it. The app stays on that task so you see the agent take
 the answer. The task keeps its place in the list, marked "Answered", until you
-go to another task. The previous and next arrows step through the questions in
-list order and wrap from the last back to the first. If the agent replaced the
+go to another task. If the agent asks something else after your answer, the
+task moves to the end of "Needs you" once you leave it. The previous and next
+arrows step through "Needs you" in list order, then any open questions under
+Running. They wrap from the last back to the first. If the agent replaced the
 question in the meantime, the app sends nothing and says so. Tap Page in the
 toolbar to open the web page an agent made for its question. It does not open
 on its own.
@@ -207,8 +224,8 @@ phone sends it again. After five minutes without an answer, the app gives up
 and asks you to check the terminal. Keys like Enter or the arrows are never
 sent later, because they could hit a different screen. With an older bridge, a
 lost reply isn't sent again. Check the terminal first. Replies stay in memory,
-so they're gone when iOS ends the app. Pin and snooze are local to this app.
-Opening a terminal never creates a session.
+so they're gone when iOS ends the app. Pin, snooze and which tasks you've
+opened are local to this app. Opening a terminal never creates a session.
 
 ## Check the build
 
