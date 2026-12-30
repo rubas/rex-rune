@@ -349,23 +349,17 @@ struct WorkspaceTests {
         #expect(!workspace.fitted)
     }
 
-    @Test func whatHeStartedByVoiceKeepsItsHeading() {
+    @Test func whatHeStartedByVoiceStandsWithTheOtherTasks() {
         let workspace = makeWorkspace()
-        let spoken = ["a", "b"].map { id in
-            var entry = asking(id)
-            entry.spoken = true
-            return entry
-        }
-        let helper = Entry(id: "c", project: "P", title: "c", topic: "", state: .running, parent: "b")
-        workspace.handle(.inventory(online: true, tasks: spoken + [helper, asking("d")]), from: server())
+        var question = asking("a")
+        question.spoken = true
+        var work = task("b", .running)
+        work.spoken = true
+        workspace.handle(.inventory(online: true, tasks: [question, work, asking("c")]), from: server())
         let ids = workspace.terminals.map(\.id)
-        #expect(workspace.families(in: .voice).map(\.root.id) == [ids[0], ids[1]])
-        #expect(workspace.families(in: .waiting).map(\.root.id) == [ids[3]])
-        #expect(workspace.asking.count == 3, "a question in it still counts")
-        workspace.pins = [ids[0]]
-        workspace.snoozes[ids[1]] = .distantFuture
+        #expect(workspace.families(in: .waiting).map(\.root.id) == [ids[0], ids[2]])
+        #expect(workspace.families(in: .running).map(\.root.id) == [ids[1]])
         #expect(workspace.families(in: .voice).isEmpty)
-        #expect(workspace.families(in: .snoozed).map(\.root.id) == [ids[1]])
     }
 
     @Test func voiceNotesGoToTheServerThatTakesThem() {

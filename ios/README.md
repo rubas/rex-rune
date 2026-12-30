@@ -8,10 +8,9 @@ terminal, tasks that need you, pinned tasks and ready ones are tabs along the
 top. Tap Back to return to the task list.
 
 On an unfolded iPhone Duo and on iPad, the list stays beside the terminal. At
-launch, the first task in "Needs you" opens next to the list. If "Needs you"
-is empty and a task in "Voice notes" has an open question, that one opens
-instead. Folding the phone keeps the open terminal on screen. Your selection,
-draft and connection survive folding.
+launch, the first task in "Needs you" opens next to the list. Folding the phone
+keeps the open terminal on screen. Your selection, draft and connection survive
+folding.
 
 "Needs you" comes first in the list, followed by pinned tasks and Ready. On the
 desktop, pinned tasks come first. "Needs you" has every task with an open
@@ -45,9 +44,8 @@ Tap a choice to send it. The app stays on that task so you see the agent take
 the answer. The task keeps its place in the list, marked "Answered", until you
 go to another task. If the agent asks something else after your answer, the
 task moves to the end of "Needs you" once you leave it. The previous and next
-arrows step through the open questions in "Needs you" and then those in
-"Voice notes", in list order. They wrap from the last back to the first. If
-the agent replaced the question in the meantime, the app sends nothing and says
+arrows step through the open questions in "Needs you" in list order. They wrap
+from the last back to the first. If the agent replaced the question in the meantime, the app sends nothing and says
 so. Tap Page in the toolbar to open the web page an agent made for its
 question. It does not open on its own.
 
@@ -128,7 +126,7 @@ remove the chosen server.
 
 ## Voice notes
 
-Tap the big record button in Tasks, talk and tap the arrow to send a voice note to your server, where an agent in the right project starts on what you said. Once it's sent, you're back in Tasks, and the new task appears there after a few seconds. Use X or Discard to throw the recording away. Tasks started this way appear in the "Voice notes" group in both the phone and desktop task lists.
+Tap the big record button in Tasks, talk and tap the arrow to send a voice note to your server, where an agent in the right project starts on what you said. Once it's sent, you're back in Tasks, and the new task appears there after a few seconds. Use X or Discard to throw the recording away. A "Voice notes" group shows on the phone only while the server is still sorting out where a note belongs. As soon as the task has started, it stands with all the others in both the phone and desktop task lists.
 
 You can also record without opening the app. For the iPhone Action button, go to Settings > Action Button > Controls and pick Voice Note under Rex Rune. For a double tap on the back of your phone, add the Voice Note action to a new shortcut in the Shortcuts app. Then choose that shortcut in Settings > Accessibility > Touch > Back Tap > Double Tap. On an Apple Watch Ultra, choose Control in the watch's Settings > Action Button and pick Voice Note under Rex Rune. The first press starts recording and the second one sends it. On your iPhone you can also tap the recording in the Dynamic Island or on the Lock Screen to send it.
 
@@ -148,8 +146,8 @@ by accident.
 { "command": ["/usr/local/bin/my-voice-notes"] }
 ```
 
-A task gets into the group when its agent reports the status record
-`rex-rune/voice`.
+The "Voice notes" group on the phone goes away after 90 seconds or as soon as
+the new task's agent reports the status record `rex-rune/voice`.
 
 The key of the terminals needs an unlocked device. For notes from a locked
 iPhone, authorize the second key that Servers shares, with its options and the

@@ -4,7 +4,7 @@
 use super::{
     terminal_list::Group,
     terminal_rows::family_roots,
-    terminals::{Listed, Section},
+    terminals::Listed,
     workspace::{HostId, Workspace},
 };
 use rune::{El, PointerEvent, Tx};
@@ -86,9 +86,7 @@ fn each(sections: Vec<(Group, Vec<Listed>)>) -> impl Iterator<Item = (Group, Lis
 fn rank(group: Group) -> usize {
     match group {
         Group::Pinned => 0,
-        Group::Activity(Section::NeedsYou) => 1,
-        Group::Voice => 2,
-        Group::Activity(section) => 2 + section as usize,
+        Group::Activity(section) => 1 + section as usize,
     }
 }
 

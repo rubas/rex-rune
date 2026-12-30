@@ -93,10 +93,10 @@ struct Sidebar: View {
         if starting || !families.isEmpty {
             let folded = workspace.folded.contains(group)
             // What he just answered stays in its place, but no longer counts.
-            let count = group != .waiting ? families.count
+            let count = starting ? 1 : group != .waiting ? families.count
                 : families.count { $0.all.contains(where: workspace.waits) }
             header(group, folded: folded, count: count)
-            if starting {
+            if starting, !folded {
                 HStack(spacing: 10) {
                     ProgressView().frame(width: 26)
                     Text(DropText.starting).font(.callout).foregroundStyle(Color.quiet)
@@ -245,7 +245,7 @@ private struct TaskRow: View {
                         .font(nested ? .subheadline.weight(.medium) : .callout.weight(.semibold))
                         .foregroundStyle(Color.strong)
                         .lineLimit(1)
-                    let asks = (nested || item.spoken) && workspace.waits(item)
+                    let asks = nested && workspace.waits(item)
                     if asks || stopped {
                         Circle().fill(Color.attention).frame(width: 7, height: 7)
                             .accessibilityLabel(asks ? "Needs you" : "Not running")
