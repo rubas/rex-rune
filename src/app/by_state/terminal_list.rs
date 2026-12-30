@@ -1257,11 +1257,7 @@ impl Workspace {
                 order[root] = Some(order[root].map_or(index, |other| index.min(other)));
             }
         }
-        let mut places = roots
-            .iter()
-            .map(|&root| order[root])
-            .collect::<Vec<_>>()
-            .into_iter();
+        let mut places = roots.iter().map(|&root| order[root]);
         let mut pinned = Vec::new();
         for (_, rows) in sections.iter_mut().filter(|(section, _)| awake(section)) {
             for listed in std::mem::take(rows) {

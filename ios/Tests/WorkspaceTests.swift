@@ -338,7 +338,7 @@ struct WorkspaceTests {
         let workspace = makeWorkspace()
         var question = asking("a")
         question.spoken = true
-        var work = Entry(id: "b", project: "P", title: "b", topic: "", state: .running, parent: nil)
+        var work = task("b", .running)
         work.spoken = true
         workspace.handle(.inventory(online: true, tasks: [question, work, asking("c")]), from: server())
         let ids = workspace.terminals.map(\.id)
