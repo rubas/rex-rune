@@ -19,7 +19,7 @@ struct Sidebar: View {
                         LinearGradient(colors: [.canvas.opacity(0), .canvas], startPoint: .top, endPoint: .bottom)
                             .frame(height: 14)
                         HStack(spacing: 28) {
-                            RoundButton("Find a task", systemImage: "magnifyingglass") {
+                            RoundButton(name: "Find a task", symbol: "magnifyingglass") {
                                 searching = true
                                 focusSearch = true
                             }
@@ -28,7 +28,7 @@ struct Sidebar: View {
                                 Drops.shared.presented = true
                                 Task { try? await Drops.shared.begin() }
                             }
-                            RoundButton("New Task", systemImage: "plus") { workspace.compose() }
+                            RoundButton(name: "New Task", symbol: "plus") { workspace.compose() }
                         }
                         .frame(maxWidth: .infinity)
                         .background(Color.canvas)
@@ -227,12 +227,6 @@ private struct RoundButton: View {
     let name: String
     let symbol: String
     let press: () -> Void
-
-    init(_ name: String, systemImage symbol: String, press: @escaping () -> Void) {
-        self.name = name
-        self.symbol = symbol
-        self.press = press
-    }
 
     var body: some View {
         Button(action: press) {
