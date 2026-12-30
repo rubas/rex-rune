@@ -27,7 +27,7 @@ This note compares the ways to get there and recommends one. It builds nothing.
   detached OpenPGP signatures stay in the directory, so an exact version can be
   fetched by URL. A machine trusts it by importing and locally signing the Rex
   archive key and adding a `[rex-linux]` section with `SigLevel = Required
-  DatabaseRequired` (the [operator walkthrough](../auto-update-operator-walkthrough.md)
+  DatabaseRequired` (the [operator walkthrough](https://github.com/rubas/rex-rune/blob/4541acc2/docs/auto-update-operator-walkthrough.md)
   has the steps).
 - **The signed manifest.** Every release publishes `latest.json` with a Minisign
   signature. The client embeds the two release public keys and already verifies the

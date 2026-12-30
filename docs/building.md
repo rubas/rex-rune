@@ -3,7 +3,7 @@
 Rex Rune builds from source on Linux and macOS. Published binaries are
 Linux-only; macOS has no release or installer. This page holds the
 complete prerequisites, platform build recipes and development commands. For
-ownership of source files and deeper internals, see [AGENTS.md](../AGENTS.md).
+ownership of source files and deeper internals, see [Code layout](code-layout.md).
 
 ## Requirements
 
@@ -363,10 +363,10 @@ rules for keeping them minimal and documented.
 
 ## Release and verification references
 
-- [Publishing a binary release](releases.md) covers the release workflow, ten
-  packages, attestations, signing and recovery.
+- [Our releases](releases.md) covers the release workflow and its files.
 - [Self-updates](self-updates.md) covers the in-app updater and pacman helper.
 - [The docs index](README.md#verification-records) lists platform and milestone
   verification records, including the ones for this project's native checks.
-- [AGENTS.md](../AGENTS.md) describes the code layout, conventions and the
+- [Code layout](code-layout.md) says what each module does.
+- [AGENTS.md](../AGENTS.md) describes the conventions and the
   checks required for protocol and state-machine changes.

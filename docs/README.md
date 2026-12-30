@@ -23,8 +23,7 @@ What is in this folder, one line per document or subfolder.
 
 ## Publishing releases
 
-- [releases.md](releases.md): how `.github/workflows/release.yml` builds, checks and signs a binary release, and the release sequence to follow.
-- [auto-update-operator-walkthrough.md](auto-update-operator-walkthrough.md): the order of work for whoever runs Rex Rune releases and update channels, with `releases.md` as the reference for signing.
+- [releases.md](releases.md): how `.github/workflows/release.yml` builds the files our machines install, and where the public release jobs went.
 
 ## Server compatibility
 
@@ -46,6 +45,7 @@ What is in this folder, one line per document or subfolder.
 
 ## Plans and design
 
+- [code-layout.md](code-layout.md): what each module does and which traps it has, to search for the file you change.
 - [plans/](plans/): plans and design notes for particular pieces of work (the roadmap from 0.5.2, Remote control, Update now for pacman installs, the cross-platform study and the M2.7 toolbar visibility slice), each stating its own status.
 - [design/](design/): the proposed, unimplemented design for consent and the host boundary in the cross-server relay (`client_call_requested`, issue #20).
 

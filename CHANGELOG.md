@@ -834,7 +834,7 @@ File downloads from Rex API 13 servers, Rune bumped to `d70929a` with accessibil
 
 ### Added
 
-- Signed Arch pacman repository at `https://pkg.shuv.dev/arch/$arch`, with x86_64 and aarch64 packages, signed repository databases and package signatures. See the [setup and migration instructions](docs/auto-update-operator-walkthrough.md#5-the-arch-repository-u2).
+- Signed Arch pacman repository at `https://pkg.shuv.dev/arch/$arch`, with x86_64 and aarch64 packages, signed repository databases and package signatures. See the [setup and migration instructions](https://github.com/rubas/rex-rune/blob/4541acc2/docs/auto-update-operator-walkthrough.md#5-the-arch-repository-u2).
 - Install channel markers and installer receipts; About identifies the installation channel. Nix installation guidance is available in `docs/nix.md`.
 
 ## 0.5.2 - 2026-11-10
