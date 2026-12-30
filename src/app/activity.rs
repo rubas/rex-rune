@@ -18,7 +18,7 @@ use rune::{El, Tx, el, row};
 use std::{borrow::Cow, collections::HashMap};
 
 mod tab_facts;
-use rex_rune::connection::activity::{Facts, statuses};
+use rex_rune::connection::activity::{Facts, asks_beside_work, statuses};
 pub use rex_rune::connection::titles::default_title;
 pub use tab_facts::*;
 

@@ -28,6 +28,22 @@ pub fn statuses(records: &BTreeMap<String, StatusRecord>) -> impl Iterator<Item 
         .map(|(_, record)| record)
 }
 
+/// Whether the agent in a pane goes on working beside what it asks, such as with subagents after
+/// a turn that ended with a question. It says of itself, in the record without an id, that it
+/// works, and asks in a record of its own beside it. One that needs a permission or a sign-in
+/// says that in the record without an id, and is stuck.
+pub fn asks_beside_work(records: &BTreeMap<String, StatusRecord>) -> bool {
+    let own = records.get("");
+    let mut works = false;
+    let mut asks = false;
+    for record in statuses(records) {
+        works |= record.state == ProgramState::Working
+            && own.is_some_and(|own| std::ptr::eq(own, record));
+        asks |= record.state == ProgramState::Blocked;
+    }
+    works && asks
+}
+
 /// What an agent whose turn is over says of it: `finished` when its reply is a result to read,
 /// and `working` or `watching` for what it left running, separated by a space.
 const REST: &str = "rex-rune/rest";

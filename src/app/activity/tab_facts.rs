@@ -96,22 +96,14 @@ pub fn question_stamp(model: &HostModel, window: &session::Window) -> Option<Str
         .clone()
 }
 
-/// Whether everything this tab asks comes from agents that go on working meanwhile, such as with
-/// subagents after a turn that ended with a question. Such an agent says of itself, in the record
-/// without an id, that it works, and asks in one of its own beside it. One that needs a
-/// permission or a sign-in says so in the record without an id, and is stuck.
+/// Whether every agent of this tab that asks something goes on working meanwhile
+/// ([`asks_beside_work`]).
 pub fn works_on(model: &HostModel, window: &session::Window) -> bool {
     let mut asking = blocks(window)
         .filter_map(|block| model.activity.get(block))
         .filter(|records| statuses(records).any(|r| r.state == ProgramState::Blocked))
         .peekable();
-    asking.peek().is_some()
-        && asking.all(|records| {
-            let own = records.get("");
-            statuses(records).any(|r| {
-                r.state == ProgramState::Working && own.is_some_and(|own| std::ptr::eq(own, r))
-            })
-        })
+    asking.peek().is_some() && asking.all(asks_beside_work)
 }
 
 /// The pane of `window` whose program waits for the person: the pane of the record that
