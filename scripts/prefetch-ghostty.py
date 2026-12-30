@@ -25,8 +25,6 @@ Standard library only; runs on Linux and macOS.
 
     python3 scripts/prefetch-ghostty.py --work-dir "$RUNNER_TEMP/ghostty-prefetch" \\
         --zig-cache "$RUNNER_TEMP/zig-global-cache"
-
-`--fresh-cache` refuses a Zig cache that already has anything in it, for release builds.
 """
 import argparse
 import hashlib
@@ -291,8 +289,6 @@ def main(argv=None):
     parser.add_argument('--zig-cache', type=Path,
                         default=os.environ.get('ZIG_GLOBAL_CACHE_DIR'),
                         help='the Zig global cache to fill (default: $ZIG_GLOBAL_CACHE_DIR)')
-    parser.add_argument('--fresh-cache', action='store_true',
-                        help='refuse a Zig cache that already has anything in it')
     parser.add_argument('--fetch', choices=('vt', 'all'), default='vt',
                         help="which Zig packages: the VT build's (default) or every one")
     parser.add_argument('--lock', type=Path,
@@ -319,8 +315,6 @@ def main(argv=None):
 
         work_dir = Path(os.path.abspath(args.work_dir))
         zig_cache = Path(os.path.abspath(args.zig_cache))
-        if args.fresh_cache and zig_cache.exists() and any(zig_cache.iterdir()):
-            raise Fatal(f'--fresh-cache: {zig_cache} is not empty')
         work_dir.mkdir(parents=True, exist_ok=True)
         zig_cache.mkdir(parents=True, exist_ok=True)
 

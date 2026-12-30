@@ -316,16 +316,6 @@ def github_env(temp):
     assert path.read_text() == 'EARLIER=1\nGHOSTTY_SOURCE_DIR=D:\\a\\_temp\\ghostty\nZIG_GLOBAL_CACHE_DIR=/z\n'
     raises(prefetch.Fatal, lambda: prefetch.export(path, {'X': 'a\nY=b'}), 'line break')
 
-    # A release build refuses a Zig cache that something already filled.
-    lock = temp / 'GHOSTTY.lock'
-    lock.write_text(LOCK_TEXT.format(sha256=SHA256))
-    cache = temp / 'cache'
-    (cache / 'p').mkdir(parents=True)
-    assert prefetch.main(['--lock', str(lock), '--work-dir', str(temp / 'w'),
-                          '--zig-cache', str(cache), '--fresh-cache', '--fetch', 'all',
-                          '--github-env', str(path)]) == 1
-    assert not (temp / 'w').exists()
-
 
 def main():
     lock_parsing()

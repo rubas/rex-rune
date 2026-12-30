@@ -311,13 +311,7 @@ when running tests as root.
 The rename has its own checks. Unit tests move a `rex-linux` installation to the new
 names, finish a move cut short after the binary was renamed, refuse an unverified
 one, and roll back an update from the old client that was cut off after it replaced
-the binary. `scripts/test-bridge.py` holds a bridge tarball to the 0.7.x updater's rules, and
-the release workflow runs it on the real build before taking over real 0.7.5 tarball
-and `.deb` installs. `scripts/bridge-e2e.sh` runs the whole path in a scratch home: the
-updater built from the v0.7.5 tag, with only its download pointed at a loopback
-fixture, installs this checkout's release build from the bridge tarball, and the
-client's first start then renames the installation and moves its settings. Run it
-before the release that carries the rename.
+the binary.
 
 Real-font screenshots can be captured by running this test alone:
 

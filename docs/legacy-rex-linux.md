@@ -49,9 +49,8 @@ existing install moves over when it updates:
   `~/.config/rex-linux`. On pacman the next `-Syu` offers the replacement again;
   add `IgnorePkg = rex-rune-bin` to stay.
 
-The release workflow keeps a bridge for 0.7.x installs: the product id, bridge
-tarballs, `rex-linux` command and `[rex-linux]` package repository. Each has a
-dependency and a retirement rule in [Publishing a binary
-release](releases.md#the-rex-linux-bridge). What the 0.7.x updater does after it
-installs a renamed release is in [Updating from Rex Linux
+Upstream's releases keep a bridge for 0.7.x installs: the product id, bridge
+tarballs, `rex-linux` command and `[rex-linux]` package repository. The names
+that our code keeps are in [Our releases](releases.md#the-rex-linux-names). What
+the 0.7.x updater does after it installs a renamed release is in [Updating from Rex Linux
 0.7.x](self-updates.md#updating-from-rex-linux-07x).

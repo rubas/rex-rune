@@ -1,6 +1,6 @@
 # Contributor and agent guide
 
-Rex Rune is a native client for Rex terminal servers, written in Rust on Rune. We ship it as an Arch package for x86_64 and aarch64 Linux, from source on macOS and as the iPhone app in `ios/` with its bridge in `ios/bridge/`. See [README.md](README.md) for what it does and how to run it, [PRODUCT.md](PRODUCT.md) for product principles and [DESIGN.md](DESIGN.md) for the design system.
+Rex Rune is a native client for Rex terminal servers, written in Rust on Rune. We ship it as an Arch package for aarch64 Linux, from source on macOS and as the iPhone app in `ios/` with its bridge in `ios/bridge/`. See [README.md](README.md) for what it does and how to run it, [PRODUCT.md](PRODUCT.md) for product principles and [DESIGN.md](DESIGN.md) for the design system.
 
 ## Build and test
 
@@ -25,7 +25,7 @@ limit of 1,024 open files. Raise it for this run only with
 
 CI pins Rust 1.99.1 through `mise.toml` (there is no `rust-toolchain.toml`, so a source build uses whatever Rust 1.99 or newer it finds), and the Clippy command above is also kept clean on the current stable Rust.
 
-Requirements are listed in the README (Rust 1.99+, Zig 0.17.x for `ghostty-vt`, Linux graphics and input libraries, and macOS with the Xcode command-line tools). `Cargo.lock` is committed; keep `--locked` working. `.github/workflows/ci.yml` runs the Linux checks above and the private SSH install on every pull request into `terminal-sidebar`. Pushes to it and manual runs also run the release packaging tests and a macOS build with Clippy and tests.
+Requirements are listed in the README (Rust 1.99+, Zig 0.17.x for `ghostty-vt`, Linux graphics and input libraries, and macOS with the Xcode command-line tools). `Cargo.lock` is committed; keep `--locked` working. `.github/workflows/ci.yml` runs the Linux checks above and the private SSH install on every pull request into `terminal-sidebar`. Pushes to it and manual runs also run a macOS build with Clippy and tests.
 
 Run `REX_TEST_SNAP_DIR` captures individually into a fresh directory. A single-colour
 frame fails before PNG writing and reports the actual adapter. NVIDIA GL under private
@@ -84,7 +84,7 @@ Rex Rune began as a fork of `shuv1337/rex-rune`, which we call upstream. It is o
 - A `cfg` for an operating system goes in `src/platform` (library) or `src/app/platform` (app), not at a call site. Something a platform cannot do says so through that interface, so the feature is left out there instead of failing quietly. Tests that need Linux (`/proc`, the installer) live behind the same boundary; keep the macOS CI job green.
 - Any change to `resources/pacman/rex-rune-update`, which runs as root, needs `scripts/test-arch-helper.py` and a security review. Never run it as root on a real machine to test it. The part of that script that boots systemd in a `--privileged` container runs only in GitHub Actions, because it takes down a workstation's desktop session. Never run a `--privileged` container or systemd as PID 1 on a machine someone uses, and never bind a host's `/dev`, `/sys`, `/run/udev` or `/run/dbus` into one. Use CI or a disposable VM.
 - Keep the README's claims honest: don't document features that aren't implemented or checked.
-- The client was `rex-linux` through 0.7.x, and four things keep that name so those installs still update: the product id in signed release metadata, the bridge tarballs, the `rex-linux` command, and the `[rex-linux]` package repository. Do not rename them; [docs/releases.md](docs/releases.md#the-rex-linux-bridge) says what depends on each and how to retire them.
+- The client was `rex-linux` through 0.7.x, and some names in our code stay so, because upstream's releases, which our updater reads, use them. Do not rename them; [docs/releases.md](docs/releases.md#the-rex-linux-names) says what depends on each.
 - Outside pull requests are not accepted. Never ask a contributor to open a PR or invite one in issue replies; welcome issues (including issues pointing at fork commits or branches), harvest changes from forks following [`docs/fork-harvest-2026-11.md`](docs/fork-harvest-2026-11.md)'s approach (cherry-pick or rewrite what fits), credit the author with a `Co-authored-by:` trailer, and mention the author in [CHANGELOG.md](CHANGELOG.md).
 
 ## Vendored patches
@@ -96,6 +96,6 @@ Rex Rune began as a fork of `shuv1337/rex-rune`, which we call upstream. It is o
 - [rune-accesskit-atspi-common](vendor/rune-accesskit-atspi-common/REX-RUNE.md) is Rune's internal AT-SPI crate at the pinned revision. It re-filters a clipping node's children when the node moves or resizes, so rows a scroll brings into view reach AT-SPI (#271). On a Rune bump, first run the five #271 tests on the new upstream adapter without the behavior patch. Drop the git-source override once they pass upstream; otherwise re-make the copy from Rune's `vendor/accesskit_atspi_common` and re-apply the change and its tests (`cargo test --locked --manifest-path vendor/rune-accesskit-atspi-common/Cargo.toml`).
 - Do not mix unrelated edits into vendored code; changes that could go upstream should.
 - Preserve upstream license files and attribution. When bumping a pinned revision, update `Cargo.toml`, the vendored copy and its README together, then re-run the tests above. Rex turns Rune's default features off and names the ones it uses, so compare upstream's default list too: a feature that becomes a default there (`x11` did) has to be added in `Cargo.toml` to keep what it carries.
-- CI and release builds fetch the Ghostty archive and its Zig packages first, with retries, through `scripts/prefetch-ghostty.py` (checked by `scripts/test-prefetch-ghostty.py`), which reads the archive's URL and hash from the crate's `GHOSTTY.lock` by itself. CI caches the Zig packages. A build from a tag never restores that cache (`--fresh-cache`). After a bump of `ghostty-vt`, upload the new Zig packages as the docstring of `scripts/zig_packages.py` says.
+- CI and release builds fetch the Ghostty archive and its Zig packages first, with retries, through `scripts/prefetch-ghostty.py` (checked by `scripts/test-prefetch-ghostty.py`), which reads the archive's URL and hash from the crate's `GHOSTTY.lock` by itself. CI caches the Zig packages. After a bump of `ghostty-vt`, upload the new Zig packages as the docstring of `scripts/zig_packages.py` says.
 - Remove a patch once upstream provides an equivalent.
 - Regenerate rexrs types with `python3 codegen/generate.py` (from `vendor/rexrs`) rather than editing generated files by hand.
