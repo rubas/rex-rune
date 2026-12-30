@@ -86,7 +86,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
         WKCompanionAppBundleIdentifier: dev.rubas.rex-rune.ios
-        WKBackgroundModes: [audio]
+        UIBackgroundModes: [audio]
         NSMicrophoneUsageDescription: Rex Rune uses your microphone so you can record voice notes to start a task or talk to an agent in an open task.
         CFBundleURLTypes:
           - CFBundleURLName: dev.rubas.rex-rune.record
