@@ -125,6 +125,7 @@ impl Workspace {
         }
         let open = self.other_panes(target);
         let named = payload["block_ids"].as_array().into_iter().flatten();
+        let before = self.closes.len();
         for id in named.filter_map(Value::as_str) {
             if open.iter().any(|block| block == id) {
                 self.send_close(
@@ -135,5 +136,6 @@ impl Workspace {
                 );
             }
         }
+        self.closes.join(before);
     }
 }

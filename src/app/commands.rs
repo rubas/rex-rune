@@ -493,6 +493,9 @@ impl Workspace {
     }
 
     pub(super) fn undo_close_blocked(&self) -> Option<&'static str> {
+        if self.last_close(std::time::Instant::now()).is_some() {
+            return None;
+        }
         let model = self.model();
         if !model.connected {
             Some(UNDO_CLOSE_DISCONNECTED)
@@ -517,13 +520,20 @@ impl Workspace {
         }
     }
 
-    pub(super) fn undo_close(&mut self) {
-        if let Some(reason) = self.undo_close_blocked() {
-            self.inform(reason);
-        } else {
-            let epoch = self.model().connection_epoch;
-            self.send(self.active, HostCommand::UndoClose { epoch });
+    pub(super) fn undo_close(&mut self, tx: &mut Tx) {
+        if self.undo_last_close(tx) {
+            return;
         }
+        // Rex may still hold one that this list no longer has.
+        match self.undo_close_blocked() {
+            Some(reason) => self.inform(reason),
+            None => self.send_undo_close(self.active),
+        }
+    }
+
+    pub(super) fn send_undo_close(&mut self, host: usize) {
+        let epoch = self.hosts[host].model.connection_epoch;
+        self.send(host, HostCommand::UndoClose { epoch });
     }
 
     /// The session on screen, as the target of a session action.

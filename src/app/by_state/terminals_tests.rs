@@ -3779,6 +3779,47 @@ fn row_after(mine: &Row, around: &[Row], rows: &[Row]) -> Option<Row> {
 }
 
 #[test]
+fn the_screen_stays_with_an_undone_tab_when_its_host_reports_the_close_late() {
+    use rex_rune::settings::interface::CloseConfirm;
+    // Whether the screen moves on once the host reports the close of the nth row.
+    let moves_on = |nth: usize, undone: bool| -> Option<bool> {
+        let (mut ws, rx, _base) = by_state();
+        ws.settings.interface.close_confirm = CloseConfirm::Never;
+        ws.settings.running_open = true;
+        let mut tx = rune::Tx::default();
+        let mut queues = vec![std::collections::VecDeque::new(); 2];
+        for h in 0..2 {
+            let model = &mut ws.hosts[h].model;
+            model.protocol.api_revision = Some(37);
+            model.attached.extend(model.views.keys().cloned());
+            *ws.hosts[h].connection.model.lock().unwrap() = ws.hosts[h].model.clone();
+            ws.sync(h, &mut tx);
+        }
+        let row = ws.shown_rows(Instant::now()).get(nth)?.clone();
+        let host = ws.host_index(row.host).unwrap();
+        ws.select_window(host, row.session.clone(), row.window.clone(), &mut tx);
+        for (h, arrived) in take_requests(&rx, &mut queues) {
+            deliver(&mut ws, h, arrived, false, &mut tx);
+        }
+        let target = ws.tab_target(host, &row.session, &row.window).unwrap();
+        ws.perform(Intent::Window(target, TabAction::Close), &mut tx);
+        if undone {
+            assert!(ws.undo_last_close(&mut tx));
+        }
+        let closed = Delivery::Closed {
+            session: row.session,
+            window: row.window,
+            asked: true,
+        };
+        deliver(&mut ws, host, closed, false, &mut tx);
+        Some(ws.navigation.pending.is_some())
+    };
+    let moved: Vec<bool> = (0..).map_while(|nth| moves_on(nth, false)).collect();
+    assert!(moved.contains(&true));
+    assert!((0..moved.len()).all(|nth| moves_on(nth, true) == Some(false)));
+}
+
+#[test]
 fn the_screen_follows_the_list_when_its_terminal_closes_in_any_order() {
     use rex_rune::settings::interface::CloseConfirm;
     let mut rng = Rng(0x0c10_5ed7_ab5e_9e11);

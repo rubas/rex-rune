@@ -317,6 +317,13 @@ nothing asks it to hold the close. A close that skipped its question under **If
 a program is running** is held for 10 minutes whatever this limit, because Undo
 close is what makes skipping the question safe.
 
+After any of these closes a card stays for five seconds. Escape or **Undo** on it brings
+the pane, tab or session back with its programs still running, also when the screen has
+moved on to another host. One undo takes back everything that Close other tabs or Close
+other panes closed. Once you type in a terminal, Escape goes to it again and only the
+button works. A close that Rex doesn't hold gets no card, as with the limit **Off** or in
+a session that this window never opened.
+
 **App icon** in Settings → Interface offers Rex, Bright, Twilight, Vibe, Shell
 and Spookie. Rex, the icon of the official Rex app, is the default. The choice
 changes the artwork in About, first launch and empty panes immediately. New

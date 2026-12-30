@@ -793,7 +793,13 @@ pub(super) fn toasts(s: &Workspace, viewport: [f32; 2]) -> Option<Toasts> {
     let host = s.model().notice.as_deref();
     let update = super::updates::toast_card(s);
     let voice = super::voice_level::notice(s);
-    if s.notices.is_empty() && host.is_none() && update.is_none() && voice.is_none() {
+    let closed = super::undo_close::card(s);
+    if s.notices.is_empty()
+        && host.is_none()
+        && update.is_none()
+        && voice.is_none()
+        && closed.is_none()
+    {
         return None;
     }
     let mut region = col().key("toasts").role("status").items_end().gap(8.);
@@ -805,7 +811,7 @@ pub(super) fn toasts(s: &Workspace, viewport: [f32; 2]) -> Option<Toasts> {
         width = 340.;
         height = h;
     }
-    if let Some((card, [w, h])) = voice {
+    for (card, [w, h]) in voice.into_iter().chain(closed) {
         region = region.child(card);
         width = width.max(w);
         height += h + if height == 0. { 0. } else { 8. };

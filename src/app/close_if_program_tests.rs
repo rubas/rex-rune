@@ -388,7 +388,7 @@ fn undo_close_is_offered_with_the_limit_off_only_while_rex_may_still_hold_a_clos
     };
     let asked = |ws: &mut Workspace, rx: &flume::Receiver<HostCommand>| {
         rx.drain();
-        ws.undo_close();
+        ws.undo_close(&mut rune::Tx::default());
         rx.try_iter()
             .any(|command| matches!(command, HostCommand::UndoClose { epoch: 7 }))
     };
@@ -714,8 +714,8 @@ fn undo_close_stays_offered_for_a_newer_held_close_whatever_rex_answered_before_
     close(&mut ws, Way::Pane);
     assert!(ws.panel.is_none(), "an idle shell closes without asking");
     assert!(undo(&ws).enabled);
-    ws.undo_close();
-    ws.undo_close();
+    ws.undo_close(&mut rune::Tx::default());
+    ws.undo_close(&mut rune::Tx::default());
     let newer = std::time::Instant::now();
     close(&mut ws, Way::Pane);
     assert!(ws.panel.is_none());
@@ -740,7 +740,7 @@ fn undo_close_stays_offered_for_a_newer_held_close_whatever_rex_answered_before_
     let held = std::time::Duration::from_secs(MAX_UNDO_CLOSE_SECS.into());
     assert!(ws.undo_until[&id] >= newer + held);
     // And pressing it brings back the pane Rex still held.
-    ws.undo_close();
+    ws.undo_close(&mut rune::Tx::default());
     rex.settled(&mut ws);
     assert_eq!(
         rex.answered()[5..],
@@ -754,7 +754,7 @@ fn undo_close_stays_offered_for_a_newer_held_close_whatever_rex_answered_before_
     *ws.undo_until.get_mut(&id).unwrap() -= held;
     assert!(!undo(&ws).enabled);
     assert_eq!(undo(&ws).detail, UNDO_CLOSE_OFF);
-    ws.undo_close();
+    ws.undo_close(&mut rune::Tx::default());
     assert_eq!(ws.notices.last().unwrap().text, UNDO_CLOSE_OFF);
     rex.settled(&mut ws);
     assert_eq!(rex.answered()[7..], ["sentinel"]);

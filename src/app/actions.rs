@@ -1004,7 +1004,7 @@ fn run_quietly(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool
         Handler::Toolbar => s.toggle_toolbar(),
         Handler::FullScreen => tx.toggle_full_screen(),
         Handler::Close => s.close_focused(tx),
-        Handler::UndoClose => s.undo_close(),
+        Handler::UndoClose => s.undo_close(tx),
         Handler::WorkspaceSplitRight => {
             s.split_workspace(rex_rune::slots::SplitAxis::Horizontal, tx)
         }
