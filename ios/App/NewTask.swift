@@ -52,8 +52,11 @@ struct NewTask: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
-                        .disabled(draft.starting != nil)
+                    Button("Close", systemImage: "xmark") {
+                        workspace.keepDraft()
+                        dismiss()
+                    }
+                    .disabled(draft.starting != nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start") { workspace.startTask() }

@@ -158,8 +158,6 @@ final class Workspace {
     @ObservationIgnored private var uploads: [UUID: (server: UUID, upload: Upload, done: CheckedContinuation<Bool, Never>)] = [:]
     /// The replies whose photos and voice notes are still on their way.
     @ObservationIgnored private var uploading: Set<UUID> = []
-    /// Starts a new task once its photos and voice note are there.
-    @ObservationIgnored private var launching: Task<Void, Never>?
     @ObservationIgnored private var paths: Task<Void, Never>?
     @ObservationIgnored private var resting: Task<Void, Never>?
     @ObservationIgnored private var stay = UIBackgroundTaskIdentifier.invalid
@@ -613,23 +611,21 @@ final class Workspace {
         #endif
         guard let server = composer.plan.host, composer.ready else { return }
         guard let files = composer.attached.files, remembers(server) else { return start(on: server, inParts: false) }
-        composer.uploading = true
-        launching = Task {
+        composer.uploading = Task {
             // Without them the task stays a draft, and the next try goes on where this one stopped.
             let there = await upload(files, to: server)
             // On a new connection the projects come after the last part.
             for _ in 0..<400 where there && composer.catalog == nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
             guard !Task.isCancelled else { return }
-            composer.uploading = false
+            composer.uploading = nil
             if there { start(on: server, inParts: true) }
         }
     }
 
     /// He closed New Task while his photos were on their way, so nothing starts and everything stays in the draft.
     func keepDraft() {
-        guard composer.uploading else { return }
-        launching?.cancel()
-        composer.uploading = false
+        composer.uploading?.cancel()
+        composer.uploading = nil
     }
 
     private func start(on server: UUID, inParts: Bool) {

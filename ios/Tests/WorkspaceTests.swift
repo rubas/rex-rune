@@ -548,9 +548,9 @@ struct WorkspaceTests {
         // The next try waits for its own upload.
         workspace.startTask()
         while !workspace.isUploading { await Task.yield() }
-        #expect(draft.uploading)
+        #expect(draft.isBusy)
         workspace.handle(.got(Upload.id(of: photo), size: 3), from: host)
-        for _ in 0..<1000 where draft.uploading { await Task.yield() }
+        for _ in 0..<1000 where draft.isBusy { await Task.yield() }
         #expect(!draft.isBusy)
     }
 

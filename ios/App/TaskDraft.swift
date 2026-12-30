@@ -95,8 +95,8 @@ final class TaskDraft {
     private(set) var savingFailed = false
     private(set) var starting: UUID?
     /// His photos and voice note are on their way, and the task starts once they are there.
-    var uploading = false
-    var isBusy: Bool { uploading || starting != nil }
+    var uploading: Task<Void, Never>?
+    var isBusy: Bool { uploading != nil || starting != nil }
     private let file: URL?
     private var saved = TaskPlan()
     private(set) var unreadable = true
