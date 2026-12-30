@@ -18,6 +18,7 @@ use rune::{El, Tx, el, row};
 use std::{borrow::Cow, collections::HashMap};
 
 mod tab_facts;
+use super::results_read::ResultsRead;
 use rex_rune::connection::activity::{Facts, asks_beside_work, statuses};
 pub use rex_rune::connection::titles::default_title;
 pub use tab_facts::*;
@@ -416,6 +417,8 @@ impl Workspace {
             self.tab_states.retain(|(host, _), _| *host != id);
         }
         let mut now = HashMap::new();
+        let endpoint = &self.settings.hosts[index].endpoint;
+        let mut results_read = ResultsRead::new(self.settings.results_read.get(endpoint));
         let mut waking = super::snooze::Waking::new(self, index);
         let mut notes = Vec::new();
         let mut seen_tabs = Vec::new();
@@ -450,19 +453,11 @@ impl Workspace {
                 let news = before != Some(state)
                     && (done || (activity.live && state != ProgramState::Idle));
                 let shown = if done { ProgramState::Done } else { state };
-                // A result beside work that goes on lies in a folded section, so it counts as
-                // unread until it was in front, also one that came while this client was away.
-                let mut unread = false;
-                for block in blocks(window) {
-                    let Some(result) = model.result(block) else {
-                        continue;
-                    };
-                    let block = (id, block.to_owned());
-                    if seen {
-                        self.results_read.insert(block, result.stamp.clone());
-                    } else {
-                        unread |= self.results_read.get(&block) != Some(&result.stamp);
-                    }
+                // A read result lies in a folded section, so one that came while this client was
+                // away counts as unread until it was in front.
+                let unread = !seen && results_read.is_unread(model, window);
+                if seen {
+                    results_read.read(model, window);
                 }
                 let latch = !seen && (unread || news && shown == ProgramState::Done);
                 waking.note(self, index, window, &activity, news);
@@ -472,6 +467,11 @@ impl Workspace {
                 }
             }
         }
+        let unread = (now.iter())
+            .filter(|(key, (_, seen, latch, _))| *latch || !seen && self.unseen_done.contains(*key))
+            .map(|((_, window), _)| window.as_str())
+            .collect();
+        let read = results_read.settle(model, &unread);
         self.hosts[index].pane_results = results;
         self.wake_snoozed(index, waking);
         let on_screen = self.row_on_screen();
@@ -508,6 +508,11 @@ impl Workspace {
         // A bell shows until its tab is in front, and goes with its tab.
         self.unseen_bells
             .retain(|key| key.0 != id || now.get(key).is_some_and(|(_, seen, ..)| !seen));
+        if let Some(read) = read {
+            let endpoint = self.settings.hosts[index].endpoint.clone();
+            self.settings.results_read.insert(endpoint, read);
+            self.save_state();
+        }
         self.tab_states.retain(|(host, _), _| *host != id);
         self.tab_states
             .extend(now.into_iter().map(|(k, (state, ..))| (k, state)));

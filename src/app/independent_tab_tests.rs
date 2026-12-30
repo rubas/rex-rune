@@ -47,6 +47,7 @@ fn navigations(rx: &flume::Receiver<HostCommand>) -> Vec<String> {
 #[test]
 fn every_surface_shows_this_clients_tab_not_the_servers() {
     let (mut ws, _rx) = drifted("split", "single");
+    ws.settings.idle_open = true;
     let model = &mut ws.hosts[0].model;
     model.programs.insert("block:a".into(), "nvim".into());
     assert_eq!(model.window().unwrap().window_id.as_deref(), Some("single"));

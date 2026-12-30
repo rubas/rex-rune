@@ -149,7 +149,7 @@ pub enum Section {
     /// the running tabs that the person set aside ([`Workspace::tab_watched`]).
     Watching,
     /// Results that were read, and shells where nothing runs.
-    Done,
+    Idle,
     Snoozed,
 }
 
@@ -160,7 +160,7 @@ impl Section {
         Self::Tools,
         Self::Running,
         Self::Watching,
-        Self::Done,
+        Self::Idle,
         Self::Snoozed,
     ];
 
@@ -171,7 +171,7 @@ impl Section {
             Self::Running => "Running",
             Self::Tools => "Tools",
             Self::Watching => "Watching",
-            Self::Done => "Done",
+            Self::Idle => "Idle",
             Self::Snoozed => "Snoozed",
         }
     }
@@ -335,7 +335,7 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
                 Section::NeedsYou
             } else if l.terminal.helper() {
                 Section::Ready
-            } else if child_runs && l.terminal.section == Section::Done {
+            } else if child_runs && l.terminal.section == Section::Idle {
                 Section::Running
             } else {
                 l.terminal.section
@@ -490,7 +490,7 @@ impl Workspace {
                         Some(Left::Watching) => terminal.section = Section::Watching,
                         Some(Left::Working) => terminal.section = Section::Running,
                         None if !matches!(terminal.progress, Some(TerminalProgress::Paused(_))) => {
-                            terminal.section = Section::Done;
+                            terminal.section = Section::Idle;
                         }
                         None => {}
                     }

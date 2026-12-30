@@ -1,6 +1,6 @@
 //! What works or waits folds away, and what holds something for the person stays in sight.
 use super::*;
-use crate::app::tests::pane_verb_tests::{Camera, studio};
+use crate::app::tests::pane_verb_tests::{Camera, rect, studio};
 use rex_rune::settings::interface::SidebarMode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -55,9 +55,10 @@ fn section_now(ws: &Workspace, session: &str, i: usize) -> Section {
 fn nothing_that_needs_the_person_hides_in_a_folded_section() {
     let tabs: Vec<_> = SESSIONS.iter().flat_map(|s| [(*s, 0), (*s, 1)]).collect();
     let mut rng = Rng(0x7a3c_19d5_e204_6b8f);
-    let mut met = [0usize; 5];
+    let mut met = [0usize; 7];
     for run in 0..200 {
         let (mut ws, _rx) = fixture();
+        ws.settings.idle_open = false;
         ws.set_tab_position(TabPosition::ByState);
         // What each agent does: works or asks, or what it left after its last turn.
         #[derive(Clone, Copy, PartialEq)]
@@ -121,8 +122,8 @@ fn nothing_that_needs_the_person_hides_in_a_folded_section() {
                 let expected = match does[n] {
                     Does::Asks => Section::NeedsYou,
                     Does::Works => Section::Running,
-                    Does::Left(None) => Section::Ready,
                     Does::Left(_) if unread[n] || n == front && read_here => Section::Ready,
+                    Does::Left(None) => Section::Idle,
                     Does::Left(Some(activity::Left::Working)) => Section::Running,
                     Does::Left(Some(activity::Left::Watching)) => Section::Watching,
                 };
@@ -132,13 +133,13 @@ fn nothing_that_needs_the_person_hides_in_a_folded_section() {
                 let listed = shown.iter().any(|r| {
                     r.host == ws.hosts[0].id && r.session == session && r.window == window
                 });
-                let folds = matches!(expected, Section::Running | Section::Watching);
+                let folds = !matches!(expected, Section::NeedsYou | Section::Ready);
                 assert_eq!(listed, !folds || n == front, "{case}");
-                met[expected as usize % 5] += 1;
+                met[expected as usize] += 1;
             }
         }
     }
-    assert!(met.iter().filter(|n| **n > 0).count() >= 4, "{met:?}");
+    assert!(met.iter().filter(|n| **n > 0).count() == 5, "{met:?}");
 }
 
 #[test]
@@ -360,6 +361,111 @@ fn watching_draw() {
     }
 }
 
+/// An agent that asks while its own subagents work isn't stuck. Its question waits in Running, on
+/// its line while that is folded, and moves to Needs you once the work is over.
+#[test]
+fn a_question_beside_work_waits_in_running() {
+    let ask = |ws: &mut Workspace, block: &str| {
+        let BlockEvent::StatusChanged { mut record, .. } = status_from(ProgramState::Blocked, 7)
+        else {
+            unreachable!()
+        };
+        record.kind = Some(BlockedKind::Question);
+        let id = "rubas.mark".to_owned();
+        report(ws, 0, block, BlockEvent::StatusChanged { id, record });
+    };
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    look_at(&mut ws, "other", 0);
+    agent(&mut ws, 0, "s-1-0", ProgramState::Working, None);
+    ask(&mut ws, "s-1-0");
+    agent(&mut ws, 0, "third-0-0", ProgramState::Done, None);
+    ask(&mut ws, "third-0-0");
+    assert_eq!(section_now(&ws, "s", 1), Section::Running);
+    assert_eq!(section_now(&ws, "third", 0), Section::NeedsYou);
+    // Answer Stack goes through both, the stuck one first.
+    let waiting: Vec<_> = (ws.terminals_by_state(Instant::now()).into_iter())
+        .flat_map(|(_, rows)| rows)
+        .filter(|l| l.terminal.waiting())
+        .map(|l| l.terminal.window)
+        .collect();
+    assert_eq!(waiting, [window_id("third", 0), window_id("s", 1)]);
+
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    let line = "terminal-section-asks:running";
+    assert_eq!(element_text(&rt, line), ["1 asking"]);
+    click(&mut rt, "terminal-section-header:running");
+    settle(&mut rt);
+    assert!(!has(&rt, line), "its row says so");
+    let ws = &mut rt.state;
+    agent(ws, 0, "s-1-0", ProgramState::Working, Some("working"));
+    assert_eq!(section_now(ws, "s", 1), Section::NeedsYou, "the turn ended");
+    // One that needs a permission goes nowhere, whatever else it runs.
+    agent(ws, 0, "s-1-0", ProgramState::Blocked, None);
+    assert_eq!(section_now(ws, "s", 1), Section::NeedsYou);
+}
+
+/// A task whose agent is done stands under Running while an agent it started works.
+#[test]
+fn a_task_runs_as_long_as_one_of_its_agents_does() {
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    look_at(&mut ws, "other", 0);
+    report(&mut ws, 0, "s-1-0", fact("opener", "third-0-0", 7));
+    let section = |ws: &Workspace| {
+        let listed = ws.terminals_by_state(Instant::now() + RUNNING_HOLD);
+        let holds = |rows: &[crate::app::terminals::Listed]| {
+            (rows.iter()).any(|l| l.host == 0 && l.terminal.window == window_id("third", 0))
+        };
+        listed.iter().find(|(_, rows)| holds(rows)).unwrap().0
+    };
+    assert_eq!(section(&ws), Section::Idle);
+    report(&mut ws, 0, "s-1-0", status(ProgramState::Working, None));
+    assert_eq!(section(&ws), Section::Running);
+    report(&mut ws, 0, "s-1-0", status(ProgramState::Idle, None));
+    assert_eq!(section(&ws), Section::Idle);
+}
+
+/// What was read stays read after a restart, and what came meanwhile is new.
+#[test]
+fn a_restart_keeps_what_was_read() {
+    let done = |ws: &mut Workspace, block: &str, at: &str, live: bool| {
+        let BlockEvent::StatusChanged { id, mut record } = status_from(ProgramState::Done, 7)
+        else {
+            unreachable!()
+        };
+        record.stamp = Some(at.into());
+        record.live = live;
+        report(ws, 0, block, BlockEvent::StatusChanged { id, record });
+    };
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    look_at(&mut ws, "other", 0);
+    for block in ["s-1-0", "third-0-0"] {
+        agent(&mut ws, 0, block, ProgramState::Working, None);
+        done(&mut ws, block, "10:00", true);
+    }
+    look_at(&mut ws, "s", 1);
+    look_at(&mut ws, "other", 0);
+    let saved = ws.settings.results_read.clone();
+
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    ws.settings.results_read = saved;
+    look_at(&mut ws, "other", 0);
+    done(&mut ws, "s-1-0", "10:00", false);
+    done(&mut ws, "third-0-0", "10:00", false);
+    done(&mut ws, "third-1-0", "11:00", false);
+    assert_eq!(section_now(&ws, "s", 1), Section::Idle, "read");
+    assert_eq!(section_now(&ws, "third", 0), Section::Ready, "unread");
+    assert_eq!(
+        section_now(&ws, "third", 1),
+        Section::Ready,
+        "came meanwhile"
+    );
+}
+
 /// A morning with many agents: some are stuck on a question, two ask while their subagents work,
 /// a few results are new and most were read long ago. Run individually with REX_TEST_SNAP_DIR.
 #[test]
@@ -368,12 +474,18 @@ fn busy_morning_draw() {
         return;
     };
     let (mut ws, _rx) = busy_morning();
+    ws.settings.idle_open = false;
     let size = (1024., 1100.);
     ws.viewport = [size.0, size.1];
     ws.settings.sidebar_width = 271.;
     let mut rt = studio(ws, size, Env::new(true, 2.), true);
     settle(&mut rt);
     camera.snap(&mut rt, "busy-morning");
+    let [x, y, ..] = rect(&rt, "terminal-name:0:window:busy-7");
+    rt.pointer_move(x + 5., y + 6.);
+    settle(&mut rt);
+    camera.snap(&mut rt, "busy-morning-snooze");
+    rt.pointer_move(700., 500.);
     rt.update(|s, _| s.settings.running_open = true);
     settle(&mut rt);
     camera.snap(&mut rt, "busy-morning-running");

@@ -70,7 +70,7 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   [Pause automatic retries](hosts.md#pause-automatic-retries);
 - tab position (`vertical_tabs`, with `tabs_by_state` for By state; a client that predates
   By state reads that as Sidebar), the sections By state folds (`needs_you_folded`,
-  `voice_folded`, `ready_folded`) or opens (`running_open`, `watching_open`), pane density (`pane_density`: `"compact"` or
+  `voice_folded`, `ready_folded`) or opens (`running_open`, `watching_open`, `idle_open`), pane density (`pane_density`: `"compact"` or
   `"comfortable"`, the default), pane headers (`pane_header`: `"auto"`, the
   default, `"always"`, `"on_hover"` or `"hidden"`; an unknown value is Auto),
   horizontal pane padding (`pane_padding`: 0–32 pt, default 8 pt) and optional
@@ -130,7 +130,8 @@ What a launch puts back on screen is kept apart from the preferences, in
   open (`sidebar_open`) and its width (`sidebar_width`);
 - the last non-maximized window size in points (`window_size`, saved after
   resizing settles for one second);
-- the open multi-server workspace (`last_workspace`).
+- the open multi-server workspace (`last_workspace`);
+- when the last result came that you read in each pane (`results_read`, by host).
 
 So `workspace.json` can be kept under version control: switching sessions or
 hosts, folding a host, moving the sidebar and resizing the window leave it alone,

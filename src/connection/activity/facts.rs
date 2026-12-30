@@ -185,4 +185,12 @@ impl HostModel {
         self.facts(block).rest.filter(|rest| rest.finished)?;
         self.activity.get(block)?.get(REST)
     }
+
+    /// The report of the agent or program in `block` that is done with everything.
+    pub fn done(&self, block: &str) -> Option<&StatusRecord> {
+        let records = self.activity.get(block)?;
+        statuses(records)
+            .max_by_key(|r| r.state)
+            .filter(|r| r.state == ProgramState::Done)
+    }
 }

@@ -32,6 +32,8 @@ const MOVED: [&str; 6] = [
 const COLLAPSED: &str = "collapsed";
 /// What `state.json` calls [`COLLAPSED`]; the other keys kept their names.
 const COLLAPSED_HOSTS: &str = "collapsed_hosts";
+/// Never in a `workspace.json`.
+const RESULTS_READ: &str = "results_read";
 
 /// `state.json`. Every key is always written: a missing one falls back to what an older
 /// `workspace.json` holds, so `false`, `{}` and `null` have to be said.
@@ -47,6 +49,8 @@ pub struct RestoreState {
     pub sidebar_open: bool,
     pub window_size: Option<[f32; 2]>,
     pub last_workspace: Option<String>,
+    /// When the last result came that was read in each pane, by the endpoint of its host.
+    pub results_read: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl RestoreState {
@@ -134,6 +138,10 @@ fn holds_every_key(state: &Map<String, Value>) -> bool {
 /// Takes out of a `state.json` the per-host entries this version cannot read. A merge goes
 /// entry by entry, so it would keep them, and one is enough for a launch to ignore the lot.
 fn drop_unreadable_entries(state: &mut Map<String, Value>) {
+    let readable = |v: &Value| BTreeMap::<String, BTreeMap<String, String>>::deserialize(v).is_ok();
+    if state.get(RESULTS_READ).is_some_and(|v| !readable(v)) {
+        state.remove(RESULTS_READ);
+    }
     for key in ["sessions", COLLAPSED_HOSTS] {
         match state.get_mut(key) {
             Some(Value::Object(entries)) => entries.retain(|_, value| match key {
@@ -181,6 +189,7 @@ impl Settings {
             sidebar_open: self.sidebar_open,
             window_size: self.window_size,
             last_workspace: self.last_workspace.clone(),
+            results_read: self.results_read.clone(),
         }
     }
 
@@ -239,6 +248,9 @@ impl Settings {
         }
         if let Some(LastWorkspace(value)) = read.take("last_workspace") {
             self.last_workspace = value;
+        }
+        if let Some(value) = read.take(RESULTS_READ) {
+            self.results_read = value;
         }
     }
 
@@ -396,6 +408,7 @@ mod tests {
             "sidebar_open": true,
             "window_size": [1100.0, 750.0],
             "last_workspace": "w",
+            "results_read": {},
         })
     }
 
@@ -528,6 +541,7 @@ mod tests {
             "sidebar_open": false,
             "window_size": null,
             "last_workspace": null,
+            "results_read": {},
         });
         folders.write_state(empty.to_string());
         let mut settings = folders.load();
@@ -681,6 +695,28 @@ mod tests {
             folders.state()["collapsed_hosts"],
             json!({"ssh://elsewhere": true})
         );
+    }
+
+    #[test]
+    fn results_read_survive_a_launch_and_two_windows_keep_each_others() {
+        let folders = Folders::legacy();
+        let read = |settings: &mut Settings, pane: &str| {
+            let host = settings.results_read.entry(E1.into()).or_default();
+            host.insert(pane.into(), "10:00".into());
+            settings.save_state_merged(&folders.state).unwrap();
+        };
+        let (mut a, mut b) = (folders.load(), folders.load());
+        read(&mut a, "x");
+        read(&mut b, "y");
+        assert_eq!(folders.load().results_read[E1].len(), 2);
+        // What this version can't read doesn't stay in the way.
+        let mut broken = folders.state();
+        broken["results_read"] = json!({E1: ["x"]});
+        folders.write_state(broken.to_string());
+        let mut c = folders.load();
+        assert!(c.results_read.is_empty());
+        read(&mut c, "z");
+        assert_eq!(folders.state()["results_read"], json!({E1: {"z": "10:00"}}));
     }
 
     #[test]

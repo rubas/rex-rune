@@ -307,7 +307,7 @@ pub fn key(section: Group) -> &'static str {
         Group::Activity(Section::Running) => "running",
         Group::Activity(Section::Tools) => "tools",
         Group::Activity(Section::Watching) => "watching",
-        Group::Activity(Section::Done) => "done",
+        Group::Activity(Section::Idle) => "idle",
         Group::Activity(Section::Snoozed) => "snoozed",
     }
 }
@@ -479,7 +479,7 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
 pub fn at_foot(section: Group) -> bool {
     matches!(
         section,
-        Group::Activity(Section::Running | Section::Watching | Section::Done | Section::Snoozed)
+        Group::Activity(Section::Running | Section::Watching | Section::Idle | Section::Snoozed)
     )
 }
 
@@ -500,7 +500,7 @@ fn unfolded(s: &Workspace, section: Group) -> bool {
         Group::Activity(Section::Running) => set.running_open,
         Group::Activity(Section::Tools) => !set.tools_folded,
         Group::Activity(Section::Watching) => set.watching_open,
-        Group::Activity(Section::Done) => set.done_open,
+        Group::Activity(Section::Idle) => set.idle_open,
         Group::Activity(Section::Snoozed) => s.terminal_list.snoozed_open,
     }
 }
@@ -522,7 +522,7 @@ fn group_header(
             Section::Running
             | Section::Tools
             | Section::Watching
-            | Section::Done
+            | Section::Idle
             | Section::Snoozed,
         ) => l.muted,
     };
@@ -554,7 +554,7 @@ fn group_header(
                 Group::Activity(Section::Running) => &mut s.settings.running_open,
                 Group::Activity(Section::Tools) => &mut s.settings.tools_folded,
                 Group::Activity(Section::Watching) => &mut s.settings.watching_open,
-                Group::Activity(Section::Done) => &mut s.settings.done_open,
+                Group::Activity(Section::Idle) => &mut s.settings.idle_open,
                 Group::Activity(Section::Snoozed) => &mut s.terminal_list.snoozed_open,
             };
             *flag = !*flag;
@@ -570,14 +570,10 @@ fn group_header(
         .child(text(label).font(medium(11.5).lh(17.)).color(rgb(rest)))
         .child(el().h(1.).grow(1.).fill(rgb(l.line)).inert())
         .children((asking > 0).then(|| {
-            text(if asking == 1 {
-                "1 asks".to_owned()
-            } else {
-                format!("{asking} ask")
-            })
-            .key(format!("terminal-section-asks:{}", key(section)))
-            .font(medium(11.5).lh(17.).features("'tnum' 1"))
-            .color(rgb(l.amber))
+            text(format!("{asking} asking"))
+                .key(format!("terminal-section-asks:{}", key(section)))
+                .font(medium(11.5).lh(17.).features("'tnum' 1"))
+                .color(rgb(l.amber))
         }))
         .children(count.map(|n| {
             text(n.to_string())
@@ -1336,7 +1332,7 @@ impl Workspace {
             .map(|(section, rows)| {
                 let counted = matches!(
                     section,
-                    Group::Activity(Section::Running | Section::Watching | Section::Done)
+                    Group::Activity(Section::Running | Section::Watching | Section::Idle)
                 ) && !unfolded(self, section);
                 let asking = if counted {
                     rows.iter().filter(|l| l.terminal.waiting()).count()
