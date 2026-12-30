@@ -25,17 +25,18 @@ RELEASE = f'https://github.com/{REPO}/releases/download/zig-packages'
 
 
 def seed(tarball, zig_cache):
-    """Fill the Zig cache with the packages for this Ghostty source tarball."""
+    """Fill the Zig cache with the packages for this Ghostty source tarball, if we have them."""
     url = f'{RELEASE}/zig-packages-{tarball.stem}'
     try:
         with urllib.request.urlopen(url, timeout=60) as response:
             archive = io.BytesIO(response.read())
     except (OSError, http.client.HTTPException) as error:
         print(f'no {url} ({error}), so Zig asks each host', flush=True)
-        return
+        return False
     with tarfile.open(fileobj=archive) as tar:
         tar.extractall(zig_cache / 'p', filter='data')
     print(f'Zig packages from {url}', flush=True)
+    return True
 
 
 def main(work_dir, zig_cache):

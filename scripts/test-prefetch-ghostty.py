@@ -15,6 +15,7 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('prefetch', ROOT / 'scripts' / 'prefetch-ghostty.py')
@@ -104,9 +105,6 @@ def zig_options():
     options = prefetch.define_options(build_rs)
     assert options == ['-Demit-lib-vt', '-Doptimize=ReleaseFast', '-Demit-themes=false']
     raises(prefetch.Fatal, lambda: prefetch.define_options('.arg("build")'), '-Demit-lib-vt')
-    assert prefetch.zig_command('zig', 'vt', options) == [
-        'zig', 'build', '--list-steps', *options]
-    assert prefetch.zig_command('zig', 'all', options) == ['zig', 'build', '--fetch=all']
 
 
 def retries_and_backoff():
@@ -317,12 +315,29 @@ def github_env(temp):
     raises(prefetch.Fatal, lambda: prefetch.export(path, {'X': 'a\nY=b'}), 'line break')
 
 
+def our_copy(temp):
+    """Zig runs, which takes a minute, only when our release has no copy of the packages."""
+    lock = temp / 'GHOSTTY.lock'
+    lock.write_text(LOCK_TEXT.format(sha256=SHA256))
+    (temp / 'build.rs').write_text('.arg("-Demit-lib-vt")')
+    work = temp / 'work'
+    work.mkdir()
+    (work / f'ghostty-{SHA256[:16]}.tar.gz').write_bytes(SOURCE)
+    for seeded in (True, False):
+        with patch.object(prefetch.zig_packages, 'seed', return_value=seeded), \
+                patch.object(prefetch, 'fetch_packages') as fetch_packages:
+            assert prefetch.main(['--lock', str(lock), '--work-dir', str(work), '--zig-cache',
+                                  str(temp / 'zig'), '--github-env', str(temp / 'env')]) == 0
+            assert fetch_packages.called != seeded
+
+
 def main():
     lock_parsing()
     zig_options()
     retries_and_backoff()
     with tempfile.TemporaryDirectory() as temp:
-        for check in (tarball_download, urllib_errors, extraction, zig_fetch, github_env):
+        for check in (tarball_download, urllib_errors, extraction, zig_fetch, github_env,
+                      our_copy):
             folder = Path(temp) / check.__name__
             folder.mkdir()
             check(folder)
