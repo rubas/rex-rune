@@ -10,6 +10,7 @@ use rex_rune::{
     connection::{keymap::Snapshot, projects::Agent},
     drops,
     keymap::Overrides,
+    session_link::{LinkHost, SessionLink},
     settings::NoticePosition,
 };
 use std::path::PathBuf;
@@ -26,8 +27,7 @@ struct Desk {
 fn offer(ws: &mut Workspace) {
     let all = [Agent::Codex, Agent::Claude, Agent::Agy];
     for (host, agents) in ws.hosts.iter_mut().zip([&all[..2], &all[..]]) {
-        let mut catalog = catalog(&["team/editor"], agents, true);
-        catalog.choices.retain(|agent, _| agents.contains(agent));
+        let catalog = catalog(&["team/editor"], agents, true);
         let epoch = host.model.connection_epoch;
         host.projects = Some((epoch, Listing::Ready(catalog.into(), None)));
     }
@@ -91,6 +91,14 @@ impl Desk {
 
     fn key(&mut self, key: Key) {
         press(&mut self.rt, key);
+        settle(&mut self.rt);
+    }
+
+    fn holds(&mut self, key: Key) {
+        self.rt.repeat_key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
         settle(&mut self.rt);
     }
 
@@ -362,6 +370,64 @@ fn a_server_without_the_chosen_agent_starts_with_its_own() {
 }
 
 #[test]
+fn an_effort_goes_to_the_agent_that_shows() {
+    let mut d = Desk::new();
+    d.click(BUTTON);
+    d.click("task-agent");
+    d.click("task-agent:Antigravity");
+    d.click("task-row:1");
+    d.click("task-server");
+    d.click("task-row:1");
+    d.click("task-agent");
+    d.click("task-effort:low");
+    d.key(Key::Enter);
+    assert_eq!(d.reads("task-agent"), "Opus Low");
+    d.types("Fix it");
+    d.key(Key::Enter);
+    let task = json!({
+        "text": "Fix it", "server": "laptop", "changed": true,
+        "agent": "claude", "model": "opus", "effort": "low",
+    });
+    assert_eq!(d.sent(), (task, false));
+}
+
+#[test]
+fn only_escape_discards_what_he_writes() {
+    let mut d = Desk::new();
+    let ctrl = |d: &mut Desk, key: &str, shift: bool| {
+        d.rt.key(KeyEvent {
+            key: Key::Text(key.into()),
+            mods: Mods {
+                ctrl: true,
+                shift,
+                ..Mods::default()
+            },
+        });
+        settle(&mut d.rt);
+    };
+    d.click(BUTTON);
+    d.types("Fix it");
+    ctrl(&mut d, "j", true);
+    assert!(d.has("dialog") && !d.rt.state.is_answer_stack_open());
+    let zoom = d.rt.state.settings.ui_scale;
+    ctrl(&mut d, "=", false);
+    assert!(d.has("dialog") && d.rt.state.settings.ui_scale > zoom);
+    let link = SessionLink {
+        host: LinkHost::Endpoint(d.rt.state.settings.hosts[1].endpoint.clone()),
+        session: "s".into(),
+        window: None,
+    };
+    d.rt.update(|s, tx| s.open_session_link(link, tx));
+    settle(&mut d.rt);
+    assert!(d.has("dialog"));
+    d.key(Key::Escape);
+    assert!(!d.has("dialog"));
+    // A pane waits for him all along.
+    ctrl(&mut d, "j", true);
+    assert!(d.rt.state.is_answer_stack_open());
+}
+
+#[test]
 fn without_a_catalog_there_is_nothing_to_choose() {
     let mut d = Desk::new();
     d.rt.update(|s, _| {
@@ -385,6 +451,7 @@ fn escape_closes_the_menu_first_and_then_discards() {
     d.key(Key::Tab);
     d.key(Key::Down);
     d.key(Key::Escape);
+    d.holds(Key::Escape);
     assert!(!d.has("task-menu") && d.has("task-time"));
     assert_eq!(d.reads("task-server"), "Auto server");
     d.back_tab();

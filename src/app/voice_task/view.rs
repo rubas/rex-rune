@@ -41,7 +41,10 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape
         || keys::window_menu_key(&ev.key, ev.mods) == Some(keys::WindowMenuKey::Close)
     {
-        s.close_task(tx);
+        // Held, the key that closed a menu doesn't take the task as well.
+        if !tx.key_repeat() {
+            s.close_task(tx);
+        }
         return true;
     }
     if input::pastes(ev, tx) {
@@ -385,9 +388,9 @@ fn effort_tab(effort: &Effort, chosen: bool) -> El {
 
 fn agent_menu(s: &Workspace, c: &Composer, offer: &Offer) -> El {
     let tabs = agents(offer.catalog).map(|agent| agent_tab(agent, agent == offer.agent));
-    let models = offer.models().iter().enumerate();
+    let models = offer.models.iter().enumerate();
     let rows = models.map(|(i, m)| menu_row(i, c.row, &m.name, None, m == offer.model));
-    let (efforts, effort) = offer.efforts(&c.choice, c.row);
+    let (efforts, effort) = offer.efforts(c.row);
     let menu = menu("task-agent", "Agent and model", 372.)
         .child(row().gap(2.).children(tabs))
         .child(line().my(6.))

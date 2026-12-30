@@ -26,6 +26,9 @@ pub(super) enum Menu {
 pub(super) struct Offer<'a> {
     pub catalog: &'a Catalog,
     pub agent: Agent,
+    /// What he chose for this agent.
+    pick: Pick,
+    pub models: &'a [Model],
     pub model: &'a Model,
     pub effort: Option<&'a Effort>,
 }
@@ -52,35 +55,32 @@ fn offer<'a>(catalog: &'a Catalog, choice: &Choice) -> Option<Offer<'a>> {
         .agent
         .filter(|agent| named(catalog, *agent).is_some());
     let agent = chosen.or_else(|| agents(catalog).next())?;
-    let preset = Pick::default();
     let pick = if chosen == choice.agent {
-        &choice.pick
+        choice.pick.clone()
     } else {
-        &preset
+        Pick::default()
     };
     Some(Offer {
         catalog,
         agent,
-        model: catalog.model(agent, pick)?,
-        effort: catalog.effort(agent, pick),
+        models: &named(catalog, agent)?.models,
+        model: catalog.model(agent, &pick)?,
+        effort: catalog.effort(agent, &pick),
+        pick,
     })
 }
 
 impl Offer<'_> {
-    pub fn models(&self) -> &[Model] {
-        named(self.catalog, self.agent).map_or(&[], |c| &c.models)
-    }
-
     fn row(&self) -> usize {
-        let row = self.models().iter().position(|m| m == self.model);
+        let row = self.models.iter().position(|m| m == self.model);
         row.unwrap_or(0)
     }
 
     /// The efforts of the highlighted model, and the one that it would run with.
-    pub fn efforts(&self, choice: &Choice, row: usize) -> (Vec<&Effort>, Option<&Effort>) {
+    pub fn efforts(&self, row: usize) -> (Vec<&Effort>, Option<&Effort>) {
         let pick = Pick {
-            model: self.models().get(row).map(|m| m.id.clone()),
-            effort: choice.pick.effort.clone(),
+            model: self.models.get(row).map(|m| m.id.clone()),
+            effort: self.pick.effort.clone(),
         };
         let efforts = self.catalog.efforts(self.agent, &pick).collect();
         (efforts, self.catalog.effort(self.agent, &pick))
@@ -111,19 +111,17 @@ impl Workspace {
     }
 
     pub(super) fn task_of(&self, draft: &Draft) -> drops::Task {
-        let choice = &draft.choice;
-        let offer = self.task_offer(choice);
-        let preset = Choice {
-            server: choice.server,
-            ..Choice::default()
-        };
-        let server = self.task_server(choice);
+        let chosen = self.task_offer(&draft.choice);
+        let preset = chosen
+            .as_ref()
+            .and_then(|o| offer(o.catalog, &Choice::default()));
+        let server = self.task_server(&draft.choice);
         drops::Task {
             text: draft.text.clone(),
-            agent: offer.as_ref().map(|o| o.agent),
-            model: offer.as_ref().map(|o| o.model.id.clone()),
-            effort: offer.as_ref().and_then(|o| Some(o.effort?.id.clone())),
-            changed: offer != self.task_offer(&preset),
+            agent: chosen.as_ref().map(|o| o.agent),
+            model: chosen.as_ref().map(|o| o.model.id.clone()),
+            effort: chosen.as_ref().and_then(|o| Some(o.effort?.id.clone())),
+            changed: chosen != preset,
             server: server.map(|i| self.settings.hosts[i].label.clone()),
         }
     }
@@ -167,10 +165,13 @@ impl Workspace {
                 if c.row == offer.row() {
                     return;
                 }
-                let model = offer.models().get(c.row).map(|m| m.id.clone());
+                let pick = Pick {
+                    model: offer.models.get(c.row).map(|m| m.id.clone()),
+                    effort: offer.pick.effort,
+                };
                 let agent = offer.agent;
                 let choice = &mut self.voice_task.composer.as_mut().unwrap().choice;
-                (choice.agent, choice.pick.model) = (Some(agent), model);
+                (choice.agent, choice.pick) = (Some(agent), pick);
             }
             None => {}
         }
@@ -192,9 +193,19 @@ impl Workspace {
     }
 
     pub(super) fn choose_task_effort(&mut self, id: String) {
-        if let Some(c) = &mut self.voice_task.composer {
-            c.choice.pick.effort = Some(id);
-        }
+        let Some(c) = &self.voice_task.composer else {
+            return;
+        };
+        let Some(offer) = self.task_offer(&c.choice) else {
+            return;
+        };
+        let pick = Pick {
+            model: offer.pick.model,
+            effort: Some(id),
+        };
+        let agent = offer.agent;
+        let choice = &mut self.voice_task.composer.as_mut().unwrap().choice;
+        (choice.agent, choice.pick) = (Some(agent), pick);
     }
 
     fn step_task_row(&mut self, back: bool, tx: &mut Tx) {
@@ -203,7 +214,7 @@ impl Workspace {
         };
         let (row, offer) = (c.row, self.task_offer(&c.choice));
         let rows = match (c.menu, &offer) {
-            (Some(Menu::Agent), Some(offer)) => offer.models().len(),
+            (Some(Menu::Agent), Some(offer)) => offer.models.len(),
             (Some(Menu::Agent), None) => return,
             _ => 1 + self.task_servers().count(),
         };
@@ -236,7 +247,7 @@ impl Workspace {
         let Some(offer) = self.task_offer(&c.choice) else {
             return;
         };
-        let (efforts, current) = offer.efforts(&c.choice, c.row);
+        let (efforts, current) = offer.efforts(c.row);
         let at = efforts.iter().position(|e| Some(*e) == current);
         let next = at.and_then(|at| {
             if back {
