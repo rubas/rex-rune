@@ -4045,6 +4045,8 @@ fn a_slot_rails_arrows_never_decide_whether_they_are_needed() {
     rt.update(|s, tx| {
         s.split_workspace(SplitAxis::Horizontal, tx);
         s.choose_slot(SlotId(0), visit(s, 0, "s0", Some("third")), tx);
+        // The notice of the split goes away on the clock, which would redraw a window at rest.
+        s.notices.clear();
     });
     for _ in 0..15 {
         frames(&mut rt);
