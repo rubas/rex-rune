@@ -611,15 +611,21 @@ final class Workspace {
         #endif
         guard let server = composer.plan.host, composer.ready else { return }
         guard let files = composer.attached.files, remembers(server) else { return start(on: server, inParts: false) }
-        composer.uploading = true
-        Task {
+        composer.uploading = Task {
             // Without them the task stays a draft, and the next try goes on where this one stopped.
             let there = await upload(files, to: server)
             // On a new connection the projects come after the last part.
-            for _ in 0..<400 where there && composer.catalog == nil { try? await Task.sleep(for: .milliseconds(100)) }
-            composer.uploading = false
+            for _ in 0..<400 where there && composer.catalog == nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+            guard !Task.isCancelled else { return }
+            composer.uploading = nil
             if there { start(on: server, inParts: true) }
         }
+    }
+
+    /// He closed New Task while his photos were on their way, so nothing starts and everything stays in the draft.
+    func keepDraft() {
+        composer.uploading?.cancel()
+        composer.uploading = nil
     }
 
     private func start(on server: UUID, inParts: Bool) {
@@ -850,16 +856,20 @@ final class Workspace {
     /// Whether the server has all of it. It goes on after a lost connection.
     private func upload(_ files: Files, to server: UUID) async -> Bool {
         let id = UUID()
-        return await withCheckedContinuation { done in
-            var upload = Upload([files.audio].compactMap(\.self) + files.photos)
-            upload.begin().forEach { lines[server]?.link?.send($0) }
-            uploads[id] = (server, upload, done)
-            Task {
-                while let moved = uploads[id]?.upload.moved {
-                    if moved.duration(to: .now) >= Self.patience { return endUpload(id, done: false) }
-                    try? await Task.sleep(until: moved + Self.patience)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { done in
+                var upload = Upload([files.audio].compactMap(\.self) + files.photos)
+                upload.begin().forEach { lines[server]?.link?.send($0) }
+                uploads[id] = (server, upload, done)
+                Task {
+                    while let moved = uploads[id]?.upload.moved {
+                        if moved.duration(to: .now) >= Self.patience { return endUpload(id, done: false) }
+                        try? await Task.sleep(until: moved + Self.patience)
+                    }
                 }
             }
+        } onCancel: {
+            Task { @MainActor in endUpload(id, done: false) }
         }
     }
 

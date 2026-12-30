@@ -52,8 +52,11 @@ struct NewTask: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
-                        .disabled(draft.isBusy)
+                    Button("Close", systemImage: "xmark") {
+                        workspace.keepDraft()
+                        dismiss()
+                    }
+                    .disabled(draft.starting != nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start") { workspace.startTask() }
@@ -66,7 +69,7 @@ struct NewTask: View {
                 workspace.loadProjects()
             }
         }
-        .interactiveDismissDisabled(draft.isBusy)
+        .interactiveDismissDisabled(draft.starting != nil)
         .sheet(isPresented: $servers) { Servers(workspace: workspace) }
         .tint(Color.action)
         .onChange(of: draft.plan.host) { workspace.loadProjects() }
@@ -74,7 +77,10 @@ struct NewTask: View {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             draft.save()
         }
-        .onDisappear { draft.save() }
+        .onDisappear {
+            workspace.keepDraft()
+            draft.save()
+        }
     }
 
     private var project: some View {
