@@ -109,7 +109,8 @@ struct Sidebar: View {
             if !folded {
                 ForEach(families) { family in
                     let open = workspace.expanded.contains(family.id)
-                    TaskRow(workspace: workspace, item: family.root, hasChildren: !family.children.isEmpty)
+                    TaskRow(workspace: workspace, item: family.root, hasChildren: !family.children.isEmpty,
+                            stopped: group == .pinned && workspace.stopped(family))
                     ForEach(family.children.filter { open || workspace.asks($0) }) { child in
                         TaskRow(workspace: workspace, item: child, nested: true)
                     }
@@ -225,6 +226,8 @@ private struct TaskRow: View {
     let item: Terminal
     var hasChildren = false
     var nested = false
+    /// Pinned, and nothing in it goes on.
+    var stopped = false
 
     var body: some View {
         let question = workspace.question(of: item)
@@ -242,9 +245,10 @@ private struct TaskRow: View {
                         .font(nested ? .subheadline.weight(.medium) : .callout.weight(.semibold))
                         .foregroundStyle(Color.strong)
                         .lineLimit(1)
-                    if nested || item.spoken, workspace.waits(item) {
+                    let asks = (nested || item.spoken) && workspace.waits(item)
+                    if asks || stopped {
                         Circle().fill(Color.attention).frame(width: 7, height: 7)
-                            .accessibilityLabel("Needs you")
+                            .accessibilityLabel(asks ? "Needs you" : "Not running")
                     }
                     Spacer(minLength: 4)
                     if let since = item.since {

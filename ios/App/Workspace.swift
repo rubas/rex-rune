@@ -966,12 +966,19 @@ final class Workspace {
         if family.root.spoken && !pinned { return .voice }
         // On a phone a pin never hides that something waits.
         if all.contains(where: asks) { return .waiting }
-        if pinned { return .pinned }
+        return pinned ? .pinned : activity(of: family)
+    }
+
+    /// Where a family that he doesn't have to answer first belongs without a pin.
+    private func activity(of family: Family) -> Group {
         let own = group(of: family.root)
         // It runs as long as a subtask does.
         let runs = own == .idle && family.children.contains { snoozes[$0.id] == nil && group(of: $0) == .running }
         return runs ? .running : own
     }
+
+    /// Whether nothing in it goes on by itself.
+    func stopped(_ family: Family) -> Bool { [.ready, .idle].contains(activity(of: family)) }
 
     /// Where a task belongs that he doesn't have to answer first.
     private func group(of item: Terminal) -> Group {
@@ -1015,11 +1022,14 @@ final class Workspace {
         }
     }
 
-    /// Under Needs you the oldest question comes first.
+    /// Under Needs you the oldest question comes first, and under Pinned what stopped.
     private var groups: [Group: [Family]] {
         var groups = Dictionary(grouping: families, by: group)
         groups[.waiting] = groups[.waiting]?.enumerated()
             .sorted { (asked($0.element), $0.offset) < (asked($1.element), $1.offset) }.map(\.element)
+        if let pinned = groups[.pinned] {
+            groups[.pinned] = pinned.filter(stopped) + pinned.filter { !stopped($0) }
+        }
         return groups
     }
 

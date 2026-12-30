@@ -9,6 +9,7 @@ to see the first nine jump keys there. Press a digit while holding the key to sw
 
 | Section | What goes here |
 | --- | --- |
+| Pinned | Tabs you pinned, whatever they do. Those that need you come first, then the stopped ones (Ready or Idle without the pin), then those that run or watch, each in pin order. An amber dot marks the first two. A muted tab, or one whose status its host hasn't told yet, gets none and stands with what runs. |
 | Needs you | Agents with an open question, also while their subagents still work, errors, failed progress reports and unseen bells. The oldest question comes first and trouble after the questions. |
 | Ready | Results you haven't read, marked with a small dot, and paused work. |
 | Running | Active work in a quieter colour, without a program title's leading dot spinner. A short pause between updates keeps the tab in place for two seconds. Starts folded to a line with its count. |
