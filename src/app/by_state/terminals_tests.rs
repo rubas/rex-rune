@@ -3289,58 +3289,29 @@ fn compact_sections_keep_their_tasks_and_pins_are_listed_once() {
 }
 
 #[test]
-fn what_he_started_by_voice_has_a_heading_of_its_own_until_he_pins_it() {
+fn what_he_started_by_voice_stands_with_the_other_tasks() {
     let (mut ws, _rx) = drawn_terminals();
-    let titles = |ws: &Workspace| -> Vec<(&str, usize)> {
-        ws.sidebar_sections(Instant::now())
-            .iter()
-            .map(|(group, rows)| (crate::app::terminal_list::key(*group), rows.len()))
-            .collect()
-    };
-    let before = titles(&ws);
-    let block = ws
-        .terminals(0, Instant::now())
-        .into_iter()
-        .find(|t| t.session == "s" && t.window == window_id("s", 0))
-        .unwrap()
-        .blocks[0]
-        .clone();
-    report(&mut ws, 0, &block, fact("voice", "1", 7));
-    let after = titles(&ws);
-    assert!(after.contains(&("voice", 1)), "{after:?}");
-    let count = |listed: &[(&str, usize)]| listed.iter().map(|(_, n)| n).sum::<usize>();
-    assert_eq!(count(&after), count(&before));
-    let target = ws.tab_target(0, "s", &window_id("s", 0)).unwrap();
-    assert_eq!(ws.watch_label(&target), None);
-    let others: Vec<_> = ws
-        .terminals(0, Instant::now())
-        .into_iter()
-        .map(|t| t.blocks[0].clone())
-        .collect();
-    for block in others {
-        report(&mut ws, 0, &block, fact("voice", "1", 7));
-    }
     let now = Instant::now();
-    let sections = ws.sidebar_sections(now);
-    let (_, voice) = sections.iter().find(|(g, _)| *g == Group::Voice).unwrap();
-    let ages: Vec<_> = voice
-        .iter()
-        .filter(|l| l.terminal.facts.opener.is_none())
-        .map(|l| crate::app::terminals::age(&l.terminal, now))
-        .collect();
-    assert!(ages.len() > 2 && ages.is_sorted(), "newest first: {ages:?}");
-    let voice_tabs = voice.len();
+    let target = ws.tab_target(0, "s", &window_id("s", 0)).unwrap();
     ws.toggle_pin_in_rail(&target);
-    let pinned = titles(&ws);
-    assert_eq!(pinned[0], ("pinned", 1));
-    assert_eq!(
-        pinned
-            .iter()
-            .find(|(group, _)| *group == "voice")
-            .unwrap()
-            .1,
-        voice_tabs - 1
-    );
+    let before = ws.sidebar_sections(now);
+    let places = |sections: &[(Group, Vec<crate::app::terminals::Listed>)]| -> Vec<_> {
+        let rows = sections.iter().flat_map(|(group, rows)| {
+            let key = crate::app::terminal_list::key(*group);
+            rows.iter()
+                .map(move |l| (key, l.host, l.terminal.window.clone()))
+        });
+        rows.collect()
+    };
+    for host in 0..2 {
+        for terminal in ws.terminals(host, now) {
+            report(&mut ws, host, &terminal.blocks[0], fact("voice", "1", 7));
+        }
+    }
+    let after = ws.sidebar_sections(now);
+    let spoken = after.iter().flat_map(|(_, rows)| rows);
+    assert!(spoken.filter(|l| l.terminal.facts.voice).count() > 2);
+    assert_eq!(places(&after), places(&before));
 }
 
 /// The list by state with made-up terminals, at 1024x1180 and twice the scale.

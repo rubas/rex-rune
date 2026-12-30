@@ -283,18 +283,14 @@ pub struct Listed {
     pub terminal: Terminal,
 }
 
-pub fn age(terminal: &Terminal, now: Instant) -> Duration {
+fn age(terminal: &Terminal, now: Instant) -> Duration {
     terminal.age.map_or(Duration::MAX, |a| a.elapsed(now))
 }
 
 /// The age of the oldest question in each family, at the index of its root.
-pub fn asked<'a>(
-    rows: impl ExactSizeIterator<Item = &'a Listed>,
-    roots: &[usize],
-    now: Instant,
-) -> Vec<Option<Duration>> {
+fn asked(rows: &[Listed], roots: &[usize], now: Instant) -> Vec<Option<Duration>> {
     let mut asked = vec![None; rows.len()];
-    for (l, &root) in rows.zip(roots) {
+    for (l, &root) in rows.iter().zip(roots) {
         if l.terminal.waiting() {
             let age = age(&l.terminal, now);
             asked[root] = Some(asked[root].map_or(age, |other| age.max(other)));
@@ -314,7 +310,7 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
     // Resolve families before splitting the list. Only a question brings up the parent. An
     // error doesn't, as the parent's agent gets it.
     let roots = super::terminal_rows::roots(&terminals);
-    let asked = asked(terminals.iter(), &roots, now);
+    let asked = asked(&terminals, &roots, now);
     let mut child_runs = vec![false; terminals.len()];
     for (l, &root) in terminals.iter().zip(&roots) {
         child_runs[root] |= l.terminal.section == Section::Running;
