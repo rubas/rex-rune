@@ -148,14 +148,14 @@ struct Sidebar: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     ForEach(Self.quiet, id: \.self) { group in
-                        let count = workspace.families(in: group).count
+                        let families = workspace.families(in: group)
                         let open = !workspace.folded.contains(group)
                         // Snoozed questions wait for nothing yet.
-                        let asking = open || group == .snoozed ? 0 : workspace.asking(in: group)
-                        if count > 0 {
+                        let asking = open || group == .snoozed ? 0 : families.flatMap(\.all).count(where: workspace.waits)
+                        if !families.isEmpty {
                             Button {
                                 workspace.folded.toggle(group)
-                                guard !open, let first = workspace.families(in: group).first else { return }
+                                guard !open, let first = families.first else { return }
                                 Task {
                                     // The list knows the rows only once it has drawn them.
                                     try? await Task.sleep(for: .milliseconds(50))
@@ -164,7 +164,7 @@ struct Sidebar: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     Text(group.rawValue)
-                                    Text(count, format: .number).monospacedDigit().foregroundStyle(Color.strong)
+                                    Text(families.count, format: .number).monospacedDigit().foregroundStyle(Color.strong)
                                     if asking > 0 {
                                         Text("\(asking) asking").monospacedDigit()
                                             .foregroundStyle(Color.attention)

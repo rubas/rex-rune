@@ -466,6 +466,12 @@ final class Workspace {
                          result: entry.result ?? (version < 5 && entry.state == .ready ? entry.since ?? "" : nil),
                          left: entry.left, spoken: entry.spoken == true)
             }
+            // An agent that a message woke, and that waits again without news, still has its result.
+            for index in list.indices where version >= 5 && list[index].state == .running {
+                if let last = terminals.first(where: { $0.id == list[index].id }), isUnread(last) {
+                    list[index].result = last.result
+                }
+            }
             let ids = Set(list.map(\.id))
             known[server.id] = (ids, complete)
             // After a lost connection the bridge finds the tasks again one by one.
@@ -480,10 +486,6 @@ final class Workspace {
             terminals.insert(contentsOf: list, at: terminals.firstIndex { $0.server.map(later.contains) == true }
                              ?? terminals.endIndex)
             wake()
-            if complete {
-                let left = seen.filter { !$0.key.hasPrefix(identity("")) || ids.contains($0.key) }
-                if left.count < seen.count { seen = left }
-            }
             sendAgain(on: server.id)
             if openStartedTask() { return }
             if wide || !arriving.isEmpty { arrive() }
@@ -512,6 +514,7 @@ final class Workspace {
                 frame = snapshot
                 stale = false
                 resizing = false
+                noteResult()
             }
         case .got(let file, let size):
             for (id, entry) in uploads where entry.server == server.id {
@@ -619,9 +622,14 @@ final class Workspace {
         guard resting == nil else { return }
         let item = toShow
         if reading != nil, reading != item?.id { reading = nil }
-        guard let item, let result = item.result, !result.isEmpty, seen[item.id] != result else { return }
+        guard let item, frame?.target.id == item.block ?? item.id,
+              let result = item.result, !result.isEmpty, seen[item.id] != result else { return }
         seen[item.id] = result
         reading = item.id
+        // The list also leaves out what a zoom on the desktop hides, so only their number tells which to forget.
+        if seen.count > 500 {
+            seen = Dictionary(uniqueKeysWithValues: seen.sorted { $0.value > $1.value }.prefix(400).map { ($0.key, $0.value) })
+        }
     }
 
     private func isUnread(_ item: Terminal) -> Bool {
@@ -631,7 +639,7 @@ final class Workspace {
     }
 
     private func show() {
-        noteResult()
+        defer { noteResult() }
         #if DEBUG && targetEnvironment(simulator)
         if isSample {
             shown = toShow?.id
@@ -712,7 +720,8 @@ final class Workspace {
 
     /// The questions and the one he just answered.
     private var steps: [Terminal] {
-        let all = Group.allCases.filter { $0 != .snoozed }.flatMap { families(in: $0) }.flatMap(\.all)
+        let groups = groups
+        let all = Group.allCases.filter { $0 != .snoozed }.flatMap { groups[$0] ?? [] }.flatMap(\.all)
         return all.filter(stays) + all.filter { !stays($0) && asks($0) }
     }
 
@@ -983,7 +992,8 @@ final class Workspace {
         switch item.state {
         // Its agent works on beside the question, or he answered and it hasn't said yet that it goes on.
         case .waiting: .running
-        case .running: item.watching ? .watching : .running
+        case .running where !item.watching: .running
+        case .running: isUnread(item) ? .ready : .watching
         case .ready where item.paused || isUnread(item): .ready
         case .ready:
             switch item.left {
@@ -1020,15 +1030,14 @@ final class Workspace {
     }
 
     /// Under Needs you the oldest question comes first.
-    func families(in group: Group) -> [Family] {
-        let found = families.filter { self.group(for: $0) == group }
-        guard group == .waiting else { return found }
-        return found.enumerated().sorted { (asked($0.element), $0.offset) < (asked($1.element), $1.offset) }
-            .map(\.element)
+    private var groups: [Group: [Family]] {
+        var groups = Dictionary(grouping: families, by: group)
+        groups[.waiting] = groups[.waiting]?.enumerated()
+            .sorted { (asked($0.element), $0.offset) < (asked($1.element), $1.offset) }.map(\.element)
+        return groups
     }
 
-    /// How many tasks in a group ask something.
-    func asking(in group: Group) -> Int { families(in: group).flatMap(\.all).count(where: waits) }
+    func families(in group: Group) -> [Family] { groups[group] ?? [] }
 
     var found: [Terminal] {
         terminals.filter { item in

@@ -108,6 +108,12 @@ struct WorkspaceTests {
         return entry
     }
 
+    /// Opens a task and gets its terminal.
+    private func read(_ item: Terminal, in workspace: Workspace, from host: Server) {
+        workspace.open(item)
+        workspace.handle(.frame(Snapshot(target: Target(id: item.block!, host: 1, stream: 1), rows: [], bg: 0)), from: host)
+    }
+
     @Test func aQuestionBesideWorkWaitsUnderRunning() throws {
         let workspace = makeWorkspace()
         let host = server()
@@ -122,7 +128,6 @@ struct WorkspaceTests {
         #expect(workspace.selection == ids[1])
         #expect(workspace.families(in: .waiting).map(\.id) == [ids[1]])
         #expect(workspace.families(in: .running).map(\.id) == [ids[0], ids[2]])
-        #expect(workspace.asking(in: .running) == 1)
         #expect(workspace.asking.map(\.id) == [ids[1], ids[0]], "the way through the questions still leads there, last")
         workspace.selection = ids[0]
         workspace.reply(to: workspace.terminals[0], with: "1. Yes")
@@ -173,8 +178,11 @@ struct WorkspaceTests {
         #expect(titles(.ready, workspace) == ["a", "paused", "left"])
         #expect(titles(.idle, workspace) == ["shell"])
         workspace.open(workspace.terminals[0])
+        workspace.full = false
+        #expect(titles(.ready, workspace) == ["a", "paused", "left"], "its terminal never came")
+        read(workspace.terminals[0], in: workspace, from: host)
         #expect(titles(.ready, workspace) == ["a", "paused", "left"], "it stays while he reads it")
-        workspace.open(workspace.terminals[3])
+        read(workspace.terminals[3], in: workspace, from: host)
         workspace.full = false
         #expect(titles(.ready, workspace) == ["paused"])
         #expect(titles(.idle, workspace) == ["a", "shell"])
@@ -187,7 +195,27 @@ struct WorkspaceTests {
         #expect(titles(.idle, next) == ["a"])
         next.handle(.inventory(online: true, tasks: [task("a", result: "2")], api: 5), from: host)
         #expect(titles(.ready, next) == ["a"], "a newer result")
-        #expect(next.seen.count == 1, "what is gone is forgotten")
+        next.handle(.inventory(online: true, tasks: [], api: 5), from: host)
+        next.handle(.inventory(online: true, tasks: [task("left", result: "1")], api: 5), from: host)
+        #expect(titles(.idle, next) == ["left"], "a zoom on the desktop hid it for a while")
+    }
+
+    @Test func aTurnWithoutNewsKeepsAnUnreadResult() {
+        let workspace = makeWorkspace()
+        let host = server()
+        var left = task("a", result: "1")
+        left.left = "watching"
+        var watches = task("a", .running)
+        watches.watching = true
+        workspace.handle(.inventory(online: true, tasks: [left], api: 5), from: host)
+        workspace.handle(.inventory(online: true, tasks: [task("a", .running)], api: 5), from: host)
+        #expect(workspace.families(in: .running).count == 1)
+        workspace.handle(.inventory(online: true, tasks: [watches], api: 5), from: host)
+        #expect(workspace.families(in: .ready).count == 1)
+        read(workspace.terminals[0], in: workspace, from: host)
+        workspace.full = false
+        workspace.handle(.inventory(online: true, tasks: [watches], api: 5), from: host)
+        #expect(workspace.families(in: .watching).count == 1)
     }
 
     @Test func anOlderBridgeKeepsWhatItCantTellUnderReady() {
@@ -196,7 +224,7 @@ struct WorkspaceTests {
         var timed = task("timed")
         timed.since = "2026-12-30T10:00:00Z"
         workspace.handle(.inventory(online: true, tasks: [timed, task("untimed")], api: 4), from: host)
-        for item in workspace.terminals { workspace.open(item) }
+        for item in workspace.terminals { read(item, in: workspace, from: host) }
         workspace.selection = nil
         #expect(workspace.families(in: .ready).map(\.root.title) == ["untimed"])
         #expect(workspace.families(in: .idle).map(\.root.title) == ["timed"])
