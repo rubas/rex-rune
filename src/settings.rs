@@ -461,8 +461,6 @@ pub struct Settings {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_you_folded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub voice_folded: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ready_folded: bool,
     /// Running and Watching start as one line with a count: what works or waits needs nobody.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -688,7 +686,6 @@ impl Default for Settings {
             project_marks: Vec::new(),
             pinned_expanded: false,
             needs_you_folded: false,
-            voice_folded: false,
             ready_folded: false,
             running_open: false,
             tools_folded: false,

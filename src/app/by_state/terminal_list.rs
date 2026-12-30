@@ -11,7 +11,7 @@ use super::{
     still::Still,
     tabs::{TabAction, target_ring},
     terminal_rows::{self, Helpers, arrange},
-    terminals::{self, Listed, Section, State, Terminal},
+    terminals::{Listed, Section, State, Terminal},
     theme::*,
     widgets::glyph,
     workspace::{HostId, Workspace},
@@ -283,8 +283,6 @@ fn jump_hint(s: &Workspace, n: usize) -> Option<String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Pinned,
-    /// What he started by voice ([`Facts::voice`](rex_rune::connection::activity::Facts::voice)).
-    Voice,
     Activity(Section),
 }
 
@@ -292,7 +290,6 @@ impl Group {
     fn label(self) -> &'static str {
         match self {
             Self::Pinned => "Pinned",
-            Self::Voice => "Voice notes",
             Self::Activity(section) => section.label(),
         }
     }
@@ -301,7 +298,6 @@ impl Group {
 pub fn key(section: Group) -> &'static str {
     match section {
         Group::Pinned => "pinned",
-        Group::Voice => "voice",
         Group::Activity(Section::NeedsYou) => "needs-you",
         Group::Activity(Section::Ready) => "ready",
         Group::Activity(Section::Running) => "running",
@@ -484,7 +480,7 @@ pub fn at_foot(section: Group) -> bool {
 fn compactable(section: Group) -> bool {
     matches!(
         section,
-        Group::Pinned | Group::Voice | Group::Activity(Section::NeedsYou | Section::Ready)
+        Group::Pinned | Group::Activity(Section::NeedsYou | Section::Ready)
     )
 }
 
@@ -492,7 +488,6 @@ fn unfolded(s: &Workspace, section: Group) -> bool {
     let set = &s.settings;
     match section {
         Group::Pinned => set.pinned_expanded,
-        Group::Voice => !set.voice_folded,
         Group::Activity(Section::NeedsYou) => !set.needs_you_folded,
         Group::Activity(Section::Ready) => !set.ready_folded,
         Group::Activity(Section::Running) => set.running_open,
@@ -509,7 +504,7 @@ fn group_header(section: Group, open: bool, count: Option<usize>, stays: bool) -
     let l = list_inks();
     let rest = match section {
         Group::Activity(Section::NeedsYou) => l.amber,
-        Group::Pinned | Group::Voice | Group::Activity(Section::Ready) => l.sec,
+        Group::Pinned | Group::Activity(Section::Ready) => l.sec,
         Group::Activity(
             Section::Running
             | Section::Tools
@@ -540,7 +535,6 @@ fn group_header(section: Group, open: bool, count: Option<usize>, stays: bool) -
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             let flag = match section {
                 Group::Pinned => &mut s.settings.pinned_expanded,
-                Group::Voice => &mut s.settings.voice_folded,
                 Group::Activity(Section::NeedsYou) => &mut s.settings.needs_you_folded,
                 Group::Activity(Section::Ready) => &mut s.settings.ready_folded,
                 Group::Activity(Section::Running) => &mut s.settings.running_open,
@@ -1247,7 +1241,7 @@ impl Workspace {
             .into_iter()
             .map(|(section, rows)| (Group::Activity(section), rows))
             .collect();
-        if !self.by_state() {
+        if !self.by_state() || self.settings.pinned_tabs.is_empty() {
             return sections;
         }
         let awake = |section: &Group| *section != Group::Activity(Section::Snoozed);
@@ -1256,9 +1250,6 @@ impl Workspace {
             .filter(|(section, _)| awake(section))
             .flat_map(|(_, rows)| rows)
             .collect();
-        if self.settings.pinned_tabs.is_empty() && !rows.iter().any(|l| l.terminal.facts.voice) {
-            return sections;
-        }
         let roots = terminal_rows::family_roots(&rows, |l| (l.host, &l.terminal));
         let mut order = vec![None; rows.len()];
         for (l, &root) in rows.iter().zip(&roots) {
@@ -1266,38 +1257,17 @@ impl Workspace {
                 order[root] = Some(order[root].map_or(index, |other| index.min(other)));
             }
         }
-        let asked = terminals::asked(rows.iter().copied(), &roots, now);
-        let mut places = roots
-            .iter()
-            .map(|&root| {
-                let first = &rows[root].terminal;
-                let age = asked[root].unwrap_or(terminals::age(first, now));
-                (order[root], first.facts.voice.then_some((age, root)))
-            })
-            .collect::<Vec<_>>()
-            .into_iter();
+        let mut places = roots.iter().map(|&root| order[root]);
         let mut pinned = Vec::new();
-        let mut voice = Vec::new();
         for (_, rows) in sections.iter_mut().filter(|(section, _)| awake(section)) {
             for listed in std::mem::take(rows) {
-                match places.next() {
-                    Some((Some(index), _)) => pinned.push((index, listed)),
-                    Some((None, Some(place))) => voice.push((place, listed)),
-                    _ => rows.push(listed),
+                match places.next().flatten() {
+                    Some(index) => pinned.push((index, listed)),
+                    None => rows.push(listed),
                 }
             }
         }
         sections.retain(|(_, rows)| !rows.is_empty());
-        if !voice.is_empty() {
-            // From several sections, so sort them again, newest first.
-            voice.sort_by_key(|(place, _)| *place);
-            let voice = voice.into_iter().map(|(_, row)| row).collect();
-            let after = sections
-                .iter()
-                .take_while(|(section, _)| *section == Group::Activity(Section::NeedsYou))
-                .count();
-            sections.insert(after, (Group::Voice, voice));
-        }
         if !pinned.is_empty() {
             pinned.sort_by_key(|(i, _)| *i);
             sections.insert(

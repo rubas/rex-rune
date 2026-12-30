@@ -38,6 +38,7 @@ struct Terminal: Identifiable, Hashable {
 
 enum Group: String, CaseIterable {
     case waiting = "Needs you"
+    /// Only while the server works out where a note goes. Its task then stands with the others.
     case voice = "Voice notes"
     case pinned = "Pinned"
     case ready = "Ready"
@@ -715,10 +716,9 @@ final class Workspace {
         steps.filter { waits($0) && $0.question != nil }
     }
 
-    /// The tasks of the groups that can hold a question.
+    /// The tasks of the group that holds the questions.
     private var steps: [Terminal] {
-        let groups = groups
-        return [Group.waiting, .voice].flatMap { groups[$0] ?? [] }.flatMap(\.all)
+        families(in: .waiting).flatMap(\.all)
     }
 
     /// The questions before and after a task, round from the last to the first.
@@ -848,7 +848,7 @@ final class Workspace {
 
     /// The tasks one tap away from an open terminal.
     var switcher: [Terminal] {
-        let near = [Group.waiting, .voice, .pinned, .ready].flatMap { families(in: $0) }.flatMap { family in
+        let near = [Group.waiting, .pinned, .ready].flatMap { families(in: $0) }.flatMap { family in
             [family.root] + family.children.filter(asks)
         }
         return near + terminals.filter { item in item.id == selection && !near.contains { $0.id == item.id } }
@@ -962,11 +962,9 @@ final class Workspace {
     private func group(for family: Family) -> Group {
         let all = family.all
         if snoozes[family.root.id] != nil { return .snoozed }
-        let pinned = all.contains { pins.contains($0.id) }
-        if family.root.spoken && !pinned { return .voice }
         // On a phone a pin never hides that something waits.
         if all.contains(where: asks) { return .waiting }
-        if pinned { return .pinned }
+        if all.contains(where: { pins.contains($0.id) }) { return .pinned }
         let own = group(of: family.root)
         // It runs as long as a subtask does.
         let runs = own == .idle && family.children.contains { snoozes[$0.id] == nil && group(of: $0) == .running }

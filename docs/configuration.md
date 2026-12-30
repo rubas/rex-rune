@@ -70,7 +70,7 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   [Pause automatic retries](hosts.md#pause-automatic-retries);
 - tab position (`vertical_tabs`, with `tabs_by_state` for By state; a client that predates
   By state reads that as Sidebar), the sections By state folds (`needs_you_folded`,
-  `voice_folded`, `ready_folded`) or opens (`running_open`, `watching_open`, `idle_open`), pane density (`pane_density`: `"compact"` or
+  `ready_folded`) or opens (`running_open`, `watching_open`, `idle_open`), pane density (`pane_density`: `"compact"` or
   `"comfortable"`, the default), pane headers (`pane_header`: `"auto"`, the
   default, `"always"`, `"on_hover"` or `"hidden"`; an unknown value is Auto),
   horizontal pane padding (`pane_padding`: 0–32 pt, default 8 pt) and optional
@@ -594,10 +594,9 @@ stays visible.
 subagents are still working. The oldest question comes first. An agent that
 asks again after an answer goes to the end. Errors and bells come after the
 questions. A request for a permission or a sign-in goes to **Needs you** too.
-When an agent asks something, a pinned tab stays under **Pinned** and one
-started by voice stays under **Voice notes**. An amber dot marks it there.
-Answer Stack goes through all open questions from the top of the sidebar to the
-bottom, so **Pinned** comes first, then **Needs you** and then **Voice notes**.
+When an agent asks something, a pinned tab stays under **Pinned**. An amber dot
+marks it there. Answer Stack goes through all open questions from the top of the
+sidebar to the bottom, so **Pinned** comes first, then **Needs you**.
 
 **Ready** holds only results you haven't read yet, paused work and tabs whose
 activity is muted. A dot marks a new result until you open that tab. A result
@@ -1301,7 +1300,7 @@ The first letter you type ends the recording. If you had already said something,
 
 You don't choose a project. Your own command gets the task, works out where it belongs and starts the agents. If you want, you can choose the server and the agent along with its model and effort, picking from Claude Code, Codex or Antigravity. It starts on "Auto server", which leaves the server to your command. For the agent, it starts on Claude Code at the server's default model and effort. Any change counts for that one task. Press Tab to open the list of servers and Tab again for the agents. Use the arrow keys to move in them and Enter to pick a row. The lists come from the connected servers that offer projects, the same ones as in Open project. Without one of those servers, the lists don't show.
 
-The task then shows up under "Voice notes" when the sidebar is in By state. In the other views it appears as a normal terminal.
+When the sidebar is in By state, the task shows up under Needs you, Ready, Running, Watching or Idle like any other task. In the other views it appears as a normal terminal.
 
 New task is on only if `drop.json` beside `workspace.json` names your command. Rex Rune reads the file when it starts. Without it, there is no microphone in the corner and the shortcut opens Open project.
 
@@ -1309,7 +1308,7 @@ New task is on only if `drop.json` beside `workspace.json` names your command. R
 { "command": ["/usr/bin/my-task"] }
 ```
 
-We start the command directly without a shell and pass one more argument, a folder. The folder always holds `task.json`. If you spoke, it holds `note.mp3` too. Your command should return quickly with exit code 0 once it has the task and do the slow work afterwards. If it fails, we keep the task and clicking the microphone sends it again. A tab goes under "Voice notes" once a program in its terminal reports the `rex-rune/voice` status record with any value.
+We start the command directly without a shell and pass one more argument, a folder. The folder always holds `task.json`. If you spoke, it holds `note.mp3` too. Your command should return quickly with exit code 0 once it has the task and do the slow work afterwards. If it fails, we keep the task and clicking the microphone sends it again. After you send a task, we show the notice "Got your note. Sorting it out…". It goes away after 90 seconds or as soon as a program in a new tab's terminal reports the `rex-rune/voice` status record with any value.
 
 ```json
 {
