@@ -5,7 +5,7 @@ struct Sidebar: View {
     let split: Bool
     @State private var searching = false
     @FocusState private var focusSearch: Bool
-    private static let quiet: [Group] = [.running, .watching, .snoozed]
+    private static let quiet: [Group] = [.running, .watching, .idle, .snoozed]
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -94,7 +94,7 @@ struct Sidebar: View {
             let folded = workspace.folded.contains(group)
             // What he just answered stays in its place, but no longer counts.
             let count = group != .waiting ? families.count
-                : families.count { workspace.waits($0.root) || $0.children.contains(where: workspace.waits) }
+                : families.count { $0.all.contains(where: workspace.isStuck) }
             header(group, folded: folded, count: count)
             if starting {
                 HStack(spacing: 10) {
@@ -110,7 +110,7 @@ struct Sidebar: View {
                 ForEach(families) { family in
                     let open = workspace.expanded.contains(family.id)
                     TaskRow(workspace: workspace, item: family.root, hasChildren: !family.children.isEmpty)
-                    ForEach(family.children.filter { open || workspace.stays($0) }) { child in
+                    ForEach(family.children.filter { open || workspace.asks($0) }) { child in
                         TaskRow(workspace: workspace, item: child, nested: true)
                     }
                 }
@@ -148,12 +148,14 @@ struct Sidebar: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     ForEach(Self.quiet, id: \.self) { group in
-                        let count = workspace.families(in: group).count
+                        let families = workspace.families(in: group)
                         let open = !workspace.folded.contains(group)
-                        if count > 0 {
+                        // Snoozed questions wait for nothing yet.
+                        let asking = open || group == .snoozed ? 0 : families.flatMap(\.all).count(where: workspace.waits)
+                        if !families.isEmpty {
                             Button {
                                 workspace.folded.toggle(group)
-                                guard !open, let first = workspace.families(in: group).first else { return }
+                                guard !open, let first = families.first else { return }
                                 Task {
                                     // The list knows the rows only once it has drawn them.
                                     try? await Task.sleep(for: .milliseconds(50))
@@ -162,7 +164,12 @@ struct Sidebar: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     Text(group.rawValue)
-                                    Text(count, format: .number).monospacedDigit().foregroundStyle(Color.strong)
+                                    Text(families.count, format: .number).monospacedDigit().foregroundStyle(Color.strong)
+                                    if asking > 0 {
+                                        Text("\(asking) asking").monospacedDigit()
+                                            .foregroundStyle(Color.attention)
+                                            .padding(.leading, 3)
+                                    }
                                 }
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(open ? Color.strong : .quiet)
@@ -229,7 +236,7 @@ private struct TaskRow: View {
     var body: some View {
         let question = workspace.question(of: item)
         let selected = workspace.selection == item.id
-        let answered = workspace.stays(item) && !workspace.waits(item)
+        let answered = workspace.isAnswered(item)
         HStack(spacing: 10) {
             if nested {
                 Color.clear.frame(width: 26, height: 1)
@@ -242,7 +249,7 @@ private struct TaskRow: View {
                         .font(nested ? .subheadline.weight(.medium) : .callout.weight(.semibold))
                         .foregroundStyle(Color.strong)
                         .lineLimit(1)
-                    if nested || item.spoken, workspace.waits(item) {
+                    if nested || item.spoken || item.beside, workspace.waits(item) {
                         Circle().fill(Color.attention).frame(width: 7, height: 7)
                             .accessibilityLabel("Needs you")
                     }
@@ -296,10 +303,8 @@ private struct TaskRow: View {
         .contextMenu { TaskActions(workspace: workspace, item: item) }
         .swipeActions(edge: .trailing) {
             if workspace.snoozes[item.id] == nil {
-                Button("Snooze", systemImage: "clock") {
-                    workspace.snoozes[item.id] = .now.addingTimeInterval(3600)
-                }
-                .tint(.indigo)
+                Button("Snooze", systemImage: "clock") { workspace.snooze(item) }
+                    .tint(.indigo)
             }
         }
         .swipeActions(edge: .leading) {
@@ -353,9 +358,7 @@ struct TaskActions: View {
         if workspace.snoozes[item.id] != nil {
             Button("Wake", systemImage: "sunrise") { workspace.snoozes[item.id] = nil }
         } else {
-            Button("Snooze for an hour", systemImage: "clock") {
-                workspace.snoozes[item.id] = .now.addingTimeInterval(3600)
-            }
+            Button("Snooze for an hour", systemImage: "clock") { workspace.snooze(item) }
         }
     }
 }

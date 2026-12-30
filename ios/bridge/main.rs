@@ -17,7 +17,7 @@ use projects::{Launch, Projects};
 use rex_rune::{
     connection::{
         HostCommand, HostConnection, HostModel, OverlayWindows, VisibleWindow,
-        activity::{Left, ProgramState, TERMINAL, statuses},
+        activity::{Left, ProgramState, TERMINAL, TerminalProgress, asks_beside_work, statuses},
         agents::agent_in,
         questions::{self, Answer, Question, Refused, Sent},
         shut_down_hosts,
@@ -145,8 +145,19 @@ struct Entry {
     question: Option<Wait>,
     /// Whether it works, also while a question of it is open.
     works: bool,
+    /// It goes on working beside what it asks.
+    beside: bool,
     /// It only waits for something outside.
     watching: bool,
+    /// Its progress bar is paused.
+    paused: bool,
+    /// When its result came, for as long as nothing newer goes on there. Empty when the server
+    /// doesn't say. The phone knows whether he opened the task since then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<String>,
+    /// What its agent left running when its turn ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<&'static str>,
     /// When its state was reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     since: Option<String>,
@@ -255,17 +266,33 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                 let record = records
                     .into_iter()
                     .flat_map(statuses)
-                    .max_by_key(|r| r.state);
-                // A result stays under Ready, as the phone can't tell whether he saw it.
-                let left = facts.rest.filter(|rest| !rest.finished);
+                    // The newest of several questions speaks, so that it wakes a snoozed task.
+                    .max_by_key(|r| (r.state, r.stamp.as_deref()));
+                let progress = m.progress.get(id);
+                let paused = matches!(progress, Some(TerminalProgress::Paused(_)));
+                let finished = facts.rest.is_some_and(|rest| rest.finished);
+                let left = facts.rest.and_then(|rest| rest.left);
                 let (state, watching) = match record.map(|r| r.state).unwrap_or_default() {
                     ProgramState::Blocked | ProgramState::Error => ("waiting", false),
+                    _ if paused => ("ready", false),
                     ProgramState::Working => ("running", false),
-                    _ => match left.and_then(|rest| rest.left) {
+                    _ if progress.is_some_and(|p| p.running()) => ("running", false),
+                    // The phone places a result by itself, as only it knows whether he saw it.
+                    _ if finished => ("ready", false),
+                    _ => match left {
                         Some(Left::Working) => ("running", false),
                         Some(Left::Watching) => ("running", true),
                         None => ("ready", false),
                     },
+                };
+                // Without a record of its own, the agent says in what it left that it has a result.
+                let result = if state == "ready" {
+                    record
+                        .filter(|r| r.state == ProgramState::Done)
+                        .or_else(|| m.result(id))
+                        .map(|r| r.stamp.clone().unwrap_or_default())
+                } else {
+                    None
                 };
                 let topic = [
                     record.and_then(|r| r.msg.as_deref()),
@@ -299,7 +326,14 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                         .into_iter()
                         .flat_map(statuses)
                         .any(|r| r.state == ProgramState::Working),
+                    beside: records.is_some_and(asks_beside_work),
                     watching,
+                    paused,
+                    left: left.map(|left| match left {
+                        Left::Working => "working",
+                        Left::Watching => "watching",
+                    }),
+                    result,
                     since: record
                         .and_then(|r| r.stamp.as_deref())
                         .and_then(whole_seconds),
@@ -578,7 +612,7 @@ fn serve(
             && told.as_ref() != Some(list)
         {
             let now = Instant::now();
-            let mut message = json!({"api":4, "online":list.online, "complete":list.complete,
+            let mut message = json!({"api":5, "online":list.online, "complete":list.complete,
                 "projects":list.projects, "drops":drop::config().exists()});
             match pace.wait(Kind::List, now) {
                 // Until we know them all, the phone keeps the tasks from its last connection. It
@@ -902,4 +936,75 @@ fn agent_rows_wait_for_the_name_and_preserve_renames() {
     let rows = inventory(&model);
     assert_eq!(rows[0].title, "Window 87654321");
     assert_eq!(rows[0].topic, "Review project search");
+}
+
+#[test]
+fn a_question_beside_work_and_a_result_say_so() {
+    use rex_rune::connection::activity::{BlockedKind, StatusRecord};
+    use rexrs::api::session::Session;
+    let mut model = HostModel {
+        sessions: vec![Session {
+            session_id: "s".into(),
+            label: "Session".into(),
+        }],
+        ..Default::default()
+    };
+    let view = serde_json::from_value(json!({"revision": 1, "windows": [{
+        "window_id": "w", "label": "Task",
+        "layers": [{"kind": "tiled", "blocks": [{"block_id": "b", "creator_name": TERMINAL}]}]
+    }]}))
+    .unwrap();
+    model.views.insert("s".into(), view);
+    model.foreground.insert("b".into(), vec![7]);
+    let record = |state, title: &str, stamp: &str| StatusRecord {
+        state,
+        kind: (state == ProgramState::Blocked).then_some(BlockedKind::Question),
+        title: Some(title.into()),
+        stamp: Some(stamp.into()),
+        owner: Some(7),
+        ..Default::default()
+    };
+    let mut entry = |records: &[(&str, StatusRecord)], progress: Option<TerminalProgress>| {
+        let records = records.iter().map(|(id, r)| ((*id).to_owned(), r.clone()));
+        model.activity.insert("b".into(), records.collect());
+        model.progress = progress.map(|p| ("b".to_owned(), p)).into_iter().collect();
+        inventory(&model).remove(0)
+    };
+    let none = None;
+    let asks = ("ask", record(ProgramState::Blocked, "Ship?", "2"));
+    let works = ("", record(ProgramState::Working, "", "1"));
+    let done = ("", record(ProgramState::Done, "Shipped", "3"));
+    let rest = |left| ("rex-rune/rest", record(ProgramState::Idle, left, "4"));
+
+    // An older app doesn't know "beside" and keeps every question under Needs you.
+    let found = entry(&[asks.clone(), works.clone()], none);
+    assert_eq!((found.state, found.beside), ("waiting", true));
+    // A permission that comes later, in a record that sorts before the question's.
+    let allow = record(ProgramState::Blocked, "Allow?", "2026-12-30T10:00:00Z");
+    let found = entry(&[("", allow), asks.clone()], none);
+    assert_eq!(found.since.as_deref(), Some("2026-12-30T10:00:00Z"));
+    let found = entry(&[asks, done.clone()], none);
+    assert_eq!((found.state, found.beside), ("waiting", false));
+    assert_eq!(found.result, None, "the question comes first");
+
+    let found = entry(&[], none);
+    assert_eq!((found.state, found.result), ("ready", None), "a shell");
+    let found = entry(std::slice::from_ref(&done), none);
+    assert_eq!((found.state, found.result.as_deref()), ("ready", Some("3")));
+    for (records, stamp) in [
+        (vec![done, rest("finished watching")], "3"),
+        (vec![works.clone(), rest("finished watching")], "4"),
+    ] {
+        let found = entry(&records, none);
+        assert_eq!((found.state, found.left), ("ready", Some("watching")));
+        assert_eq!(found.result.as_deref(), Some(stamp));
+    }
+    let found = entry(&[works.clone(), rest("watching")], none);
+    assert_eq!((found.state, found.watching), ("running", true));
+    assert_eq!(found.result, None);
+
+    let found = entry(&[works], Some(TerminalProgress::Paused(None)));
+    assert_eq!((found.state, found.paused), ("ready", true));
+    let found = entry(&[], Some(TerminalProgress::Indeterminate));
+    assert_eq!(found.state, "running", "a program with only a progress bar");
 }
