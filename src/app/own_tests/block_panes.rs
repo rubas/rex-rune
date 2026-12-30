@@ -44,7 +44,7 @@ fn a_tab_of_tools_is_listed_under_tools_and_one_with_a_terminal_by_its_state() {
     let tools = row(&ws, 0);
     assert_eq!(tools.section, Section::Tools);
     assert_eq!(tools.name, "Notes", "a plugin without a title");
-    assert_eq!(row(&ws, 1).section, Section::Ready);
+    assert_eq!(row(&ws, 1).section, Section::Idle);
     // Muting hides what programs say; there is none here to hide.
     let muted = Terminal {
         shown: false,
@@ -53,7 +53,7 @@ fn a_tab_of_tools_is_listed_under_tools_and_one_with_a_terminal_by_its_state() {
     assert_eq!(Section::of(&muted, false), Section::Tools);
 
     put(&mut ws, 0, &[SHELL]);
-    assert_eq!(row(&ws, 0).section, Section::Ready);
+    assert_eq!(row(&ws, 0).section, Section::Idle);
 }
 
 #[test]

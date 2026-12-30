@@ -71,6 +71,8 @@ fn fixture() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     let mut ws = workspace_hosts(2);
     ws.window_focused = true;
     ws.settings.notifications.system_notifications = false;
+    // Most shells here do nothing, and their rows are what the tests look at.
+    ws.settings.idle_open = true;
     let receivers = (0..2).map(|h| capture_host(&mut ws, h)).collect();
     for (h, machine) in ws.hosts.iter_mut().enumerate() {
         let m = &mut machine.model;
@@ -123,6 +125,18 @@ fn status(state: ProgramState, kind: Option<BlockedKind>) -> BlockEvent {
             live: true,
             ..Default::default()
         },
+    }
+}
+
+/// The results of host `h` came while the person looked elsewhere, so they are in Ready.
+fn unread(ws: &mut Workspace, h: usize) {
+    let id = ws.hosts[h].id;
+    let model = &ws.hosts[h].model;
+    for window in model.views.values().flat_map(|view| &view.windows) {
+        if crate::app::activity::blocks(window).any(|b| model.done(b).is_some()) {
+            ws.unseen_done
+                .insert((id, window.window_id.clone().unwrap()));
+        }
     }
 }
 
@@ -332,6 +346,7 @@ fn a_shared_work_folder_keeps_task_initials_and_saved_icons_distinct() {
         report(&mut ws, 1, &block, process("codex", "/home/me/Work"));
         record(&mut ws, 1, &block, (ProgramState::Done, message), now, 10);
     }
+    unread(&mut ws, 1);
     let mut rt = runtime_at(ws, (1024., 1000.));
     settle(&mut rt);
     let key = |i| format!("terminal-project:1:{}", window_id("other", i));
@@ -415,7 +430,7 @@ fn a_finish_out_of_sight_is_unseen_until_its_tab_is_in_front() {
     m.views.get_mut("other").unwrap().active_window_id = Some(window_id("other", 1));
     ws.track_activity(0);
     assert_eq!(state(&ws, "other", 1), State::Idle);
-    // Done read back on connecting is old news, not unseen, and its age is the report's.
+    // A result read back on connecting came while this client was away.
     let done = StatusRecord {
         state: ProgramState::Done,
         age: Some(Age {
@@ -429,11 +444,19 @@ fn a_finish_out_of_sight_is_unseen_until_its_tab_is_in_front() {
         .model
         .activity
         .insert("third-0-0".into(), [(String::new(), done)].into());
+    let kept = std::mem::take(&mut ws.settings.results_read);
+    ws.track_activity(0);
+    assert_eq!(
+        state(&ws, "third", 0),
+        State::Done { unseen: false },
+        "a host that is new here has no news"
+    );
+    ws.settings.results_read = kept;
     ws.track_activity(0);
     let terminals = ws.terminals(0, Instant::now());
-    let read = find(&terminals, "third", 0);
-    assert_eq!(read.state, State::Done { unseen: false });
-    assert!(read.age.is_some_and(|a| a.reported));
+    let away = find(&terminals, "third", 0);
+    assert_eq!(away.state, State::Done { unseen: true });
+    assert!(away.age.is_some_and(|a| a.reported));
 }
 
 /// A fixed-seed xorshift, so the property runs the same way every time.
@@ -581,11 +604,22 @@ fn check(ws: &Workspace, run: usize) {
             rows.iter().all(|l| l.terminal.section == *section),
             "run {run}"
         );
-        let ages: Vec<_> = rows
-            .iter()
-            .map(|l| l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)))
-            .collect();
-        assert!(ages.is_sorted(), "run {run}: newest first in {section:?}");
+        let age = |l: &crate::app::terminals::Listed| {
+            l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now))
+        };
+        let (asking, others): (Vec<_>, Vec<_>) = rows.iter().partition(|l| l.terminal.stuck());
+        assert!(
+            asking.iter().rev().is_sorted_by_key(|l| age(l)),
+            "run {run}: the oldest question first"
+        );
+        assert!(
+            others.iter().is_sorted_by_key(|l| age(l)),
+            "run {run}: newest first in {section:?}"
+        );
+        assert!(
+            rows.iter().map(|l| !l.terminal.stuck()).is_sorted(),
+            "run {run}: questions before trouble"
+        );
         // The random script's opener values are never real block IDs.
         assert!(rows.iter().all(|r| r.terminal.facts.opener.is_none()));
     }
@@ -669,8 +703,11 @@ fn check(ws: &Workspace, run: usize) {
                     !matches!(t.state, State::NeedsYou(_) | State::Error)
                         && (t.state == State::Working || t.running || held)
                 }
-                Section::Ready => matches!(t.state, State::Done { .. } | State::Idle) && !held,
-                Section::Tools | Section::Watching | Section::Done | Section::Snoozed => false, // None is in this run.
+                Section::Ready => t.state == State::Done { unseen: true } && !held,
+                Section::Idle => {
+                    matches!(t.state, State::Done { unseen: false } | State::Idle) && !held
+                }
+                Section::Tools | Section::Watching | Section::Snoozed => false, // None is in this run.
             };
             assert!(placed, "run {run}: {t:?} held {held}");
         }
@@ -768,9 +805,11 @@ fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change
     assert_eq!(
         shape,
         [
-            (Section::NeedsYou, vec![w(0, "other", 0), w(0, "third", 0)]),
+            (Section::NeedsYou, vec![w(0, "third", 0), w(0, "other", 0)]),
+            (Section::Ready, vec![w(1, "third", 1)]),
+            (Section::Running, vec![w(0, "third", 1)]),
             (
-                Section::Ready,
+                Section::Idle,
                 vec![
                     w(1, "other", 1),
                     w(1, "s", 1),
@@ -780,15 +819,13 @@ fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change
                     w(0, "s", 0),
                     w(0, "s", 1),
                     w(0, "other", 1),
-                    w(1, "third", 1)
                 ]
             ),
-            (Section::Running, vec![w(0, "third", 1)]),
         ]
     );
     assert_eq!(
         listed[0].1[0].terminal.message.as_deref(),
-        Some("Tests failed")
+        Some("Run the migration?")
     );
     // A paused bar says Paused, also while its program reports Working, and doesn't run.
     ws.hosts[0]
@@ -1190,6 +1227,7 @@ fn a_question_of_a_child_keeps_its_place_and_its_room() {
 fn a_child_on_screen_stays_under_its_parent_in_a_folded_section() {
     let (mut ws, _rx) = drawn_terminals();
     ws.settings.running_open = false;
+    ws.settings.idle_open = false;
     report(&mut ws, 1, "other-1-0", status(ProgramState::Working, None));
     for block in ["s-1-0", "s-0-0"] {
         report(&mut ws, 1, block, fact("opener", "other-1-0", 7));
@@ -1220,9 +1258,11 @@ fn running_opens_at_the_foot_without_scrolling_the_rest() {
     let top = |rt: &Runtime<Workspace>, section: &str| {
         super::pane_verb_tests::rect(rt, &format!("terminal-section-header:{section}"))[1]
     };
-    for (height, fits) in [(480., true), (420., false)] {
+    for (height, fits) in [(600., true), (420., false)] {
         let (mut ws, _rx) = drawn_terminals();
         ws.settings.running_open = false;
+        ws.settings.idle_open = false;
+        unread(&mut ws, 1);
         let mut rt = runtime_at(ws, (1024., height));
         settle(&mut rt);
         scroll_list(&mut rt, -60.);
@@ -1829,6 +1869,29 @@ fn delegate_shown_last() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     (ws, rx)
 }
 
+/// The tab that host 1 had in front before isn't on screen while the person goes to another of
+/// its tabs, so its new result stays unread.
+#[test]
+fn going_to_another_host_reads_no_result_on_the_way() {
+    let (mut ws, _rx) = delegate_shown_last();
+    let before = window_id("s", 1);
+    for state in [ProgramState::Working, ProgramState::Done] {
+        report(&mut ws, 1, "s-1-0", watching::status_from(state, 7));
+    }
+    *ws.hosts[1].connection.model.lock().unwrap() = ws.hosts[1].model.clone();
+    assert!(ws.unseen_on(1, &before));
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    click(
+        &mut rt,
+        &format!("terminal:1:third:{}", window_id("third", 0)),
+    );
+    let ws = &mut rt.state;
+    assert_eq!(ws.active, 1);
+    ws.track_activity(1);
+    assert!(ws.unseen_on(1, &before));
+}
+
 /// Host 1 last showed the delegate its agent opened, folded under it. Going there from host
 /// 0, with the list scrolled and its ends pinned, the list never lists or lights that
 /// delegate and moves no row on any frame: while the host is asked, when it answers, refuses
@@ -1862,16 +1925,25 @@ fn going_to_another_host_never_shows_the_tab_it_showed_last() {
     };
     for end in ["times out", "is refused", "answers", "answers the second"] {
         let (mut ws, rx) = delegate_shown_last();
-        // Its line leaves host 0's terminal in sight above it.
+        // Paused, host 0's terminal keeps its place in Ready also once it is off the screen.
+        let paused = TerminalProgress::Paused(Some(40));
+        ws.hosts[0].model.progress.insert("s-0-0".into(), paused);
+        *ws.hosts[0].connection.model.lock().unwrap() = ws.hosts[0].model.clone();
         ws.settings.running_open = false;
-        let mut rt = runtime_at(ws, (1024., 600.));
+        ws.settings.idle_open = false;
+        unread(&mut ws, 1);
+        let mut rt = runtime_at(ws, (1024., 640.));
         settle(&mut rt);
         scroll_list(&mut rt, -20.);
         assert!(
             rect(&rt, "sidebar-content")[1] < rect(&rt, "sidebar-list")[1],
             "scrolled"
         );
-        assert_eq!(keys(&rt, "cover").len(), 2, "Needs you and Running pinned");
+        assert_eq!(
+            keys(&rt, "cover").len(),
+            3,
+            "Needs you, Running and Idle pinned"
+        );
         let before = boxes(&rt);
         assert!(!has(&rt, &stale));
         assert_eq!(lit(&rt), [origin.as_str()]);
@@ -2027,22 +2099,22 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
     };
     let jumps = numbers(&rt);
     let w = |h: usize, s: &str, i: usize| format!("{h}:{}", window_id(s, i));
-    // Needs you's two, then the first seven in Ready.
+    // Needs you's two, one in Ready, one in Running, then the first five in Idle.
     assert_eq!(
         jumps
             .iter()
             .map(|j| (j.1.trim_start_matches(['⌘', '⌃']), j.2.clone()))
             .collect::<Vec<_>>(),
         [
-            ("1", w(0, "other", 0)),
-            ("2", w(0, "third", 0)),
-            ("3", w(1, "other", 1)),
-            ("4", w(1, "s", 1)),
-            ("5", w(1, "third", 0)),
-            ("6", w(1, "s", 0)),
-            ("7", w(1, "other", 0)),
-            ("8", w(0, "s", 0)),
-            ("9", w(0, "s", 1)),
+            ("1", w(0, "third", 0)),
+            ("2", w(0, "other", 0)),
+            ("3", w(1, "third", 1)),
+            ("4", w(0, "third", 1)),
+            ("5", w(1, "other", 1)),
+            ("6", w(1, "s", 1)),
+            ("7", w(1, "third", 0)),
+            ("8", w(1, "s", 0)),
+            ("9", w(1, "other", 0)),
         ]
     );
     for (rect, _, id) in &jumps {
@@ -2068,7 +2140,7 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
     });
     assert!(rx[1].try_iter().any(
         |c| matches!(c, HostCommand::Navigate { session, window, .. }
-        if session == "other" && window == Some(window_id("other", 1)))
+        if session == "third" && window == Some(window_id("third", 1)))
     ));
     // Compact tasks keep their jump numbers.
     click(&mut rt, "terminal-section-header:ready");
@@ -2176,8 +2248,7 @@ fn done_lists_every_terminal_newest_first_by_its_last_update() {
             .collect()
     };
     let key = |s: &str, i: usize| format!("terminal:1:{s}:{}", window_id(s, i));
-    // An unseen finish keeps its place by age.
-    ws.unseen_done.insert((ws.hosts[1].id, window_id("s", 0)));
+    unread(&mut ws, 1);
     ws.track_activity(1);
     assert_eq!(
         done(&ws),
@@ -2234,7 +2305,7 @@ fn ctrl_k_finds_the_terminals_of_the_list_by_state() {
     assert_eq!(entries.len(), 12);
     let mut groups: Vec<&str> = entries.iter().map(|e| e.group.as_str()).collect();
     groups.dedup();
-    assert_eq!(groups, ["Needs you", "Ready", "Running"]);
+    assert_eq!(groups, ["Needs you", "Ready", "Running", "Idle"]);
     assert!(
         entries
             .iter()
@@ -2571,16 +2642,25 @@ fn terminal_jump_never_retargets_a_held_key_or_types_during_the_jump() {
 #[test]
 fn the_find_field_keeps_the_keyboards_terminal_when_a_hold_ends() {
     let (mut ws, _rx, _base) = by_state();
+    record(
+        &mut ws,
+        1,
+        "s-1-0",
+        (ProgramState::Working, "Indexing"),
+        Instant::now(),
+        700,
+    );
+    ws.activity_times.clear();
+    ws.track_activity(0);
+    ws.track_activity(1);
     ws.find_terminals();
-    // The keyboard picks the paused terminal in Ready.
-    let paused = ws
-        .entries()
-        .iter()
-        .position(|e| e.detail.contains("40%"))
+    // The keyboard picks the second terminal in Running.
+    let row = (ws.entries().iter())
+        .rposition(|e| e.group == "Running")
         .unwrap();
-    ws.select_row(paused);
-    let picked = ws.entries()[paused].id.clone();
-    // The run below it stopped 2 s ago, so it leaves Running with no host event to say so.
+    ws.select_row(row);
+    let picked = ws.entries()[row].id.clone();
+    // The run above it stopped 2 s ago, so it leaves Running with no host event to say so.
     let stop = Instant::now() - RUNNING_HOLD;
     ws.hosts[0].model.apply_block_event(
         "third",
@@ -2589,7 +2669,7 @@ fn the_find_field_keeps_the_keyboards_terminal_when_a_hold_ends() {
     );
     ws.track_activity_times_at(0, stop);
     ws.poll_terminal_list(stop);
-    assert_ne!(ws.entries()[paused].id, picked, "the rows moved");
+    assert_ne!(ws.entries()[row].id, picked, "the rows moved");
     // The wake at the hold's end follows the keyboard's row, so Enter opens what is lit.
     assert!(ws.poll_terminal_list(Instant::now()).0);
     let selected = ws.panel.as_ref().unwrap().selected;
@@ -2621,7 +2701,7 @@ fn background_tabs_follow_their_activity_and_fold_with_the_other_tabs() {
     ws.hosts[1].model.sessions[2].label = BACKGROUND.into();
     for (host, expected) in [
         (0, [Section::NeedsYou, Section::Running]),
-        (1, [Section::Ready, Section::Ready]),
+        (1, [Section::Idle, Section::Ready]),
     ] {
         let tasks = ws.terminals(host, base);
         for (i, section) in expected.into_iter().enumerate() {
@@ -3154,7 +3234,10 @@ fn pin_and_unpin_from_the_task_menu() {
 
 #[test]
 fn return_to_current_task_only_appears_when_scrolled_away() {
-    let (ws, _rx) = drawn_terminals();
+    let (mut ws, _rx) = drawn_terminals();
+    unread(&mut ws, 1);
+    let paused = TerminalProgress::Paused(Some(40));
+    ws.hosts[0].model.progress.insert("s-0-0".into(), paused);
     let mut rt = runtime_at(ws, (1024., 480.));
     settle(&mut rt);
     // The active task starts below the fold. Bring it back, then scroll it
@@ -4527,19 +4610,21 @@ fn a_matching_line_opens_no_find_bar_once_the_person_went_elsewhere() {
 fn two_waiting() -> (Workspace, Vec<flume::Receiver<HostCommand>>, rune::Tx) {
     let (mut ws, rx, base) = by_state();
     let mut tx = rune::Tx::default();
-    for (block, message, ago) in [
-        ("other-0-0", "Allow the edit?", 120),
-        ("other-0-1", "Which branch?", 600),
+    for (h, block, message, ago) in [
+        (1, "other-0-0", "Allow the edit?", 120),
+        (1, "other-0-1", "Which branch?", 600),
+        (0, "third-0-0", "Run the migration?", 90),
     ] {
         record(
             &mut ws,
-            1,
+            h,
             block,
             (ProgramState::Blocked, message),
             base,
             ago,
         );
     }
+    ws.activity_times.clear();
     for (h, block, kind) in [
         (1, "other-0-0", BlockedKind::Permission),
         (1, "other-0-1", BlockedKind::Question),

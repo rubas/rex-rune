@@ -21,7 +21,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
@@ -430,6 +430,9 @@ pub struct Settings {
     pub last_host: Option<String>,
     #[serde(skip_serializing)]
     pub sessions: HashMap<String, String>,
+    /// When the last result came that was read in each pane, by its host's endpoint.
+    #[serde(skip)]
+    pub results_read: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(skip_serializing)]
     pub sidebar_width: f32,
     /// The sidebar was open when the app last saved, so it opens again at launch.
@@ -477,7 +480,7 @@ pub struct Settings {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub watching_open: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub done_open: bool,
+    pub idle_open: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub page_comments: Vec<PageComment>,
     pub pane_density: PaneDensity,
@@ -673,6 +676,7 @@ impl Default for Settings {
             client_label: None,
             last_host: None,
             sessions: HashMap::new(),
+            results_read: BTreeMap::new(),
             sidebar_width: 236.,
             sidebar_open: false,
             window_size: None,
@@ -692,7 +696,7 @@ impl Default for Settings {
             snoozed_tabs: Vec::new(),
             watched_tabs: Vec::new(),
             watching_open: false,
-            done_open: false,
+            idle_open: false,
             page_comments: Vec::new(),
             pane_density: PaneDensity::default(),
             pane_header: PaneHeader::default(),

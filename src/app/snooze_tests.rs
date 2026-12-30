@@ -50,7 +50,7 @@ fn many_snoozes_scroll_instead_of_covering_ready_or_unpinning_questions() {
     settle(&mut rt);
     let waiting = rect(&rt, "terminal-section:needs-you");
     let top = rect(&rt, "terminal-section:snoozed")[1];
-    assert!(top > rect(&rt, "terminal-section:ready")[1]);
+    assert!(top > rect(&rt, "terminal-section:idle")[1]);
     scroll_list(&mut rt, -10000.);
     assert_eq!(waiting, rect(&rt, "terminal-section:needs-you"));
     let [_, y, _, h] = rect(&rt, "terminal-section:snoozed");
@@ -62,6 +62,7 @@ fn many_snoozes_scroll_instead_of_covering_ready_or_unpinning_questions() {
 fn the_clock_goes_straight_to_the_times_for_the_hovered_tab() {
     let (mut ws, rx, _) = by_state();
     ws.settings.ui_scale = 1.5;
+    unread(&mut ws, 1);
     let window = window_id("other", 1);
     let mut rt = runtime_at(ws, (1536., 1350.));
     settle(&mut rt);
@@ -322,7 +323,7 @@ fn expiring_a_snooze_in_the_finder_keeps_the_same_selected_tab() {
     let after = ws.panel.as_ref().unwrap().selected;
     assert_ne!(after, pick);
     assert_eq!(ws.entries()[after].id, id);
-    assert_eq!(ws.entries()[after].group, "Ready");
+    assert_eq!(ws.entries()[after].group, "Idle");
 }
 
 #[test]
@@ -549,9 +550,13 @@ fn a_muted_or_hidden_run_in_ready_can_be_snoozed_without_alerting() {
 }
 
 #[test]
-fn an_alert_before_during_or_after_the_menu_always_wins() {
+fn an_alert_the_person_did_not_put_off_always_wins() {
     for at in 0..3 {
         for state in [ProgramState::Blocked, ProgramState::Error] {
+            // A question that was there can be put off (`a_question_can_be_put_off`).
+            if state == ProgramState::Blocked && at < 2 {
+                continue;
+            }
             let (mut ws, _, _) = by_state();
             let w = window_id("s", 1);
             let target = ws.tab_target(0, "s", &w).unwrap();
@@ -570,11 +575,48 @@ fn an_alert_before_during_or_after_the_menu_always_wins() {
                 }
             }
             assert!(ws.snooze(0, &w).is_none());
-            assert!(ws.snooze_option(&target).2.is_some());
+            assert_eq!(
+                ws.snooze_option(&target).2.is_some(),
+                state == ProgramState::Error
+            );
             assert_eq!(
                 find(&ws.terminals(0, Instant::now()), "s", 1).section,
                 Section::NeedsYou
             );
         }
     }
+}
+
+/// A question that waits on something else leaves Needs you until its time comes or the agent
+/// asks something new. The same one read again after a new connection doesn't bring it back.
+#[test]
+fn a_question_can_be_put_off() {
+    let asks = |ws: &mut Workspace, at: &str| {
+        let BlockEvent::StatusChanged { id, mut record } =
+            status(ProgramState::Blocked, Some(BlockedKind::Question))
+        else {
+            unreachable!()
+        };
+        record.stamp = Some(at.into());
+        report(ws, 0, "s-1-0", BlockEvent::StatusChanged { id, record });
+    };
+    let now = |ws: &Workspace| find(&ws.terminals(0, Instant::now()), "s", 1).clone();
+    let (mut ws, _, _) = by_state();
+    let target = ws.tab_target(0, "s", &window_id("s", 1)).unwrap();
+    asks(&mut ws, "10:00");
+    let stuck = now(&ws);
+    assert!(stuck.stuck() && stuck.show_snooze_clock());
+    assert_eq!(ws.snooze_option(&target).2, None);
+    ws.snooze_tab(&target, When::Hours(4));
+    asks(&mut ws, "10:00");
+    let put_off = now(&ws);
+    assert_eq!(put_off.section, Section::Snoozed);
+    assert!(!put_off.waiting(), "nor does Answer Stack show it");
+    asks(&mut ws, "10:20");
+    assert_eq!(now(&ws).section, Section::NeedsYou, "a new question");
+
+    ws.snooze_tab(&target, When::Hours(4));
+    let until = ws.settings.snoozed_tabs[0].until.unwrap();
+    assert!(ws.expire_snoozes(until).0);
+    assert_eq!(now(&ws).section, Section::NeedsYou, "its time came");
 }

@@ -399,7 +399,7 @@ impl Workspace {
         }
         // A finished job can be set aside during the brief Running hold.
         if !tab.stuck() && Section::of(tab, false) != Section::Ready {
-            return Some("Only for ready tabs and questions");
+            return Some("Only when ready or waiting for you");
         }
         let needs_you = |t: &Terminal| t.section == Section::NeedsYou && t.facts.opener.is_some();
         if rows.iter().any(needs_you)
