@@ -4,8 +4,9 @@
 //! once the bridge that closed the task is gone.
 use super::*;
 use rex_rune::connection::{DEFAULT_UNDO_CLOSE_SECS, UNDO_CLOSE_SECS_MIN_API_REVISION};
-use rexrs::{ApiError, Error, api::block, api::client::UndoClose, api::session::Attach};
-use std::{collections::BTreeSet, fs, future::Future};
+use rexrs::api::{block, client::UndoClose, session};
+use rexrs::{ApiError, Error};
+use std::{fs, future::Future};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Pane {
@@ -65,8 +66,29 @@ async fn client(endpoint: &str, token: Option<&str>) -> Result<transport::Client
     }
 }
 
-fn sessions(panes: &[Pane]) -> BTreeSet<&String> {
-    panes.iter().map(|pane| &pane.session).collect()
+/// Joins a session, which a close that can be undone needs. Returns the blocks of all its tabs,
+/// also those that the phone doesn't list, such as a file browser.
+async fn join(client: &mut transport::Client, session: &str) -> rexrs::Result<Vec<String>> {
+    let view = client.call(session::Attach::new(session)).await?.view;
+    let layers = view.windows.into_iter().flat_map(|window| window.layers);
+    let blocks = layers.flat_map(|layer| layer.blocks);
+    Ok(blocks.filter_map(|block| block.block_id).collect())
+}
+
+/// Closes a pane. The server keeps a session without tabs, so the last pane takes its session
+/// with it.
+async fn close_pane(client: &mut transport::Client, pane: &Pane) -> rexrs::Result<()> {
+    let hold = DEFAULT_UNDO_CLOSE_SECS.into();
+    if join(client, &pane.session).await? == [pane.block.as_str()] {
+        let request = session::Destroy::new(&pane.session).undoable_for_secs(hold);
+        client.call(request).await?;
+    } else {
+        let request = block::Close::new(&pane.session)
+            .block_id(&pane.block)
+            .undoable_for_secs(hold);
+        client.call(request).await?;
+    }
+    Ok(())
 }
 
 async fn close(endpoint: &str, file: &Path, panes: Vec<Pane>) -> Result<()> {
@@ -84,16 +106,14 @@ async fn close(endpoint: &str, file: &Path, panes: Vec<Pane>) -> Result<()> {
     dirs::private(file.parent().context("no folder")?)?;
     // Before the first pane closes, so that nothing stays closed that he can't get back.
     fs::write(file, serde_json::to_vec(&closed)?)?;
-    for session in sessions(&panes) {
-        client.call(Attach::new(session.clone())).await?;
-    }
+    // The server keeps the place only of a client that listens to something, and the sessions it
+    // joins can all end here.
+    client.call(session::AttachAll::new("session")).await?;
     // The task closes first and so comes back last, which gives it the focus.
     for pane in panes {
-        let request = block::Close::new(pane.session.clone())
-            .block_id(pane.block.clone())
-            .undoable_for_secs(DEFAULT_UNDO_CLOSE_SECS.into());
-        match client.call(request).await {
-            Err(Error::Api(ApiError::NotFound { .. })) if !closed.panes.is_empty() => {}
+        match close_pane(&mut client, &pane).await {
+            Err(Error::Api(ApiError::NotFound { .. } | ApiError::SessionNotFound { .. }))
+                if !closed.panes.is_empty() => {}
             reply => {
                 reply?;
                 closed.panes.push(pane);
@@ -115,16 +135,10 @@ async fn reopen(endpoint: &str, file: &Path) -> Result<()> {
             reply => reply?,
         };
     }
-    let mut open = BTreeSet::new();
-    for session in sessions(&closed.panes) {
-        let view = client.call(Attach::new(session.clone())).await?.view;
-        let layers = view.windows.into_iter().flat_map(|window| window.layers);
-        open.extend(layers.flat_map(|l| l.blocks).filter_map(|b| b.block_id));
+    for pane in closed.panes {
+        let open = join(&mut client, &pane.session).await?;
+        ensure!(open.contains(&pane.block), "still closed");
     }
-    ensure!(
-        closed.panes.iter().all(|pane| open.contains(&pane.block)),
-        "still closed"
-    );
     client.close().await?;
     Ok(())
 }

@@ -388,6 +388,14 @@ def test_lost(binary):
             assert stays.process.poll() is None, "another phone stays"
 
 
+def layout(api):
+    """The panes of each session, in the order of the sessions."""
+    def panes(session):
+        windows = api("session.view", session_id=session).get("windows", [])
+        return {block["block_id"] for w in windows for layer in w["layers"] for block in layer["blocks"]}
+    return {s["session_id"]: panes(s["session_id"]) for s in api("session.list")["sessions"]}
+
+
 def test_close(binary):
     """He closes a task with its subtasks and takes it back, also once that bridge is gone."""
     phone = "0A1B2C3D-0000-4000-8000-000000000001"
@@ -395,17 +403,16 @@ def test_close(binary):
     with fixture() as (env, api):
         shell = {"block": {"flavor": "com.superlogical.terminal.shell",
                            "options": {"shell": "/bin/sh", "cwd": env["HOME"]}}}
-        session = api("session.create", label="Family", initial_windows=[{"layout": shell}] * 3)["session_id"]
+        session = api("session.create", label="Family", initial_windows=[{"layout": shell}] * 4)["session_id"]
 
         def panes():
-            windows = api("session.view", session_id=session).get("windows", [])
-            return {block["block_id"] for w in windows for layer in w["layers"] for block in layer["blocks"]}
+            return layout(api).get(session, set())
 
         def size(block):
             found = api("com.superlogical.terminal.size", session_id=session, block_id=block, args={})
             return found["columns"], found["rows"]
 
-        task, sub, other = all = panes()
+        task, sub, other, rest = all = panes()
 
         def shows(wanted):
             return lambda m: "tasks" in m and {t["id"] for t in m["tasks"]} & all == wanted
@@ -422,8 +429,8 @@ def test_close(binary):
         close = dict(op="close", ids=[task, "block:gone", sub], ticket=first)
         lost.send(**close)
         assert lost.receive(lambda m: "closed" in m) == dict(closed=True, ticket=first)
-        lost.receive(shows({other}))
-        assert panes() == {other}
+        lost.receive(shows({other, rest}))
+        assert panes() == {other, rest}
         lost.process.kill()
         lost.process.wait(timeout=5)
         lost.process.stdin.close()
@@ -435,14 +442,14 @@ def test_close(binary):
                 assert message["ticket"] == request["ticket"], message
                 return message[answer]
 
-            bridge.receive(shows({other}))
+            bridge.receive(shows({other, rest}))
             assert ask("closed", **close), "it knows the answer"
             # An undo reaches only its own close, not the last one.
             assert ask("closed", op="close", ids=[other], ticket=second)
-            assert not panes()
+            assert panes() == {rest}
             assert ask("reopened", op="reopen", ticket=first)
-            assert panes() == {task, sub}
-            bridge.receive(shows({task, sub}))
+            assert panes() == {task, sub, rest}
+            bridge.receive(shows({task, sub, rest}))
             assert ask("reopened", op="reopen", ticket=second) and panes() == all
             bridge.receive(shows(all))
             assert ask("reopened", op="reopen", ticket=first) and panes() == all, "once more changes nothing"
@@ -455,12 +462,63 @@ def test_close(binary):
 
             assert not ask("closed", op="close", ids=["block:gone", other], ticket=half[:-1] + "9")
             # A bridge that ended in the middle closed some of them. They come back with the refusal.
-            assert ask("closed", op="close", ids=[task, sub], ticket=half) and panes() == {other}
+            assert ask("closed", op="close", ids=[task, sub], ticket=half) and panes() == {other, rest}
             Path(env["XDG_STATE_HOME"], "rex-rune/tickets", half).write_text("begun")
             assert not ask("closed", op="close", ids=[task, sub], ticket=half) and panes() == all
             # He took it back before it got here.
             assert ask("reopened", op="reopen", ticket=early)
             assert not ask("closed", op="close", ids=[task], ticket=early) and panes() == all
+
+
+def test_close_sessions(binary):
+    """A session ends with its last pane, and the next bridge brings it back with its programs."""
+    phone = "0A1B2C3D-0000-4000-8000-000000000001"
+    with fixture() as (env, api):
+        shell = {"block": {"flavor": "com.superlogical.terminal.shell",
+                           "options": {"shell": "/bin/sh", "cwd": env["HOME"]}}}
+        files = {"block": {"flavor": "com.superlogical.fs.browser"}}
+
+        def create(label, *layouts):
+            made = api("session.create", label=label, initial_windows=[{"layout": layout} for layout in layouts])
+            return made["session_id"], [block for w in made["initial_windows"] for block in w["block_ids"]]
+
+        def beside(before, after):
+            return {"split": {"direction": "horizontal", "before": before, "after": after}}
+
+        pair, (task, *subs) = create("Pair", beside(shell, shell), shell)
+        # He never sees the file browser on the phone, so it doesn't close with the task beside it.
+        mixed, (sub, browser) = create("Mixed", beside(shell, files))
+        family = [task, *subs, sub]
+        api("com.superlogical.terminal.write", session_id=pair, block_id=task, args={"data": "kept=alive; clear\r"})
+
+        def closes_and_comes_back(ids, ticket, left):
+            before, tasks = layout(api), set(ids)
+            bridge = Bridge(binary, env, True, phone)
+            bridge.receive(lambda m: "tasks" in m and tasks <= {t["id"] for t in m["tasks"]})
+            bridge.send(op="close", ids=ids, ticket=ticket)
+            assert bridge.receive(lambda m: "closed" in m)["closed"]
+            bridge.receive(lambda m: "tasks" in m and not tasks & {t["id"] for t in m["tasks"]})
+            bridge.process.kill()
+            bridge.process.wait(timeout=5)
+            bridge.process.stdin.close()
+            assert layout(api) == left(before)
+            with Bridge(binary, env, True, phone) as bridge:
+                bridge.send(op="reopen", ticket=ticket)
+                assert bridge.receive(lambda m: "reopened" in m)["reopened"]
+                bridge.receive(lambda m: "tasks" in m and tasks <= {t["id"] for t in m["tasks"]})
+                assert list(layout(api).items()) == list(before.items()), "each at its place"
+                bridge.send(op="show", id=task)
+                target = bridge.receive(lambda m: "rows" in m)["target"]
+                bridge.send(op="send", target=target, text=f"echo {ticket[-1]}-$kept")
+                bridge.receive(lambda m: f"{ticket[-1]}-alive" in str(m.get("rows")))
+
+        ticket = "0a1b2c3d-0000-4000-8000-00000000002"
+        closes_and_comes_back(family, ticket + "1", lambda before: {
+            **{session: panes for session, panes in before.items() if session != pair}, mixed: {browser}})
+        # The same when nothing is left on the server.
+        api("block.close", session_id=mixed, block_id=browser)
+        everything = [task, *(block for panes in layout(api).values() for block in panes - {task})]
+        closes_and_comes_back(everything, ticket + "2", lambda _: {})
 
 
 def test_again(binary):
@@ -604,5 +662,6 @@ if __name__ == "__main__":
     test_slow(sys.argv[1])
     test_lost(sys.argv[1])
     test_close(sys.argv[1])
+    test_close_sessions(sys.argv[1])
     test_drop(sys.argv[1])
     print("Passed")
