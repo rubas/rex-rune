@@ -489,7 +489,10 @@ def test_close_sessions(binary):
         pair, (task, *subs) = create("Pair", beside(shell, shell), shell)
         # He never sees the file browser on the phone, so it doesn't close with the task beside it.
         mixed, (sub, browser) = create("Mixed", beside(shell, files))
-        family = [task, *subs, sub]
+        # Nor does a program that is in no tab, and only Rex knows about it.
+        kept, (last,) = create("Kept", shell)
+        hidden = api("session.new_block", session_id=kept, **shell["block"])["block_id"]
+        family = [task, *subs, sub, last]
         api("com.superlogical.terminal.write", session_id=pair, block_id=task, args={"data": "kept=alive; clear\r"})
 
         def closes_and_comes_back(ids, ticket, left):
@@ -515,9 +518,10 @@ def test_close_sessions(binary):
 
         ticket = "0a1b2c3d-0000-4000-8000-00000000002"
         closes_and_comes_back(family, ticket + "1", lambda before: {
-            **{session: panes for session, panes in before.items() if session != pair}, mixed: {browser}})
+            **{session: panes for session, panes in before.items() if session != pair}, mixed: {browser}, kept: set()})
         # The same when nothing is left on the server.
         api("block.close", session_id=mixed, block_id=browser)
+        api("block.close", session_id=kept, block_id=hidden)
         everything = [task, *(block for panes in layout(api).values() for block in panes - {task})]
         closes_and_comes_back(everything, ticket + "2", lambda _: {})
 

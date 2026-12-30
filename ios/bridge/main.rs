@@ -906,7 +906,7 @@ fn serve(
                     || json!({"accepted":false}),
                 )?["accepted"]
                     == true;
-                let done = closes.reopen(&ticket) || !closed;
+                let done = closes.reopen(&ticket) || !closed && !closes.began(&ticket);
                 emit(json!({"reopened":done,"ticket":ticket}))?;
             }
             Request::Key { target, key } => {

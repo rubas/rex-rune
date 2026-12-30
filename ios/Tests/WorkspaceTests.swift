@@ -642,8 +642,10 @@ struct WorkspaceTests {
         workspace.takeBack()
         #expect(workspace.closings[ticket]?.waits == true)
         workspace.hear(.opened, from: host)
+        workspace.handle(.inventory(online: true, tasks: [], complete: false, api: 6), from: host)
+        #expect(workspace.closings[ticket]?.waits == false, "an undo needs no list")
         workspace.handle(.inventory(online: true, tasks: [tasks[2]], api: 6), from: host)
-        #expect(workspace.closings[ticket]?.waits == false && titles(workspace) == ["a", "sub", "b"])
+        #expect(titles(workspace) == ["a", "sub", "b"])
 
         workspace.close(workspace.terminals[2])
         workspace.hear(.lost, from: host)
@@ -658,6 +660,7 @@ struct WorkspaceTests {
         #expect(titles(workspace) == ["a", "sub", "b"])
     }
 
+    #if DEBUG && targetEnvironment(simulator)
     @Test func theSampleClosesAndUndoes() throws {
         let workspace = makeWorkspace()
         workspace.loadSample()
@@ -667,6 +670,7 @@ struct WorkspaceTests {
         workspace.takeBack()
         #expect(workspace.terminals == all)
     }
+    #endif
 
     @Test func removeOfflineServer() {
         let workspace = makeWorkspace()
