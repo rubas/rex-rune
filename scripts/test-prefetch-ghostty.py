@@ -104,9 +104,6 @@ def zig_options():
     options = prefetch.define_options(build_rs)
     assert options == ['-Demit-lib-vt', '-Doptimize=ReleaseFast', '-Demit-themes=false']
     raises(prefetch.Fatal, lambda: prefetch.define_options('.arg("build")'), '-Demit-lib-vt')
-    assert prefetch.zig_command('zig', 'vt', options) == [
-        'zig', 'build', '--list-steps', *options]
-    assert prefetch.zig_command('zig', 'all', options) == ['zig', 'build', '--fetch=all']
 
 
 def retries_and_backoff():
@@ -319,12 +316,34 @@ def github_env(temp):
     # A release build refuses a Zig cache that something already filled.
     lock = temp / 'GHOSTTY.lock'
     lock.write_text(LOCK_TEXT.format(sha256=SHA256))
+    (temp / 'build.rs').write_text('.arg("-Demit-lib-vt")')
     cache = temp / 'cache'
     (cache / 'p').mkdir(parents=True)
     assert prefetch.main(['--lock', str(lock), '--work-dir', str(temp / 'w'),
-                          '--zig-cache', str(cache), '--fresh-cache', '--fetch', 'all',
+                          '--zig-cache', str(cache), '--fresh-cache',
                           '--github-env', str(path)]) == 1
     assert not (temp / 'w').exists()
+
+
+def our_copy(temp):
+    """Zig runs, which takes a minute, only when our release has no copy of the packages."""
+    lock = temp / 'GHOSTTY.lock'
+    lock.write_text(LOCK_TEXT.format(sha256=SHA256))
+    (temp / 'build.rs').write_text('.arg("-Demit-lib-vt")')
+    work = temp / 'work'
+    work.mkdir()
+    (work / f'ghostty-{SHA256[:16]}.tar.gz').write_bytes(SOURCE)
+    seed, fetch_packages = prefetch.zig_packages.seed, prefetch.fetch_packages
+    commands = []
+    try:
+        prefetch.fetch_packages = lambda command, *args: commands.append(command[1:])
+        for seeded, expected in ((True, []), (False, [['build', '--list-steps', '-Demit-lib-vt']])):
+            prefetch.zig_packages.seed = lambda tarball, zig_cache, seeded=seeded: seeded
+            assert prefetch.main(['--lock', str(lock), '--work-dir', str(work), '--zig-cache',
+                                  str(temp / 'zig'), '--github-env', str(temp / 'env')]) == 0
+            assert commands == expected, commands
+    finally:
+        prefetch.zig_packages.seed, prefetch.fetch_packages = seed, fetch_packages
 
 
 def main():
@@ -332,7 +351,8 @@ def main():
     zig_options()
     retries_and_backoff()
     with tempfile.TemporaryDirectory() as temp:
-        for check in (tarball_download, urllib_errors, extraction, zig_fetch, github_env):
+        for check in (tarball_download, urllib_errors, extraction, zig_fetch, github_env,
+                      our_copy):
             folder = Path(temp) / check.__name__
             folder.mkdir()
             check(folder)

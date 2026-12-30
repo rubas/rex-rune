@@ -21,6 +21,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Rune's build script puts the commit into Rune unless this names one, so every commit would
+  # compile Rune again. Only Rune's inspector shows it.
+  RUNE_BUILD_REV: ci
 
 jobs:
   linux:
@@ -36,9 +39,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config desktop-file-utils libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libegl1-mesa-dev libgl1-mesa-dev libvulkan-dev mesa-vulkan-drivers xvfb xauth
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      # rust-cache deletes the crates in vendor/ from the target folder that it saves, and they take
+      # two minutes to compile. So it gets a target folder that doesn't exist and saves the real one
+      # as an extra directory. The key names the content of vendor/, so a cache never holds other
+      # versions of these crates, and the old date tells Cargo that they haven't changed since.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          key: vendor-${{ hashFiles('vendor/**') }}
+          workspaces: . -> target-that-rust-cache-may-clean
+          cache-targets: false
+          cache-directories: target
           save-if: ${{ github.event_name == 'push' }}
+      - name: Date the vendored crates before the cache
+        run: git ls-files -z vendor | xargs -0 touch -d 2020-01-01
       # ghostty-vt-sys's build script downloads the Ghostty source and Zig packages once,
       # without retries, minutes into the build. scripts/prefetch-ghostty.py fetches them
       # first with retries and points the build at them (GHOSTTY_SOURCE_DIR,
@@ -102,6 +115,9 @@ jobs:
           cargo test --locked --manifest-path "$manifest"
       - name: Acceptance fixture cleanup and isolation
         run: python3 scripts/test-fixture-cleanup.py
+      - name: Leave our own crate out of the cache
+        if: github.event_name == 'push'
+        run: cargo clean -p rex-rune
 
   # The release packaging, manifest and throwaway-key signing tests that release.yml runs
   # before a release, on pushes and manual runs too. The AppImage is built around a stand-in

@@ -10,16 +10,16 @@ This does the same downloads first, each with bounded retries and backoff:
      `cargo metadata --locked`, so a bump of `ghostty-vt` needs no change here.
   2. Download that tarball (or reuse an earlier download whose sha256 still matches), check
      its sha256 against the lock, and extract it into a fresh directory.
-  3. Run Zig in that tree with `ZIG_GLOBAL_CACHE_DIR` set, so every package the build needs
-     lands in `$ZIG_GLOBAL_CACHE_DIR/p`. Zig checks each package against the hash in
-     `build.zig.zon` as it fetches it, and again whenever it unpacks it from that cache.
+  3. Fill `$ZIG_GLOBAL_CACHE_DIR/p` with the packages the build needs, from our own release
+     (zig_packages.py). Without a copy there, run Zig in that tree, which fetches them from
+     their hosts. Zig checks each package against the hash in `build.zig.zon` when it unpacks
+     it from that cache.
   4. Hand both to later steps through `$GITHUB_ENV`: `GHOSTTY_SOURCE_DIR` (which the build
      script copies instead of downloading) and `ZIG_GLOBAL_CACHE_DIR`.
 
-`--fetch vt` (the default) fetches what the build script's `zig build` needs on this host:
-it lists the build's steps with the `-D` options the build script passes, which makes Zig
-fetch the lazy packages that configuration asks for (about 7 MB). `--fetch all` runs
-`zig build --fetch=all` instead, every package Ghostty names (about 106 MB from more hosts).
+To fetch, Zig lists the build's steps with the `-D` options the build script passes, which
+makes it fetch the lazy packages that configuration asks for (about 7 MB). That takes about a
+minute, because Zig first compiles the build itself.
 
 Standard library only; runs on Linux and macOS.
 
@@ -251,12 +251,6 @@ def extract(tarball, root, destination):
         raise Fatal(f'{tarball} has no {root}/build.zig')
 
 
-def zig_command(zig, mode, options):
-    if mode == 'all':
-        return [zig, 'build', '--fetch=all']
-    return [zig, 'build', '--list-steps', *options]
-
-
 def fetch_packages(command, source, zig_cache, attempts, delay, run=subprocess.run,
                    sleep=time.sleep):
     env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(zig_cache))
@@ -293,8 +287,6 @@ def main(argv=None):
                         help='the Zig global cache to fill (default: $ZIG_GLOBAL_CACHE_DIR)')
     parser.add_argument('--fresh-cache', action='store_true',
                         help='refuse a Zig cache that already has anything in it')
-    parser.add_argument('--fetch', choices=('vt', 'all'), default='vt',
-                        help="which Zig packages: the VT build's (default) or every one")
     parser.add_argument('--lock', type=Path,
                         help="a GHOSTTY.lock to use instead of ghostty-vt-sys's own")
     parser.add_argument('--attempts', type=int, default=4)
@@ -314,8 +306,7 @@ def main(argv=None):
     try:
         crate = args.lock.parent if args.lock else locate_crate()
         lock = parse_lock((args.lock or crate / 'GHOSTTY.lock').read_text(encoding='utf-8'))
-        options = define_options((crate / 'build.rs').read_text(encoding='utf-8')) \
-            if args.fetch == 'vt' else []
+        options = define_options((crate / 'build.rs').read_text(encoding='utf-8'))
 
         work_dir = Path(os.path.abspath(args.work_dir))
         zig_cache = Path(os.path.abspath(args.zig_cache))
@@ -329,14 +320,10 @@ def main(argv=None):
         source = work_dir / 'ghostty-src'
         extract(tarball, lock['root'], source)
 
-        zig = os.environ.get('ZIG', 'zig')
-        version = subprocess.run([zig, 'version'], check=True, stdout=subprocess.PIPE,
-                                 text=True).stdout.strip()
-        command = zig_command(zig, args.fetch, options)
-        zig_packages.seed(tarball, zig_cache)
-        print(f'zig {version}: {" ".join(command)} with ZIG_GLOBAL_CACHE_DIR={zig_cache}',
-              flush=True)
-        fetch_packages(command, source, zig_cache, args.attempts, args.retry_delay)
+        if not zig_packages.seed(tarball, zig_cache):
+            command = [os.environ.get('ZIG', 'zig'), 'build', '--list-steps', *options]
+            print(f'{" ".join(command)} with ZIG_GLOBAL_CACHE_DIR={zig_cache}', flush=True)
+            fetch_packages(command, source, zig_cache, args.attempts, args.retry_delay)
         packages = sorted(p.name for p in (zig_cache / 'p').glob('*.tar.gz'))
         print(f'{len(packages)} Zig packages in {zig_cache / "p"}', flush=True)
 
