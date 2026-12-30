@@ -46,6 +46,21 @@ struct WorkspaceTests {
         #expect(workspace.families(in: .waiting).isEmpty)
     }
 
+    @Test func pinnedTasksThatStoppedComeFirst() {
+        let workspace = makeWorkspace()
+        let host = server()
+        var watches = task("watches", .running)
+        watches.watching = true
+        let tasks = [task("runs", .running), watches, task("done"), task("parent"),
+                     task("child", .running, parent: "parent"), task("new", result: "1")]
+        workspace.handle(.inventory(online: true, tasks: [], api: 5), from: host)
+        workspace.handle(.inventory(online: true, tasks: tasks, api: 5), from: host)
+        for item in workspace.terminals { workspace.pins.insert(item.id) }
+        let pinned = workspace.families(in: .pinned)
+        #expect(pinned.map(\.root.title) == ["done", "new", "runs", "watches", "parent"])
+        #expect(pinned.map(workspace.stopped) == [true, true, false, false, false])
+    }
+
     private func asking(_ id: String, stamp: String = "1") -> Entry {
         Entry(id: id, project: "P", title: id, topic: "", state: .waiting, parent: nil,
               question: Question(record: "ask", text: "Ship it?", stamp: stamp, choices: ["Yes", "No"]))

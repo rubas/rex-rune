@@ -17,6 +17,11 @@ desktop, pinned tasks come first. "Needs you" has every task with an open
 question, even if its agent or helpers are still working. The question that has
 waited longest is first.
 
+In "Pinned", stopped tasks show a yellow dot after their name and come before
+tasks that still run or only wait for something like a chat message. Paused
+work and finished tasks count as stopped even after you've read the result,
+while tasks with a question go to "Needs you" instead.
+
 Ready only has paused work and any result you haven't opened on this phone yet.
 The phone tracks that on its own, so a result you've read on the desktop stays
 under Ready until you open it on the phone. Once you've opened a task and gone

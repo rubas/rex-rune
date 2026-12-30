@@ -598,6 +598,12 @@ When an agent asks something, a pinned tab stays under **Pinned**. An amber dot
 marks it there. Answer Stack goes through all open questions from the top of the
 sidebar to the bottom, so **Pinned** comes first, then **Needs you**.
 
+**Pinned** puts tasks with an open question or error first, then stopped ones
+and then tasks still running or only waiting for something outside. Paused work
+and finished tasks, even once read, count as stopped. Each of the three keeps
+its pinned order. A yellow dot after the name marks the first two. Hover it to
+see "Needs you", "New result" or "Not running". Muted tabs get no dot.
+
 **Ready** holds only results you haven't read yet, paused work and tabs whose
 activity is muted. A dot marks a new result until you open that tab. A result
 you just opened stays in **Ready** until another tab is on screen. Rex Rune

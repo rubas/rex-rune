@@ -171,6 +171,8 @@ struct TaskLayout<'a> {
     asks: bool,
     /// Its group doesn't tell its state, so the row says itself that it needs the person.
     mixed: bool,
+    /// Pinned, and nothing in it goes on ([`Workspace::stopped`]).
+    stopped: bool,
     now: Instant,
     selected: bool,
 }
@@ -181,6 +183,7 @@ impl<'a> TaskLayout<'a> {
         open: bool,
         delegate: bool,
         section: Group,
+        stopped: bool,
         now: Instant,
         selected: bool,
     ) -> Self {
@@ -210,6 +213,7 @@ impl<'a> TaskLayout<'a> {
             delegate,
             asks,
             mixed: section != Group::Activity(t.section),
+            stopped,
             now,
             selected,
         }
@@ -430,7 +434,9 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
                 let listed = &a.rows[entry.index];
                 let t = &listed.terminal;
                 let selected = s.lights(listed.host, &t.session, &t.window);
-                let layout = TaskLayout::new(t, open, entry.delegate, a.section, now, selected);
+                let stopped = a.section == Group::Pinned && !entry.delegate && s.stopped(listed);
+                let layout =
+                    TaskLayout::new(t, open, entry.delegate, a.section, stopped, now, selected);
                 if selected {
                     current = Some((row_key(listed), t.name.clone()));
                 }
@@ -611,6 +617,16 @@ fn terminal_row(
     let (menu_session, menu_window) = (session.clone(), window.clone());
     let duration = t.age.filter(|_| t.section == Section::Running);
     let duration = duration.map(|age| age.short(layout.now));
+    let fresh = t.shown && matches!(t.state, State::Done { unseen: true });
+    // The section can be the family's, for a question of a child.
+    let needs_you = !layout.delegate && Section::of(t, false) == Section::NeedsYou;
+    let attention = if layout.asks || layout.mixed && needs_you {
+        Some("Needs you")
+    } else if layout.stopped {
+        Some(if fresh { "New result" } else { "Not running" })
+    } else {
+        None
+    };
     let label = [
         Some(t.name.as_str()),
         t.wake.as_deref(),
@@ -619,6 +635,7 @@ fn terminal_row(
         Some(machine.as_str()),
         t.word.as_ref().map(|(word, _)| word.as_ref()),
         duration.as_deref(),
+        attention.filter(|_| layout.stopped),
         t.description(),
         t.highlighted.then_some("Highlighted"),
         t.muted.then_some("Muted"),
@@ -715,7 +732,7 @@ fn terminal_row(
         .color(rgb(title))
         .group_color(rgb(lit)),
     );
-    if t.shown && matches!(t.state, State::Done { unseen: true }) {
+    if fresh && attention.is_none() {
         line = line.child(
             el().key(format!("terminal-fresh:{id}"))
                 .size(5., 5.)
@@ -739,16 +756,14 @@ fn terminal_row(
                 .group_color(rgb(lit)),
         );
     }
-    // The section can be the family's, for a question of a child.
-    let needs_you = !layout.delegate && Section::of(t, false) == Section::NeedsYou;
-    if layout.asks || layout.mixed && needs_you {
+    if let Some(why) = attention {
         line = line.child(
             el().key(format!("terminal-attention:{id}"))
                 .size(6., 6.)
                 .radius(3.)
                 .ml(6.)
                 .fill(rgb(l.amber))
-                .help("Needs you"),
+                .help(why),
         );
     }
     if t.muted {
@@ -1224,7 +1239,21 @@ impl Workspace {
             .cloned()
     }
 
-    /// Move whole families before folding, in saved pin order. Keep the actual
+    /// Whether nothing in a family goes on by itself, by the section of its root. A muted tab
+    /// says nothing, and one whose status its host hasn't told yet isn't known to have stopped.
+    fn stopped(&self, l: &Listed) -> bool {
+        let model = &self.hosts[l.host].model;
+        l.terminal.shown
+            && matches!(l.terminal.section, Section::Ready | Section::Idle)
+            && !((model.activity_reading || model.activity_incomplete)
+                && l.terminal
+                    .blocks
+                    .iter()
+                    .any(|b| !model.status_read.contains(b)))
+    }
+
+    /// Move whole families before folding. In Pinned, those that need the person come first,
+    /// then the stopped ones, each in saved pin order. Keep the actual
     /// status on each terminal for attention, snooze and search. Snooze wins
     /// until the family wakes. Host indices disambiguate identical window ids.
     pub(super) fn sidebar_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
@@ -1254,7 +1283,15 @@ impl Workspace {
         let mut order = vec![None; rows.len()];
         for (l, &root) in rows.iter().zip(&roots) {
             if let Some(index) = self.pin_index(l.host, &l.terminal.session, &l.terminal.window) {
-                order[root] = Some(order[root].map_or(index, |other| index.min(other)));
+                let urgency = if rows[root].terminal.section == Section::NeedsYou {
+                    0
+                } else if self.stopped(rows[root]) {
+                    1
+                } else {
+                    2
+                };
+                let place = (urgency, index);
+                order[root] = Some(order[root].map_or(place, |other| place.min(other)));
             }
         }
         let mut places = roots.iter().map(|&root| order[root]);
@@ -1262,14 +1299,14 @@ impl Workspace {
         for (_, rows) in sections.iter_mut().filter(|(section, _)| awake(section)) {
             for listed in std::mem::take(rows) {
                 match places.next().flatten() {
-                    Some(index) => pinned.push((index, listed)),
+                    Some(place) => pinned.push((place, listed)),
                     None => rows.push(listed),
                 }
             }
         }
         sections.retain(|(_, rows)| !rows.is_empty());
         if !pinned.is_empty() {
-            pinned.sort_by_key(|(i, _)| *i);
+            pinned.sort_by_key(|(place, _)| *place);
             sections.insert(
                 0,
                 (

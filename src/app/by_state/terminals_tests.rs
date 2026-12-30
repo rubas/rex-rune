@@ -3369,6 +3369,191 @@ fn terminal_list_draw() {
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
+#[test]
+fn pinned_lists_what_needs_him_then_what_stopped_then_what_runs() {
+    let (ws, _rx) = pinned_in_each_state();
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    let id = |(h, s, i): (usize, &str, usize)| format!("{h}:{}", window_id(s, i));
+    let (checkout, guide, walnut, schema, index) = (
+        (0, "third", 1),
+        (1, "s", 1),
+        (1, "third", 0),
+        (0, "third", 0),
+        (1, "other", 1),
+    );
+    let pinned = |ws: &Workspace| -> Vec<String> {
+        let (group, rows) = ws.sidebar_sections(Instant::now()).remove(0);
+        assert!(group == Group::Pinned);
+        rows.iter()
+            .map(|l| format!("{}:{}", l.host, l.terminal.window))
+            .collect()
+    };
+    let dot = |rt: &Runtime<Workspace>, tab| has(rt, &format!("terminal-attention:{}", id(tab)));
+    assert_eq!(
+        pinned(&rt.state),
+        [schema, walnut, index, checkout, guide].map(id)
+    );
+    for (tab, shown) in [
+        (schema, true),
+        (walnut, true),
+        (index, true),
+        (checkout, false),
+        (guide, false),
+    ] {
+        assert_eq!(dot(&rt, tab), shown, "{tab:?}");
+    }
+    assert!(
+        !has(&rt, &format!("terminal-fresh:{}", id(index))),
+        "one dot says it"
+    );
+
+    // Work that starts again loses its dot and goes back to its place among what runs.
+    let set = |rt: &mut Runtime<Workspace>, block: &'static str, state| {
+        rt.update(move |s, _| {
+            record(s, 1, block, (state, ""), Instant::now(), 0);
+            s.relist();
+        });
+        settle(rt);
+    };
+    set(&mut rt, "third-0-0", ProgramState::Working);
+    assert_eq!(
+        pinned(&rt.state),
+        [schema, index, checkout, guide, walnut].map(id)
+    );
+    assert!(!dot(&rt, walnut));
+
+    // A task goes on while its subtask works.
+    let owner = 7;
+    rt.update(move |s, _| {
+        report(s, 1, "s-0-0", fact("opener", "other-1-0", owner));
+        s.unseen_done
+            .remove(&(s.hosts[1].id, window_id("other", 1)));
+        s.relist();
+    });
+    set(&mut rt, "s-0-0", ProgramState::Working);
+    assert!(!dot(&rt, index));
+    set(&mut rt, "s-0-0", ProgramState::Done);
+    assert!(dot(&rt, index));
+
+    // Until its host has told the status, a tab isn't called stopped.
+    rt.update(|s, _| {
+        let model = &mut s.hosts[1].model;
+        model.activity_reading = true;
+        model.status_read.remove("other-1-0");
+        s.relist();
+    });
+    settle(&mut rt);
+    assert!(!dot(&rt, index));
+    rt.update(|s, _| {
+        s.hosts[1].model.status_read.insert("other-1-0".into());
+        s.relist();
+    });
+    settle(&mut rt);
+    assert!(dot(&rt, index));
+
+    // A pass that couldn't read it doesn't tell either.
+    rt.update(|s, _| {
+        let model = &mut s.hosts[1].model;
+        model.activity_reading = false;
+        model.activity_incomplete = true;
+        model.status_read.remove("other-1-0");
+        s.relist();
+    });
+    settle(&mut rt);
+    assert!(!dot(&rt, index));
+    rt.update(|s, _| {
+        s.hosts[1].model.activity_incomplete = false;
+        s.relist();
+    });
+    settle(&mut rt);
+    assert!(dot(&rt, index));
+
+    // A muted tab says nothing.
+    rt.update(|s, tx| {
+        let target = s.tab_target(1, "other", &window_id("other", 1)).unwrap();
+        s.perform(Intent::Window(target, TabAction::Mute), tx);
+        s.relist();
+    });
+    settle(&mut rt);
+    assert!(!dot(&rt, index));
+}
+
+/// Pinned with a task in each state, at 1024x640 and twice the scale. Run individually with
+/// REX_TEST_SNAP_DIR.
+#[test]
+fn pinned_status_draw() {
+    let Some(mut camera) = super::pane_verb_tests::Camera::new() else {
+        return;
+    };
+    let (mut ws, _rx) = pinned_in_each_state();
+    let size = (1024., 640.);
+    ws.viewport = [size.0, size.1];
+    ws.settings.sidebar_width = 271.;
+    let mut rt = super::pane_verb_tests::studio(ws, size, Env::new(true, 2.), true);
+    settle(&mut rt);
+    camera.snap(&mut rt, "pinned");
+    click(&mut rt, "terminal-section-header:pinned");
+    rt.pointer_move(700., 300.);
+    settle(&mut rt);
+    camera.snap(&mut rt, "pinned-open");
+}
+
+/// Five pinned tasks, in this order: two that work, a read result, a question and a new result.
+fn pinned_in_each_state() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
+    let (mut ws, rx) = drawn_terminals();
+    let now = Instant::now();
+    for (host, block, name, state, said) in [
+        (
+            0,
+            "third-1-0",
+            "Shop: Speed up checkout",
+            ProgramState::Working,
+            "Measuring the slow query.",
+        ),
+        (
+            1,
+            "s-1-0",
+            "Docs: Rewrite the guide",
+            ProgramState::Working,
+            "Writing the second chapter.",
+        ),
+        (
+            1,
+            "third-0-0",
+            "Desk: Compare walnut tones",
+            ProgramState::Done,
+            "The darker stain fits best.",
+        ),
+        (
+            0,
+            "third-0-0",
+            "Shop: Plan the schema",
+            ProgramState::Blocked,
+            "Run the migration on staging?",
+        ),
+        (
+            1,
+            "other-1-0",
+            "Search: Rebuild the index",
+            ProgramState::Done,
+            "The index is back.",
+        ),
+    ] {
+        report(&mut ws, host, block, title(name));
+        record(&mut ws, host, block, (state, said), now, 300);
+        let (session, i) = (session_of(block), block.split('-').nth(1).unwrap());
+        let window = window_id(session, i.parse().unwrap());
+        ws.unseen_done.remove(&(ws.hosts[host].id, window.clone()));
+        let target = ws.tab_target(host, session, &window).unwrap();
+        ws.toggle_pin_in_rail(&target);
+    }
+    ws.unseen_done
+        .insert((ws.hosts[1].id, window_id("other", 1)));
+    ws.relist();
+    (ws, rx)
+}
+
 /// A task whose subtasks work, are done and ask, at 1024x1000 and twice the scale. Run
 /// individually with REX_TEST_SNAP_DIR.
 #[test]

@@ -76,7 +76,7 @@ extension Workspace {
             row("hours", "Website", "Holiday opening hours", "The page shows the new hours", ago: 6, spoken: true),
             row("icons", "Studio", "Refresh the icons", "Check dark mode contrast", ago: 300)
         ]
-        pins = ["keys"]
+        pins = ["search", "keys"]
         seen = ["archive": "130.0", "docs": "65.0"]
         snoozes = ["icons": Date.now.addingTimeInterval(3600)]
     }
