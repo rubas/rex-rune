@@ -8,19 +8,32 @@ terminal, tasks that need you, pinned tasks and ready ones are tabs along the
 top. Tap Back to return to the task list.
 
 On an unfolded iPhone Duo and on iPad, the list stays beside the terminal. At
-launch, the first task in "Needs you" opens next to the list. Folding the phone
+launch, the first task that needs you opens next to the list. Folding the phone
 keeps the open terminal on screen. Your selection, draft and connection survive
 folding.
 
-"Needs you" comes first in the list, followed by pinned tasks and Ready. On the
-desktop, pinned tasks come first. "Needs you" has every task with an open
-question, even if its agent or helpers are still working. The question that has
-waited longest is first.
+Pinned comes first in the list, followed by "Needs you" and Ready. On the
+desktop, pinned tasks come first too. "Needs you" has every unpinned task with
+an open question, even if its agent or helpers are still working. The question
+that has waited longest is first.
 
-In "Pinned", stopped tasks show a yellow dot after their name and come before
-tasks that still run or only wait for something like a chat message. Paused
-work and finished tasks count as stopped even after you've read the result,
-while tasks with a question go to "Needs you" instead.
+A pinned task with an open question stays under Pinned instead of moving to
+"Needs you". In place of the project name, each pinned row shows "Needs you",
+Ready, Running, Watching or Idle. The icon still shows the project. Open
+questions come first in Pinned, with the one that has waited longest at the top.
+After those come new results, then running tasks, then tasks that only watch for
+something like a chat message and finally idle ones, each with the newest first.
+If you fold Pinned while a task in it waits for an answer, the heading turns
+yellow.
+
+A task you start from the phone or the watch, typed or as a voice note, gets
+pinned on its own. It stays pinned until you unpin or close it. If you unpin it,
+the app doesn't pin it again. For new tasks to get pinned this way, the server
+needs an updated `rex-rune-mobile` helper to tell the phone about the status
+record `rex-rune/phone` and each task's agent has to report it. An updated
+`project_agent` action takes care of that for New Task, while [Take voice notes
+on a server](#take-voice-notes-on-a-server) shows what to do for a setup of your
+own.
 
 Ready only has paused work and any result you haven't opened on this phone yet.
 The phone tracks that on its own, so a result you've read on the desktop stays
@@ -52,11 +65,13 @@ agent's own empty prompt and status lines to leave room for its text.
 
 Tap a choice to send it. The app stays on that task so you see the agent take
 the answer. The task keeps its place in the list, marked "Answered", until you
-go to another task. If the agent asks something else after your answer, the
-task moves to the end of "Needs you" once you leave it. The previous and next
-arrows step through the open questions in "Needs you" in list order. They wrap
-from the last back to the first. If the agent replaced the question in the meantime, the app sends nothing and says
-so. Tap Page in the toolbar to open the web page an agent made for its
+go to another task. If the agent asks something else after your answer, an
+unpinned task moves to the end of "Needs you" once you leave it, while a pinned
+one stays under Pinned and goes behind the other open questions there. The
+previous and next arrows step through the open questions in Pinned first and
+then those in "Needs you", in list order. They wrap from the last back to the
+first. If the agent replaced the question in the meantime, the app sends nothing
+and says so. Tap Page in the toolbar to open the web page an agent made for its
 question. It does not open on its own.
 
 ## Set up the server
@@ -115,10 +130,13 @@ device, remove its own authorized key on every server after verifying its identi
 
 ## Start a task
 
-Touch and hold the app icon and choose New Task. In Tasks you can also tap the
-plus or touch and hold a task to use its server and project. An unfinished
-draft keeps its original choices. Choose your server, project and harness.
-Codex shows effort when the server supports it.
+Touch and hold the app icon and choose New Task. In Tasks, Search and New Task
+are round buttons to the left and right of the record button. On iPhone, the
+list has no bar at the top. On an unfolded iPhone Duo and on iPad, both buttons
+sit beside the record button too, while Servers stays in the bar at the top. You
+can also touch and hold a task to use its server and project. An unfinished
+draft keeps its original choices. Choose your server, project and harness. Codex
+shows effort when the server supports it.
 
 New Task also takes photos and a voice note, with or without text. The
 microphone appears when the chosen harness can take a recording. If a project
@@ -136,7 +154,13 @@ remove the chosen server.
 
 ## Voice notes
 
-Tap the big record button in Tasks, talk and tap the arrow to send a voice note to your server, where an agent in the right project starts on what you said. Once it's sent, you're back in Tasks, and the new task appears there after a few seconds. Use X or Discard to throw the recording away. A "Voice notes" group shows on the phone only while the server is still sorting out where a note belongs. As soon as the task has started, it stands with all the others in both the phone and desktop task lists.
+Tap the big record button in Tasks, talk and tap the arrow to send a voice note
+to your server, where an agent in the right project starts on what you said.
+Once it's sent, you're back in Tasks. The new task appears there after a few
+seconds. Use X or Discard to throw the recording away. While the server is still
+sorting out where a note belongs, a row at the top of Pinned says so. As soon as
+the task has started, it shows up in Pinned on the phone and stands with all the
+others in the desktop task list.
 
 You can also record without opening the app. For the iPhone Action button, go to Settings > Action Button > Controls and pick Voice Note under Rex Rune. For a double tap on the back of your phone, add the Voice Note action to a new shortcut in the Shortcuts app. Then choose that shortcut in Settings > Accessibility > Touch > Back Tap > Double Tap. On an Apple Watch Ultra, choose Control in the watch's Settings > Action Button and pick Voice Note under Rex Rune. The first press starts recording and the second one sends it. On your iPhone you can also tap the recording in the Dynamic Island or on the Lock Screen to send it.
 
@@ -156,8 +180,12 @@ by accident.
 { "command": ["/usr/local/bin/my-voice-notes"] }
 ```
 
-The "Voice notes" group on the phone goes away after 90 seconds or as soon as
-the new task's agent reports the status record `rex-rune/voice`.
+While a note is being sorted out, a row at the top of Pinned says so. That row
+goes away after 90 seconds or as soon as the new task's agent reports the
+status record `rex-rune/voice`. The app pins the task only if its agent also
+reports `rex-rune/phone`. If your command starts the agent through the
+`project_agent` action, passing `phone = true` takes care of it. Otherwise your
+command has to make sure the agent reports it.
 
 The key of the terminals needs an unlocked device. For notes from a locked
 iPhone, authorize the second key that Servers shares, with its options and the

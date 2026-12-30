@@ -179,6 +179,8 @@ struct Entry {
     voice: bool,
     /// He started it by voice.
     spoken: bool,
+    /// He started it from his iPhone or his watch.
+    phone: bool,
 }
 
 /// What the list of the phone shows.
@@ -306,6 +308,11 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                 } else {
                     None
                 };
+                // A result that comes while the agent goes on watching has no record of its own.
+                let since = result
+                    .as_deref()
+                    .or_else(|| record.and_then(|r| r.stamp.as_deref()))
+                    .and_then(whole_seconds);
                 let topic = [
                     record.and_then(|r| r.msg.as_deref()),
                     record.and_then(|r| r.title.as_deref()),
@@ -333,6 +340,7 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                     state,
                     parent: facts.opener,
                     spoken: facts.voice,
+                    phone: facts.phone,
                     question: records.and_then(questions::question).map(Wait::from),
                     works: records
                         .into_iter()
@@ -346,9 +354,7 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                         Left::Watching => "watching",
                     }),
                     result,
-                    since: record
-                        .and_then(|r| r.stamp.as_deref())
-                        .and_then(whole_seconds),
+                    since,
                     agent: agent_in(m, id).is_some(),
                     voice: note::voice(m, id).is_some(),
                 });
@@ -1048,6 +1054,13 @@ fn a_question_beside_work_and_a_result_say_so() {
         assert_eq!((found.state, found.left), ("ready", Some("watching")));
         assert_eq!(found.result.as_deref(), Some(stamp));
     }
+    let late = record(
+        ProgramState::Idle,
+        "finished watching",
+        "2026-12-30T10:00:00Z",
+    );
+    let found = entry(&[works.clone(), ("rex-rune/rest", late)], none);
+    assert_eq!(found.since.as_deref(), Some("2026-12-30T10:00:00Z"));
     let found = entry(&[works.clone(), rest("watching")], none);
     assert_eq!((found.state, found.watching), ("running", true));
     assert_eq!(found.result, None);

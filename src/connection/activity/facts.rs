@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 /// The id under which a program tells this client about itself, in idle records that say no
 /// state: `rex-rune/model`, `rex-rune/repo`, `rex-rune/github`, `rex-rune/opener`, `rex-rune/title`,
-/// `rex-rune/voice` and `rex-rune/rest`, each with its value as the record's title. A program reports them as it reports its status
-/// (OSC 7501), and may change them at any time.
+/// `rex-rune/voice`, `rex-rune/phone` and `rex-rune/rest`, each with its value as the record's title. A program reports them as it
+/// reports its status (OSC 7501), and may change them at any time.
 pub const FACTS: &str = "rex-rune";
 
 /// Whether record `id` is one of the [`FACTS`], which are never a status.
@@ -89,8 +89,10 @@ pub struct Facts {
     pub opener: Option<String>,
     /// Its agent's own title for its work, such as a conversation's.
     pub title: Option<String>,
-    /// He started it by voice, from the record button of his iPhone or his watch.
+    /// He started it by voice, or as a typed task without choosing a project.
     pub voice: bool,
+    /// He started it from his iPhone or his watch.
+    pub phone: bool,
     /// Its agent's turn is over.
     pub rest: Option<Rest>,
 }
@@ -121,6 +123,10 @@ impl Facts {
                 "title" => &mut facts.title,
                 "voice" => {
                     facts.voice = true;
+                    continue;
+                }
+                "phone" => {
+                    facts.phone = true;
                     continue;
                 }
                 "rest" => {

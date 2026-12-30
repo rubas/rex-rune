@@ -87,11 +87,12 @@ impl Projects {
                 Some((
                     target,
                     note::with_files(launch.task, launch.files, told).ok()?,
+                    catalog.phone,
                 ))
             }),
             _ => None,
         };
-        let Some((target, task)) = accepted else {
+        let Some((target, task, phone)) = accepted else {
             return emit(json!({"start":launch.id,"result":"rejected"}));
         };
         let (send, receive) = flume::bounded(1);
@@ -104,6 +105,7 @@ impl Projects {
                 model: None,
                 effort: launch.effort,
                 task,
+                phone,
                 reply: send,
             }),
         })?;

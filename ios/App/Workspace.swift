@@ -28,8 +28,10 @@ struct Terminal: Identifiable, Hashable {
     var result: String?
     /// What goes on beside the result: "working" or "watching".
     var left: String?
-    /// Whether he started it by voice, from the record button.
+    /// Whether he started it by voice.
     var spoken = false
+    /// Whether he started it from a phone or his watch.
+    var phone = false
 
     nonisolated enum State: String, Codable {
         case waiting, ready, running
@@ -37,10 +39,9 @@ struct Terminal: Identifiable, Hashable {
 }
 
 enum Group: String, CaseIterable {
-    case waiting = "Needs you"
-    /// Only while the server works out where a note goes. Its task then stands with the others.
-    case voice = "Voice notes"
+    /// Also what he started on the go, in every state.
     case pinned = "Pinned"
+    case waiting = "Needs you"
     case ready = "Ready"
     case running = "Running"
     case watching = "Watching"
@@ -90,6 +91,10 @@ final class Workspace {
     /// The task whose result he reads now. It stays under Ready until he leaves it.
     private var reading: Terminal.ID?
     var pins: Set<String> = [] { didSet { if !isSample { defaults.set(Array(pins), forKey: "pins") } } }
+    /// The tasks that got their pin because he started them on the go. One that he unpins stays without.
+    @ObservationIgnored private var followed: [Terminal.ID] = [] {
+        didSet { if !isSample { defaults.set(followed, forKey: "followed") } }
+    }
     var snoozes: [String: Date] = [:] {
         didSet {
             putOff = putOff.filter { snoozes[$0.key] != nil }
@@ -187,6 +192,7 @@ final class Workspace {
         composer = TaskDraft(directory: draftDirectory)
         self.defaults = defaults
         self.pins = Set(defaults.stringArray(forKey: "pins") ?? [])
+        followed = defaults.stringArray(forKey: "followed") ?? []
         if let saved = defaults.stringArray(forKey: "foldedGroups") {
             folded = Set(saved.compactMap(Group.init))
         } else if let saved = defaults.stringArray(forKey: "folded") {
@@ -228,6 +234,7 @@ final class Workspace {
         if selected?.server == server.id { selection = nil }
         let prefix = server.id.uuidString + "/"
         pins = pins.filter { !$0.hasPrefix(prefix) }
+        followed.removeAll { $0.hasPrefix(prefix) }
         snoozes = snoozes.filter { !$0.key.hasPrefix(prefix) }
         seen = seen.filter { !$0.key.hasPrefix(prefix) }
         met.remove(server.id.uuidString)
@@ -471,12 +478,13 @@ final class Workspace {
                          paused: entry.paused == true,
                          // An older bridge doesn't tell a result from an idle shell.
                          result: entry.result ?? (version < 5 && entry.state == .ready ? entry.since ?? "" : nil),
-                         left: entry.left, spoken: entry.spoken == true)
+                         left: entry.left, spoken: entry.spoken == true, phone: entry.phone == true)
             }
             // An agent that a message woke, and that waits again without news, still has its result.
             for index in list.indices where version >= 5 && list[index].state != .ready {
                 if let last = listed.first(where: { $0.id == list[index].id }), isUnread(last) {
                     list[index].result = last.result
+                    if list[index].since == nil { list[index].since = last.since }
                 }
             }
             let ids = Set(list.map(\.id))
@@ -494,6 +502,7 @@ final class Workspace {
             listed.insert(contentsOf: list, at: listed.firstIndex { $0.server.map(later.contains) == true }
                           ?? listed.endIndex)
             wake()
+            follow(list)
             if complete, version >= 5, met.insert(server.id.uuidString).inserted {
                 for item in list { if let result = item.result, !result.isEmpty { seen[item.id] = result } }
             }
@@ -554,6 +563,15 @@ final class Workspace {
                 if let question = request.question { finish(question, of: id) }
             }
         }
+    }
+
+    /// Pins what he started on the go, once.
+    private func follow(_ list: [Terminal]) {
+        let new = Set(list.filter(\.phone).map(\.id)).subtracting(followed)
+        guard !new.isEmpty else { return }
+        pins.formUnion(new)
+        // The list also leaves out what a zoom on the desktop hides, so only their number tells when to forget.
+        followed = (followed + new).suffix(500)
     }
 
     func openingTimedOut(_ start: UUID) {
@@ -731,9 +749,9 @@ final class Workspace {
         steps.filter { waits($0) && $0.question != nil }
     }
 
-    /// The tasks of the group that holds the questions.
+    /// The tasks with the questions, and beside them those of the same families.
     private var steps: [Terminal] {
-        families(in: .waiting).flatMap(\.all)
+        (families(in: .pinned).filter { $0.all.contains(where: asks) } + families(in: .waiting)).flatMap(\.all)
     }
 
     /// The questions before and after a task, round from the last to the first.
@@ -863,7 +881,7 @@ final class Workspace {
 
     /// The tasks one tap away from an open terminal.
     var switcher: [Terminal] {
-        let near = [Group.waiting, .pinned, .ready].flatMap { families(in: $0) }.flatMap { family in
+        let near = [Group.pinned, .waiting, .ready].flatMap { families(in: $0) }.flatMap { family in
             [family.root] + family.children.filter(asks)
         }
         return near + terminals.filter { item in item.id == selection && !near.contains { $0.id == item.id } }
@@ -977,9 +995,9 @@ final class Workspace {
     private func group(for family: Family) -> Group {
         let all = family.all
         if snoozes[family.root.id] != nil { return .snoozed }
-        // On a phone a pin never hides that something waits.
-        if all.contains(where: asks) { return .waiting }
-        return all.contains { pins.contains($0.id) } ? .pinned : activity(of: family)
+        // Under Pinned each task says itself when it waits for him.
+        if all.contains(where: { pins.contains($0.id) }) { return .pinned }
+        return all.contains(where: asks) ? .waiting : activity(of: family)
     }
 
     /// Where a family that he doesn't have to answer first belongs without a pin.
@@ -990,8 +1008,10 @@ final class Workspace {
         return runs ? .running : own
     }
 
-    /// Whether nothing in it goes on by itself.
-    func stopped(_ family: Family) -> Bool { [.ready, .idle].contains(activity(of: family)) }
+    /// Where a pinned family would stand without its pin.
+    func standing(_ family: Family) -> Group {
+        family.all.contains(where: waits) ? .waiting : activity(of: family)
+    }
 
     /// Where a task belongs that he doesn't have to answer first.
     private func group(of item: Terminal) -> Group {
@@ -1035,19 +1055,25 @@ final class Workspace {
         }
     }
 
-    /// Under Needs you the oldest question comes first.
+    /// The oldest question comes first. Under Pinned, new results follow, then what still runs.
     private var groups: [Group: [Family]] {
         var groups = Dictionary(grouping: families, by: group)
-        groups[.waiting] = groups[.waiting]?.enumerated()
-            .sorted { (asked($0.element), $0.offset) < (asked($1.element), $1.offset) }.map(\.element)
+        groups[.waiting] = groups[.waiting].map(byQuestion)
+        groups[.pinned] = groups[.pinned].map { pinned in
+            // What he just answered keeps its place.
+            let states = Dictionary(grouping: pinned) { $0.all.contains(where: asks) ? .waiting : activity(of: $0) }
+            return byQuestion(states[.waiting] ?? []) + [Group.ready, .running, .watching, .idle].flatMap { group in
+                (states[group] ?? []).sorted { ($0.root.since ?? .distantPast) > ($1.root.since ?? .distantPast) }
+            }
+        }
         return groups
     }
 
-    /// Under Pinned what stopped comes first.
-    func families(in group: Group) -> [Family] {
-        let families = groups[group] ?? []
-        return group == .pinned ? families.filter(stopped) + families.filter { !stopped($0) } : families
+    private func byQuestion(_ families: [Family]) -> [Family] {
+        families.sorted { asked($0) < asked($1) }
     }
+
+    func families(in group: Group) -> [Family] { groups[group] ?? [] }
 
     var found: [Terminal] {
         terminals.filter { item in

@@ -18,9 +18,17 @@ struct Sidebar: View {
                         // The rows fade out above the button, never behind it.
                         LinearGradient(colors: [.canvas.opacity(0), .canvas], startPoint: .top, endPoint: .bottom)
                             .frame(height: 14)
-                        RecordButton(recording: false, side: 84) {
-                            Drops.shared.presented = true
-                            Task { try? await Drops.shared.begin() }
+                        HStack(spacing: 28) {
+                            RoundButton(name: "Find a task", symbol: "magnifyingglass") {
+                                searching = true
+                                focusSearch = true
+                            }
+                            .keyboardShortcut("f")
+                            RecordButton(recording: false, side: 84) {
+                                Drops.shared.presented = true
+                                Task { try? await Drops.shared.begin() }
+                            }
+                            RoundButton(name: "New Task", symbol: "plus") { workspace.compose() }
                         }
                         .frame(maxWidth: .infinity)
                         .background(Color.canvas)
@@ -37,7 +45,7 @@ struct Sidebar: View {
                 Task {
                     // The list knows the row only once it has drawn it.
                     try? await Task.sleep(for: .milliseconds(50))
-                    scroll.scrollTo(Group.voice, anchor: .top)
+                    scroll.scrollTo(Group.pinned, anchor: .top)
                 }
             }
         }
@@ -58,15 +66,9 @@ struct Sidebar: View {
         .scrollContentBackground(.hidden)
         .background(Color.canvas)
         .contentMargins(.top, 0, for: .scrollContent)
-        .toolbar {
-            Button("Find a task", systemImage: "magnifyingglass") {
-                searching = true
-                focusSearch = true
-            }
-            .keyboardShortcut("f")
-        }
-        .safeAreaInset(edge: .top) {
-            if searching {
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // Folding the phone starts the list anew, and what he searches for stays.
+            if searching || !workspace.query.isEmpty {
                 HStack {
                     TextField("Find a task or project", text: $workspace.query)
                         .autocorrectionDisabled()
@@ -82,7 +84,11 @@ struct Sidebar: View {
                     .frame(width: 44, height: 44)
                 }
                 .padding(.leading, 14)
+                .padding(.bottom, 8)
                 .background(Color.canvas)
+            } else if !split {
+                // Without a bar up there, the rows would go on behind the clock.
+                Color.clear.frame(height: 0).background { Color.canvas.ignoresSafeArea(edges: .top) }
             }
         }
         .overlay {
@@ -94,13 +100,14 @@ struct Sidebar: View {
 
     @ViewBuilder private func section(_ group: Group) -> some View {
         let families = workspace.families(in: group)
-        let starting = group == .voice && workspace.starting != nil
+        // The task of a new voice note takes the place of this row.
+        let starting = group == .pinned && workspace.starting != nil
         if starting || !families.isEmpty {
             let folded = workspace.folded.contains(group)
+            let waiting = families.count { $0.all.contains(where: workspace.waits) }
             // What he just answered stays in its place, but no longer counts.
-            let count = starting ? 1 : group != .waiting ? families.count
-                : families.count { $0.all.contains(where: workspace.waits) }
-            header(group, folded: folded, count: count)
+            header(group, folded: folded, count: group == .waiting ? waiting : families.count + (starting ? 1 : 0),
+                   waits: group == .waiting || folded && waiting > 0)
             if starting, !folded {
                 HStack(spacing: 10) {
                     ProgressView().frame(width: 26)
@@ -115,7 +122,7 @@ struct Sidebar: View {
                 ForEach(families) { family in
                     let open = workspace.expanded.contains(family.id)
                     TaskRow(workspace: workspace, item: family.root, hasChildren: !family.children.isEmpty,
-                            stopped: group == .pinned && workspace.stopped(family))
+                            standing: group == .pinned ? workspace.standing(family) : nil)
                     ForEach(family.children.filter { open || workspace.asks($0) }) { child in
                         TaskRow(workspace: workspace, item: child, nested: true)
                     }
@@ -124,7 +131,7 @@ struct Sidebar: View {
         }
     }
 
-    private func header(_ group: Group, folded: Bool, count: Int) -> some View {
+    private func header(_ group: Group, folded: Bool, count: Int, waits: Bool) -> some View {
         Button {
             withAnimation { workspace.folded.toggle(group) }
         } label: {
@@ -137,7 +144,7 @@ struct Sidebar: View {
                     .rotationEffect(.degrees(folded ? -90 : 0))
             }
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(group == .waiting ? Color.attention : .quiet)
+            .foregroundStyle(waits ? Color.attention : .quiet)
             .padding(.horizontal, 8)
             .frame(minHeight: 34)
             .contentShape(Rectangle())
@@ -217,6 +224,26 @@ struct Sidebar: View {
     }
 }
 
+/// A button beside the big one, within reach of the same thumb.
+private struct RoundButton: View {
+    let name: String
+    let symbol: String
+    let press: () -> Void
+
+    var body: some View {
+        Button(action: press) {
+            Image(systemName: symbol)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Color.action)
+                .frame(width: 52, height: 52)
+                .background(Color.dock, in: .circle)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+    }
+}
+
 private struct PlainRow: ViewModifier {
     func body(content: Content) -> some View {
         content
@@ -231,8 +258,8 @@ private struct TaskRow: View {
     let item: Terminal
     var hasChildren = false
     var nested = false
-    /// Pinned, and nothing in it goes on.
-    var stopped = false
+    /// Where a pinned task stands.
+    var standing: Group?
 
     var body: some View {
         let question = workspace.question(of: item)
@@ -250,10 +277,9 @@ private struct TaskRow: View {
                         .font(nested ? .subheadline.weight(.medium) : .callout.weight(.semibold))
                         .foregroundStyle(Color.strong)
                         .lineLimit(1)
-                    let asks = nested && workspace.waits(item)
-                    if asks || stopped {
+                    if nested, workspace.waits(item) {
                         Circle().fill(Color.attention).frame(width: 7, height: 7)
-                            .accessibilityLabel(asks ? "Needs you" : "Not running")
+                            .accessibilityLabel("Needs you")
                     }
                     Spacer(minLength: 4)
                     if let since = item.since {
@@ -266,7 +292,13 @@ private struct TaskRow: View {
                 }
                 if !nested || question != nil || answered {
                     HStack(spacing: 6) {
-                        if !nested {
+                        if let standing {
+                            // The icon already names the project.
+                            Text(standing.rawValue).fontWeight(.semibold)
+                                .foregroundStyle(standing == .waiting ? Color.attention : standing == .ready ? .done
+                                                 : .strong.opacity(0.75))
+                                .layoutPriority(1)
+                        } else if !nested {
                             Text(item.project).foregroundStyle(Color.strong.opacity(0.75)).layoutPriority(1)
                         }
                         let line = answered ? "Answered" : question?.text ?? item.topic

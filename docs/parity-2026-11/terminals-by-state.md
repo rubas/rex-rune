@@ -41,7 +41,7 @@ click, double click and the tab menu also work here.
 The model, the repository, the opener and the agent's own title aren't things Rex knows. A
 program reports them as OSC 7501 records with ids under `rex-rune/`, `state=idle` and the
 value in `title`: `rex-rune/model`, `rex-rune/repo`, `rex-rune/opener` (the opener
-pane's `REX_BLOCK`), `rex-rune/title`, `rex-rune/rest` and `rex-rune/voice` (any value: he started the agent by voice). Each report replaces the last, so a model switched
+pane's `REX_BLOCK`), `rex-rune/title`, `rex-rune/rest`, `rex-rune/voice` (any value: he started the agent by voice) and `rex-rune/phone` (any value: from his iPhone or his watch). Each report replaces the last, so a model switched
 in the middle of a conversation, or a title an agent renames, shows at once.
 
 `rex-rune/rest` says that the agent's turn is over. Its words are `finished` for a reply that is a

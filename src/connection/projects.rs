@@ -84,6 +84,8 @@ pub struct Catalog {
     pub clone: bool,
     /// The server keeps voice notes for the agent of a later start.
     pub voice_notes: bool,
+    /// The server can mark a task that comes from his iPhone.
+    pub phone: bool,
     pub efforts: Vec<Effort>,
     pub choices: BTreeMap<Agent, Choices>,
 }
@@ -106,6 +108,8 @@ struct Listed {
     clone: bool,
     #[serde(default)]
     voice_notes: bool,
+    #[serde(default)]
+    phone: bool,
     #[serde(default, deserialize_with = "list")]
     efforts: Vec<Effort>,
     #[serde(default)]
@@ -122,6 +126,7 @@ impl From<Listed> for Catalog {
             origins: l.origins,
             clone: l.clone,
             voice_notes: l.voice_notes,
+            phone: l.phone,
             efforts: l.efforts,
             choices: l.choices,
         };
@@ -263,6 +268,8 @@ pub enum Request {
         model: Option<String>,
         effort: Option<String>,
         task: String,
+        /// Whether it comes from his iPhone. Only for a server that can mark it.
+        phone: bool,
         reply: flume::Sender<Reply<Opened>>,
     },
 }
@@ -340,6 +347,7 @@ impl Request {
                 model,
                 effort,
                 task,
+                phone,
                 ..
             } => {
                 let mut args = match target {
@@ -357,6 +365,9 @@ impl Request {
                 }
                 if !task.is_empty() {
                     args["task"] = json!(task);
+                }
+                if *phone {
+                    args["phone"] = json!(true);
                 }
                 args
             }
