@@ -1,16 +1,17 @@
 # Rex Rune for iPhone and iPad
 
 The app stays dark in both light and dark appearance. On a folded iPhone Duo
-and other iPhones, the app opens full screen on the terminal of the first task
-in "Needs you". If nothing is waiting there, it shows the task list. Questions
-on tasks that are still running never open on their own at launch. A question
-that arrives later does not take you out of the list. Tap a task to open its
-terminal. Tasks that need you, pinned tasks and ready ones are tabs along the
+and other iPhones, the app opens on the task list at launch, even when an
+agent is waiting for your answer. A question that arrives later does not take
+you out of the list. Tap a task to open its terminal full screen. In the
+terminal, tasks that need you, pinned tasks and ready ones are tabs along the
 top. Tap Back to return to the task list.
 
-On an unfolded iPhone Duo and on iPad, the list stays beside the terminal.
-Folding the phone keeps the open terminal on screen. Your selection, draft and
-connection survive folding.
+On an unfolded iPhone Duo and on iPad, the list stays beside the terminal. At
+launch, the first task in "Needs you" opens next to the list. Questions on
+tasks that are still running never open on their own. Folding the phone keeps
+the open terminal on screen. Your selection, draft and connection survive
+folding.
 
 "Needs you" comes first in the list, followed by pinned tasks and Ready. On the
 desktop, pinned tasks come first. "Needs you" only has tasks whose agent can't

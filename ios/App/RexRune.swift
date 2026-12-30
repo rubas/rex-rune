@@ -27,7 +27,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         if CommandLine.arguments.contains("-sample") {
             let workspace = Workspace()
             workspace.loadSample()
-            workspace.arrive()
             if let status = UserDefaults.standard.string(forKey: "status").flatMap(Workspace.Status.init) {
                 for host in workspace.composer.hosts { workspace.status[host.id] = status }
             }
