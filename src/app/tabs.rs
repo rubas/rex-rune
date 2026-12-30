@@ -728,10 +728,12 @@ impl Workspace {
             return;
         };
         let open = self.tab_order(target).map(|(_, order)| order);
+        let before = self.closes.len();
         for id in named.iter().filter_map(Value::as_str) {
             if open.as_ref().is_some_and(|o| o.iter().any(|w| w == id)) {
                 close(self, json!({"window_id": id}));
             }
         }
+        self.closes.join(before);
     }
 }

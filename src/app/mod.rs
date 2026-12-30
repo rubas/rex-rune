@@ -99,6 +99,7 @@ mod title_row;
 mod titles;
 mod toolbar;
 mod toolbar_reveal;
+mod undo_close;
 mod updates;
 mod upload;
 mod widgets;
@@ -556,6 +557,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     if s.expire_notices() {
         changed = true;
     }
+    changed |= s.poll_closes(now, tx);
     let saving_size = s.resized.is_some();
     if let Some(next) = s.save_window_size() {
         tx.wake_after(next);

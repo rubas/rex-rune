@@ -819,6 +819,15 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         consume_key(s, ev, tx);
         return true;
     }
+    if ev.key == Key::Escape
+        && ev.mods == rune::Mods::default()
+        && !tx.key_repeat()
+        && s.escape_undoes_close(std::time::Instant::now())
+    {
+        consume_key(s, ev, tx);
+        s.undo_last_close(tx);
+        return true;
+    }
     // Dispatch can clear a sequence hint or leave a mode even on a key the PTY gets.
     let plain = s.bindings.sequence.depth == 0 && s.bindings.modes.is_empty();
     if dispatch(s, ev, tx, false) {

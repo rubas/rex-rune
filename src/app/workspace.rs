@@ -232,6 +232,7 @@ pub struct Workspace {
     /// any close sent with a hold. It keeps Undo close offered while the Undo Close time
     /// limit is Off, and only time changes it.
     pub(super) undo_until: HashMap<HostId, std::time::Instant>,
+    pub(super) closes: super::undo_close::Closes,
     /// Whether the desktop shows what is behind the window where it draws nothing
     /// (`platform::chrome::composited`), as last asked. Only Rounded window corners and
     /// Background opacity read it.
@@ -645,6 +646,7 @@ impl Workspace {
             window_buttons: Default::default(),
             window_state: Default::default(),
             undo_until: HashMap::new(),
+            closes: Default::default(),
             window_composited: true,
             blur_offered: Default::default(),
             cursor_blink: Default::default(),
@@ -2901,6 +2903,7 @@ impl Workspace {
     pub(super) fn typed_into_terminal(&mut self) {
         self.last_terminal_input = Some(std::time::Instant::now());
         self.cursor_blink.typed();
+        self.closes.typed();
     }
 
     pub fn terminal_command(&mut self, key: &(HostId, String), command: Command) {
@@ -3690,6 +3693,7 @@ impl Workspace {
             // A new hold never shortens an earlier, longer one.
             let known = self.undo_until.entry(self.hosts[host].id).or_insert(until);
             *known = (*known).max(until);
+            self.note_close(host, kind, &payload);
         }
         self.send(
             host,

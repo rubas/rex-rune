@@ -167,6 +167,8 @@ mod titles_tests;
 mod toolbar_buttons_tests;
 #[path = "toolbar_reveal_tests.rs"]
 mod toolbar_reveal_tests;
+#[path = "undo_close_tests.rs"]
+mod undo_close_tests;
 #[path = "updates_tests.rs"]
 mod updates_tests;
 #[path = "own_tests/usage_events.rs"]
