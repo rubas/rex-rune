@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 
 
@@ -52,11 +53,37 @@ def fixture(projects=False):
         yield dict(env, REX_SERVER=endpoint), api
 
 
+class Copy:
+    """What the phone has already, so that the bridge sends only what changed."""
+
+    def __init__(self):
+        self.took, self.tasks, self.order, self.rows = 0, {}, [], []
+
+    def whole(self, message):
+        if "n" not in message:
+            return message
+        assert message["n"] == self.took + 1
+        self.took += 1
+        if "tasks" in message:
+            self.tasks.update((task["id"], task) for task in message["tasks"])
+            if message["order"] is not None:
+                self.order = message["order"]
+            message["tasks"] = [self.tasks[id] for id in self.order]
+        else:
+            new, count = iter(message["rows"]), len(message["rows"]) + sum(s[2] for s in message["same"])
+            old = {at + i: self.rows[row + i] for at, row, rows in message["same"] for i in range(rows)}
+            self.rows = message["rows"] = [old[y] if y in old else next(new) for y in range(count)]
+        return message
+
+
 class Bridge:
-    def __init__(self, binary, env):
-        self.process = subprocess.Popen([binary], env=env, text=True, stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE)
+    """The phone. With `sync` it keeps a copy, as the app does now. Older apps get everything."""
+
+    def __init__(self, binary, env, sync=False, device=None):
+        self.process = subprocess.Popen([binary, *["sync"] * sync, *[device] * bool(device)], env=env, text=True,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.epoch = None
+        self.sync, self.copy = sync, Copy()
 
     def __enter__(self):
         return self
@@ -72,11 +99,24 @@ class Bridge:
     def receive(self, predicate):
         for line in self.process.stdout:
             message = json.loads(line)
+            assert ("n" in message) == (self.sync and ("tasks" in message or "rows" in message)), message
+            message = self.copy.whole(message)
+            if self.copy.took:
+                self.send(op="took", n=self.copy.took)
             if "tasks" in message:
                 self.epoch = message.get("projects")
             if predicate(message):
                 return message
         raise AssertionError("Premature EOF")
+
+    def upload(self, data):
+        """In parts, like the app. The bridge says how much it has."""
+        name, size = str(uuid.uuid4()), None
+        while size != len(data):
+            part = data[size:size + 5] if size is not None else b""
+            self.send(op="part", file=name, at=size or 0, bytes=base64.b64encode(part).decode())
+            size = self.receive(lambda m: m.get("got") == name)["size"]
+        return name
 
 
 # It asks, takes a line at a time and says what it got.
@@ -102,7 +142,7 @@ done
 """
 
 
-def test_agent(binary):
+def test_agent(binary, sync):
     with fixture() as (env, api):
         home = Path(env["HOME"])
         shutil.copy("/bin/bash", home / "claude")
@@ -123,7 +163,7 @@ def test_agent(binary):
             return found["columns"], found["rows"]
 
         before = size()
-        with Bridge(binary, env) as bridge:
+        with Bridge(binary, env, sync) as bridge:
             send, receive = bridge.send, bridge.receive
 
             def asks(text):
@@ -176,8 +216,10 @@ def test_agent(binary):
                      if run.get("link") == str(home / "a/long-name.txt")]
             assert parts[-2:] == ["/long-", "name.txt"], parts
 
-            files = dict(audio=base64.b64encode(b"\0\0\0\x18ftypM4A").decode(),
-                         photos=[base64.b64encode(b"\xff\xd8\xff").decode()])
+            audio, photo = b"\0\0\0\x18ftypM4A", b"\xff\xd8\xff"
+            files = dict(audio=base64.b64encode(audio).decode(), photos=[base64.b64encode(photo).decode()])
+            if sync:
+                files = dict(audio=dict(file=bridge.upload(audio)), photos=[dict(file=bridge.upload(photo))])
             send(op="answer", id=block, question=later, text="Look", files=files)
             assert receive(lambda m: m.get("accepted"))
             told = receive(lambda m: "Read it." in str(m.get("rows")))
@@ -198,14 +240,14 @@ def test_agent(binary):
             return any(t["id"] == block for t in message.get("tasks", []))
 
         for wait in (0, .003, .01, .03, .1, .3):
-            with Bridge(binary, env) as bridge:
+            with Bridge(binary, env, sync) as bridge:
                 bridge.receive(knows)
                 bridge.send(op="show", id=block)
                 bridge.receive(lambda m: m.get("target", {}).get("id") == block)
                 bridge.send(op="show", id=block, cols=50, rows=20)
                 time.sleep(wait)
             assert size() == before, wait
-        bridge = Bridge(binary, env)
+        bridge = Bridge(binary, env, sync)
         bridge.receive(knows)
         bridge.send(op="show", id=block, cols=50, rows=20)
         bridge.receive(lambda m: m.get("cols") == 50)
@@ -224,8 +266,9 @@ def test_drop(binary):
         note = dict(drop="0A1B2C3D-0000-4000-8000-000000000001",
                     audio=base64.b64encode(b"\0\0\0\x18ftypM4A").decode())
 
-        def hand_in(line, *args, **more):
-            done = subprocess.run([binary, *args], env=dict(env, **more), input=json.dumps(line) + "\n",
+        def hand_in(line, *args, before=(), **more):
+            lines = "".join(json.dumps(line) + "\n" for line in [*before, line])
+            done = subprocess.run([binary, *args], env=dict(env, **more), input=lines,
                                   text=True, capture_output=True, timeout=10)
             return [json.loads(answer) for answer in done.stdout.splitlines()], done.returncode
 
@@ -260,12 +303,105 @@ def test_drop(binary):
             answers, code = hand_in(line, "drop")
             assert not answers and code != 0, line
         assert len((home / "taken").read_text().splitlines()) == 1
+
+        # In parts. The first connection ends in the middle.
+        sound, name = b"\0\0\0\x18ftypM4A" + bytes(100), "0a1b2c3d-0000-4000-8000-000000000009"
+        first, second = (dict(op="part", file=name, at=at, bytes=base64.b64encode(sound[at:end]).decode())
+                         for at, end in ((0, 50), (50, len(sound))))
+        assert hand_in(first, "drop") == ([dict(got=name, size=50)], 0)
+        again = dict(drop="0A1B2C3D-0000-4000-8000-000000000003", audio=dict(file=name))
+        answers, code = hand_in(again, "drop", before=[first, second])
+        assert answers == [dict(got=name, size=50), dict(got=name, size=len(sound)),
+                           dict(dropped=again["drop"])] and code == 0, answers
+        folder = (home / "taken").read_text().splitlines()[-1]
+        assert Path(folder, "note.m4a").read_bytes() == sound
         assert len(api("session.list")["sessions"]) == 2
 
 
-def test(binary):
+def test_lost(binary):
+    """The phone comes back while its last connection still hangs on."""
+    phone, other = (f"0A1B2C3D-0000-4000-8000-00000000000{n}" for n in (1, 2))
+    with fixture() as (env, api):
+        with Bridge(binary, env, True, other) as stays:
+            tasks = stays.receive(lambda m: len(m.get("tasks", [])) == 2)["tasks"]
+            block, session = tasks[0]["id"], tasks[0]["session"]
+
+            def size():
+                found = api("com.superlogical.terminal.size", session_id=session, block_id=block, args={})
+                return found["columns"], found["rows"]
+
+            before = size()
+            lost = Bridge(binary, env, True, phone)
+            lost.receive(lambda m: len(m.get("tasks", [])) == 2)
+            lost.send(op="show", id=block, cols=50, rows=20)
+            target = lost.receive(lambda m: m.get("cols") == 50)["target"]
+            line = dict(op="send", text="echo $((137 * 43)) >> count",
+                        ticket="0a1b2c3d-0000-4000-8000-000000000003")
+            lost.send(**line, target=target)
+            answer = lost.receive(lambda m: "accepted" in m)
+            assert answer["accepted"] and answer["ticket"] == line["ticket"]
+            # More than the pipe holds, and nobody reads it anymore.
+            Path(env["HOME"], "large.txt").write_text("x" * 1_000_000)
+            lost.send(op="read", path=str(Path(env["HOME"], "large.txt")), file="large")
+            time.sleep(.3)
+            start = time.monotonic()
+            with Bridge(binary, env, True, phone) as bridge:
+                # It asks for its terminal before it has the list.
+                bridge.send(op="show", id=block, cols=50, rows=20)
+                bridge.receive(lambda m: m.get("cols") == 50)
+                took = time.monotonic() - start
+                assert lost.process.wait(timeout=1) == 0 and took < 2, took
+                lost.process.stdin.close()
+                # The new connection has other numbers for the same terminal.
+                bridge.send(**line, id=block, agent=False)
+                assert bridge.receive(lambda m: "accepted" in m)["accepted"], "it knows the answer"
+                bridge.send(**dict(line, ticket=line["ticket"][:-1] + "4"), id=block, agent=True)
+                assert not bridge.receive(lambda m: "accepted" in m)["accepted"], "the agent is gone"
+                bridge.send(**dict(line, ticket=line["ticket"][:-1] + "5"), id=block, agent=False)
+                assert bridge.receive(lambda m: "accepted" in m)["accepted"]
+                bridge.send(op="ping")
+                assert bridge.receive(lambda m: "pong" in m)
+            assert size() == before
+            deadline = time.monotonic() + 5
+            count = Path(env["HOME"], "Atlas/count")
+            while not count.exists() or len(count.read_text().split()) < 2:
+                assert time.monotonic() < deadline
+                time.sleep(.02)
+            time.sleep(.3)
+            assert count.read_text().split() == ["5891"] * 2, "the first and the last"
+            assert stays.process.poll() is None, "another phone stays"
+
+
+def test_slow(binary):
+    """A phone that takes nothing for a while gets the newest picture next, not all of them."""
+    with fixture() as (env, api):
+        with Bridge(binary, env, True) as bridge:
+            tasks = bridge.receive(lambda m: len(m.get("tasks", [])) == 2)["tasks"]
+            bridge.send(op="show", id=tasks[0]["id"])
+            target = bridge.receive(lambda m: "rows" in m)["target"]
+            bridge.send(op="send", target=target, text="clear; for i in $(seq 1000 1100); do echo $i; done")
+            bridge.receive(lambda m: "1100" in str(m.get("rows")))
+            sent = 0
+            # Wide rows of text that never repeats, so that a picture is large.
+            loop = ("i=0; while [ $i -lt 40 ]; do i=$((i + 1)); sleep .05; clear; "
+                    "head -c 1500 /dev/urandom | base64 -w70; echo end-$i; done")
+            bridge.send(op="send", target=target, text=loop)
+            time.sleep(4)
+            for line in bridge.process.stdout:
+                message = bridge.copy.whole(json.loads(line))
+                sent += "rows" in message
+                if "end-40" in str(message.get("rows")):
+                    break
+                # Only now does the phone take what waited in the pipe.
+                bridge.send(op="took", n=bridge.copy.took)
+            else:
+                raise AssertionError("no last picture")
+            assert sent < 15, sent
+
+
+def test(binary, sync):
     with fixture(True) as (env, api):
-        with Bridge(binary, env) as bridge:
+        with Bridge(binary, env, sync) as bridge:
             send, receive = bridge.send, bridge.receive
             initial = receive(lambda m: "online" in m)
             assert initial["online"], "show connecting until Rex responds"
@@ -342,7 +478,10 @@ def test(binary):
 
 
 if __name__ == "__main__":
-    test(sys.argv[1])
-    test_agent(sys.argv[1])
+    for sync in (True, False):
+        test(sys.argv[1], sync)
+        test_agent(sys.argv[1], sync)
+    test_slow(sys.argv[1])
+    test_lost(sys.argv[1])
     test_drop(sys.argv[1])
     print("Passed")

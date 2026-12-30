@@ -1,16 +1,16 @@
 //! His reply with the voice note and the photos that go along. They stay on this machine, and the
 //! agent gets their paths and what to do with a recording.
 use super::*;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use rex_rune::connection::{activity::BlockedKind, agents::Ear};
-use std::{path::Path, sync::LazyLock};
+use std::sync::LazyLock;
+use upload::Content;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Files {
-    audio: Option<String>,
+    audio: Option<Content>,
     #[serde(default)]
-    photos: Vec<String>,
+    photos: Vec<Content>,
 }
 
 /// `voice.json` beside the settings of the desktop app: what any agent that can't listen gets told.
@@ -104,7 +104,7 @@ impl Files {
     }
 }
 
-pub fn save_audio(folder: &Path, audio: &str) -> Result<String> {
+pub fn save_audio(folder: &Path, audio: &Content) -> Result<String> {
     save(folder, audio, "note-", ".m4a", |b| {
         b.get(4..8) == Some(b"ftyp")
     })
@@ -112,12 +112,12 @@ pub fn save_audio(folder: &Path, audio: &str) -> Result<String> {
 
 fn save(
     folder: &Path,
-    data: &str,
+    data: &Content,
     prefix: &str,
     suffix: &str,
     expected: impl Fn(&[u8]) -> bool,
 ) -> Result<String> {
-    let bytes = STANDARD.decode(data)?;
+    let bytes = data.read(&upload::folder())?;
     ensure!(expected(&bytes), "unexpected file");
     std::fs::create_dir_all(folder)?;
     let mut file = tempfile::Builder::new()
@@ -131,12 +131,14 @@ fn save(
 
 #[test]
 fn only_the_generated_filenames_reach_the_terminal() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     let dir = tempfile::tempdir().unwrap();
     let audio = b"\0\0\0\x18ftypM4A secret";
     let photo = b"\xff\xd8\xff secret";
+    let whole = |bytes: &[u8]| Content::Whole(STANDARD.encode(bytes));
     let files = |audio: &[u8], photo: &[u8]| Files {
-        audio: Some(STANDARD.encode(audio)),
-        photos: vec![STANDARD.encode(photo)],
+        audio: Some(whole(audio)),
+        photos: vec![whole(photo)],
     };
     let told = || Some("Listen.".to_owned());
     let good = files(audio, photo);

@@ -1,4 +1,5 @@
 import Testing
+import UIKit
 import Foundation
 @testable import RexRune
 
@@ -17,7 +18,7 @@ struct WorkspaceTests {
     @Test func voiceAndKeyRequests() throws {
         let target = Target(id: "block", host: 3, stream: 2)
         let audio = Data(repeating: 0xff, count: 240_610)
-        let line = try #require(Request(op: .send, target: target, files: Files(audio: audio)).line)
+        let line = try #require(Request(op: .send, target: target, files: .whole(Files(audio: audio))).line)
         let object = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
         let files = try #require(object["files"] as? [String: Any])
         #expect(files["audio"] as? String == audio.base64EncodedString())
@@ -57,7 +58,7 @@ struct WorkspaceTests {
         let ids = workspace.asking.map(\.id)
         #expect(ids.count == 3)
         workspace.selection = ids[1]
-        workspace.pending[host.id] = Request(op: .answer, id: "b", text: "1. Yes",
+        workspace.pending[ids[1]] = Request(op: .answer, id: "b", text: "1. Yes",
                                              question: workspace.terminals[1].question)
         workspace.handle(.result(id: "b", accepted: true), from: host)
         #expect(workspace.selection == ids[1])
@@ -219,7 +220,7 @@ struct WorkspaceTests {
         for accepted in [false, true] {
             workspace.drafts[item.id] = "Look"
             workspace.attached[item.id] = attached
-            workspace.pending[host.id] = Request(op: .answer, id: "a", text: "Look", files: attached.files,
+            workspace.pending[item.id] = Request(op: .answer, id: "a", text: "Look", files: attached.files.map(Carried.whole),
                                                  question: item.question)
             workspace.handle(.result(id: "a", accepted: accepted, changed: !accepted), from: host)
             #expect((workspace.drafts[item.id] == nil) == accepted)
@@ -227,6 +228,102 @@ struct WorkspaceTests {
             #expect((workspace.error == nil) == accepted)
             workspace.error = nil
         }
+    }
+
+    @Test func aReplyWaitsForTheNextConnection() throws {
+        let workspace = Workspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let host = server()
+        let entries = ["a", "b"].map {
+            Entry(id: $0, project: "P", title: $0, topic: "", state: .running, parent: nil, agent: true)
+        }
+        workspace.handle(.inventory(online: true, tasks: entries, api: 4), from: host)
+        let item = workspace.terminals[0]
+        workspace.selection = item.id
+        let picture = Snapshot(target: Target(id: "a", host: 1, stream: 1), rows: [], bg: 0)
+        workspace.handle(.frame(picture), from: host)
+        workspace.hear(.lost, from: host)
+        #expect(workspace.status[host.id] == .reconnecting)
+        #expect(workspace.frame != nil, "he can go on reading")
+        #expect(!workspace.takesKeys(item), "a key would mean another picture by then")
+
+        workspace.drafts[item.id] = "Go on"
+        workspace.reply(to: item)
+        let request = try #require(workspace.pending[item.id])
+        #expect(request.ticket != nil && request.agent == true && request.id == "a")
+        #expect(!workspace.reaches(item), "once is enough")
+
+        // The bridge finds the tasks again one by one.
+        workspace.hear(.opened, from: host)
+        workspace.handle(.inventory(online: true, tasks: [entries[1]], complete: false, api: 4), from: host)
+        #expect(workspace.terminals.count == 2)
+        #expect(workspace.selection == item.id)
+        #expect(workspace.pending[item.id] != nil)
+        // It sees last who runs there. A shell would run his words.
+        var early = entries
+        early[0].agent = false
+        workspace.handle(.inventory(online: true, tasks: early, complete: false, api: 4), from: host)
+        #expect(workspace.pending[item.id] != nil)
+        workspace.handle(.inventory(online: true, tasks: entries, api: 4), from: host)
+        workspace.handle(.result(id: "a", accepted: true, ticket: UUID()), from: host)
+        #expect(workspace.pending[item.id] != nil, "the answer to something else")
+        workspace.handle(.result(id: "a", accepted: true, ticket: request.ticket), from: host)
+        #expect(workspace.pending.isEmpty && workspace.drafts[item.id] == nil && workspace.error == nil)
+    }
+
+    @Test func aReplyDoesNotReachTheShellThatAnAgentLeft() throws {
+        let workspace = Workspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let host = server()
+        var entry = Entry(id: "a", project: "P", title: "a", topic: "", state: .running, parent: nil, agent: true)
+        workspace.handle(.inventory(online: true, tasks: [entry], api: 4), from: host)
+        let item = workspace.terminals[0]
+        workspace.selection = item.id
+        workspace.handle(.frame(Snapshot(target: Target(id: "a", host: 1, stream: 1), rows: [], bg: 0)), from: host)
+        workspace.hear(.lost, from: host)
+        workspace.drafts[item.id] = "Go on"
+        workspace.reply(to: item)
+        entry.agent = false
+        workspace.handle(.inventory(online: true, tasks: [entry], api: 4), from: host)
+        #expect(workspace.pending.isEmpty && workspace.error != nil)
+        #expect(workspace.drafts[item.id] == "Go on")
+        // The old picture still shows the agent.
+        workspace.error = nil
+        workspace.reply(to: workspace.terminals[0])
+        #expect(workspace.pending.isEmpty && workspace.error != nil)
+    }
+
+    @Test func aReplyWaitsForItsPhotos() async throws {
+        let workspace = Workspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let host = server(), photo = Data([0xff, 0xd8, 0xff])
+        workspace.handle(.inventory(online: true, tasks: [asking("a")], api: 4), from: host)
+        let item = workspace.terminals[0]
+        workspace.attached[item.id] = Attachments(photos: [.init(data: photo, image: UIImage())])
+        workspace.reply(to: item)
+        #expect(!workspace.reaches(item))
+        while !workspace.isUploading { await Task.yield() }
+        workspace.hear(.lost, from: host)
+        workspace.hear(.opened, from: host)
+        workspace.handle(.inventory(online: true, tasks: [asking("a")], api: 4), from: host)
+        #expect(workspace.isUploading)
+        workspace.handle(.got(Upload.id(of: photo), size: 3), from: host)
+        #expect(!workspace.isUploading)
+        let request = try #require(workspace.pending[item.id])
+        let line = try #require(request.line.flatMap { String(data: $0, encoding: .utf8) })
+        #expect(line.contains(Upload.id(of: photo).uuidString) && !line.contains(photo.base64EncodedString()))
+        workspace.handle(.result(id: "a", accepted: true, ticket: request.ticket), from: host)
+        #expect(workspace.attached[item.id] == nil)
+    }
+
+    @Test func anOlderBridgeNeverGetsAReplyTwice() {
+        let workspace = Workspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let host = server()
+        workspace.handle(.inventory(online: true, tasks: [asking("a")], api: 3), from: host)
+        let item = workspace.terminals[0]
+        workspace.reply(to: item, with: "1. Yes")
+        #expect(workspace.pending[item.id]?.ticket == nil)
+        workspace.hear(.lost, from: host)
+        #expect(workspace.pending.isEmpty)
+        #expect(workspace.error == "Check the terminal before sending again.")
+        #expect(!workspace.reaches(item))
     }
 
     @Test func removeOfflineServer() {
@@ -271,7 +368,7 @@ struct WorkspaceTests {
             let target = Target(id: "1", host: 1, stream: 1)
             workspace.selection = first
             workspace.drafts[first] = "original"
-            workspace.pending[a.id] = Request(op: .send, target: target, text: "original")
+            workspace.pending[first] = Request(op: .send, target: target, text: "original")
             for action in order {
                 switch action {
                 case 0: workspace.selection = second

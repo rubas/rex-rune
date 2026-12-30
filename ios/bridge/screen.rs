@@ -13,7 +13,7 @@ use std::io::Read;
 /// In base64 with the rest of its line it stays below the phone's 8 MiB.
 const MAX_FILE: u64 = 5 << 20;
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Run {
     text: String,
     fg: u32,
@@ -21,6 +21,19 @@ pub struct Run {
     bold: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<String>,
+}
+
+#[cfg(test)]
+impl Run {
+    pub fn plain(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            fg: 0,
+            bg: 0,
+            bold: false,
+            link: None,
+        }
+    }
 }
 
 /// Web addresses, and paths of files that are here.

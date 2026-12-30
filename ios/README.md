@@ -110,7 +110,7 @@ Tap the big record button in Tasks, talk and tap the arrow to send a voice note 
 
 You can also record without opening the app. For the iPhone Action button, go to Settings > Action Button > Controls and pick Voice Note under Rex Rune. For a double tap on the back of your phone, add the Voice Note action to a new shortcut in the Shortcuts app. Then choose that shortcut in Settings > Accessibility > Touch > Back Tap > Double Tap. On an Apple Watch Ultra, choose Control in the watch's Settings > Action Button and pick Voice Note under Rex Rune. The first press starts recording and the second one sends it. On your iPhone you can also tap the recording in the Dynamic Island or on the Lock Screen to send it.
 
-Your watch hands recordings to your iPhone, which sends voice notes on to your server even while your phone is locked. If your server can't be reached, your iPhone keeps the recording and sends it the next time the app connects.
+Your watch hands recordings to your iPhone, which sends voice notes on to your server even while your phone is locked. When you send a recording from your watch, the app shows "Sent to your iPhone" for a second, then closes on its own and takes you back to your watch face. If handing it over fails, the app stays open. Your watch keeps the recording and sends it the next time you open the app. If your server can't be reached, your iPhone keeps the recording and sends it the next time the app connects.
 
 ### Take voice notes on a server
 
@@ -159,6 +159,13 @@ talk and release to send. Slide away to cancel. A tap records hands-free until
 the next tap. Switching tasks cancels recording. An unsent reply keeps its
 text, photos and recording.
 
+Photos and voice notes upload in small parts so the terminal and your replies
+don't wait for a file to finish. An upload picks up where it left off after a
+lost connection or when you send the same photo again, but if nothing gets
+through for five minutes everything stays in the reply field. A voice note
+recorded without choosing a task needs the updated `rex-rune-mobile` helper on
+the server and stays on the phone until it arrives.
+
 Codex with Astra and Antigravity with Gemini listen to the recording
 themselves. For other agents, the bridge reads `note` from `voice.json` in Rex
 Rune's settings folder on the server, the same file the desktop uses for
@@ -185,10 +192,23 @@ Images, mouse reporting and a raw keystroke mode are outside this version.
 Older bridges still work for text replies. They show no questions, photos,
 recordings or links and do not resize the terminal.
 
-Pin and snooze are local to this app. Terminal replies stay in memory. Going
-into the background disconnects SSH. After a lost confirmation, check the
-terminal before resending. The app never retries input or creates a session on
-attach.
+When the connection drops or goes quiet for 15 seconds, the app reconnects on
+its own and keeps trying every few seconds. It also checks right away when the
+phone switches networks. It stops only if the server's host key changed or the
+server rejects the phone's key. While the connection is down, the task list and
+the last view of the terminal stay on screen, slightly dimmed, with
+"Reconnecting" or "Offline" at the top. Tap that to try now. In the background,
+the connection stays open for 20 seconds and the terminal returns to its
+previous size at once.
+
+A reply you send while disconnected goes out once the server is back. The
+bridge tracks each reply's ID so it types the reply only once, even if the
+phone sends it again. After five minutes without an answer, the app gives up
+and asks you to check the terminal. Keys like Enter or the arrows are never
+sent later, because they could hit a different screen. With an older bridge, a
+lost reply isn't sent again. Check the terminal first. Replies stay in memory,
+so they're gone when iOS ends the app. Pin and snooze are local to this app.
+Opening a terminal never creates a session.
 
 ## Check the build
 
@@ -196,6 +216,14 @@ From the repository root, run the bridge against a private Rex server.
 
 ```sh
 timeout 30 python3 ios/bridge/test.py target/release/rex-rune-mobile
+```
+
+Before and after a change to the messages between the app and the bridge,
+measure them on a good, a mobile, a weak and a plane network. It takes about
+six minutes. `--profile weak` runs one of them and `--json` prints JSON.
+
+```sh
+python3 ios/bridge/network.py target/release/rex-rune-mobile
 ```
 
 From `ios/`, run the app tests on your own simulator.

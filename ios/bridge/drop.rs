@@ -1,6 +1,9 @@
 //! What he said without choosing a project, for [`rex_rune::drops`]. The phone keeps a drop until
 //! this says that the command has it, and a drop that arrives twice starts nothing twice.
-use super::{emit, note};
+use super::{
+    emit, note, phone,
+    upload::{Content, Part},
+};
 use anyhow::{Result, ensure};
 use rex_rune::drops::Taker;
 use serde::Deserialize;
@@ -14,7 +17,15 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Drop {
     drop: String,
-    audio: String,
+    audio: Content,
+}
+
+/// The recording comes in parts, then the drop that names it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Message {
+    Drop(Drop),
+    Part(Part),
 }
 
 /// Without this file the server takes no drops.
@@ -31,14 +42,7 @@ pub fn asked() -> bool {
 
 impl Drop {
     pub fn take(self, drops: &Path, config: &Path) -> Result<()> {
-        ensure!(
-            self.drop.len() == 36
-                && self
-                    .drop
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() || b == b'-'),
-            "invalid drop"
-        );
+        ensure!(phone::is_id(&self.drop), "invalid drop");
         let taker = Taker::read(config)?;
         let folder = drops.join(self.drop.to_lowercase());
         rex_rune::platform::dirs::private(drops)?;
