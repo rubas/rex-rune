@@ -585,20 +585,37 @@ seconds. **Top** keeps tabs in the toolbar.
 
 **Tab position → By state** opens the sidebar and lists every terminal of every
 connected machine under **Pinned**, **Needs you**, **Ready**, **Running**,
-**Watching** or **Snoozed**. Background tabs follow the same rules. A dot marks
-a new result until you open that tab. Empty sections disappear. **Running** and
-**Watching** start folded to one line each with a count. Rex remembers if you
-open them. The current tab stays visible.
+**Watching**, **Idle** or **Snoozed**. Background tabs follow the same rules.
+Empty sections disappear. **Running**, **Watching** and **Idle** start folded to
+one line each with a count. Rex remembers if you open them. The current tab
+stays visible.
 
-**Tools** sits right after **Ready**, with **Running**, **Watching** and
-**Snoozed** at the bottom. When the list is too long for the window, those
-bottom sections stay in sight if they fit. Running and Watching stay put only
-while the bottom sections are no taller than half the list. Otherwise they
-scroll with the rest. A tab's helpers always stay under it. When one waits for
-you, the tab and all its helpers move to **Needs you**. The waiting helper
-shows right under the tab with an amber dot and the first line of its
-question, even while the others are folded. Once you answer, the tab goes back
-to its own section with its helpers.
+**Needs you** holds agents that can't go on without an answer, oldest question
+first. An agent that asks again after an answer goes to the end. Errors and
+bells come after the questions. When an agent asks something while its own
+subagents still work, it stays under **Running** with an amber dot and moves to
+**Needs you** on its own once that work ends. While **Running** is folded, its
+line says something like "2 asking" beside the count. A request for a permission
+or a sign-in always goes to **Needs you**. Answer Stack still goes through all
+the questions, starting with the ones that block an agent.
+
+**Ready** holds only results you haven't read yet, paused work and tabs whose
+activity is muted. A dot marks a new result until you open that tab. A result
+you just opened stays in **Ready** until another tab is on screen. Rex Rune
+remembers which results you read across restarts, so one that arrived while it
+was closed shows as new. **Idle** holds results you've read and shells where
+nothing runs.
+
+**Tools** sits right after **Ready**, with **Running**, **Watching**, **Idle**
+and **Snoozed** at the bottom. When the list is too long for the window, those
+bottom sections stay in sight if they fit. Running, Watching and Idle stay put
+only while the bottom sections are no taller than half the list. Otherwise they
+scroll with the rest. A tab's helpers always stay under it. A tab whose agent is
+done counts as running while one of its helpers still works. When a helper waits
+for you, the tab and all its helpers move to **Needs you**. The waiting helper
+shows right under the tab with an amber dot and the first line of its question,
+even while the others are folded. Once you answer, the tab goes back to its own
+section with its helpers.
 
 A brief gap between jobs keeps a terminal in Running for two seconds.
 The icon on the right identifies the machine. Hover for its name. In Running,
@@ -616,14 +633,15 @@ open that terminal or Enter for the one you saw last. Ctrl 1 to 9 or Cmd 1 to 9
 opens a numbered row at any time, including during a search when digits go into
 the field.
 
-In **By state** or **Focus**, right-click a ready tab and choose **1h**,
-**2h**, **4h**, **8h** or **Tomorrow 09:00** (local time). For a day, a
-week or **Until new activity**, hover over the tab and click its clock.
-**Commands → Snooze tab…** opens the full list for the current tab.
-The timer survives a restart. **Until new activity** brings the tab back when
-Rex reports work or a new result. Plain terminal output leaves it snoozed.
-A question, error or unseen bell from the tab or one of its helpers ends
-either snooze early unless you’ve muted the alert.
+In **By state** or **Focus**, right-click a ready tab or one with a question and
+choose **1h**, **2h**, **4h**, **8h** or **Tomorrow 09:00** (local time). For a
+day, a week or **Until new activity**, hover over the tab and click its clock.
+**Commands → Snooze tab…** opens the full list for the current tab. The timer
+survives a restart. **Until new activity** brings the tab back when Rex reports
+work or a new result. Plain terminal output leaves it snoozed. When you snooze a
+question, that same question doesn't come back before the chosen time. A new
+question, an error or an unseen bell from the tab or one of its helpers always
+ends either snooze early unless you've muted the alert.
 
 **Snoozed** starts open at the bottom of the sidebar. The second line shows
 when the tab will wake. Click **Wake now** to bring it back without switching
