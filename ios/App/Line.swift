@@ -40,10 +40,14 @@ final class Line {
         case refused(ConnectionError)
     }
 
-    private(set) var link: Connection?
+    private(set) var link: Connection? {
+        didSet { if let oldValue { copy = oldValue.copy } }
+    }
     /// Whether the server answers when we ask if it's still there.
     var answers = false
-    private let dial: @Sendable () async throws -> Connection
+    /// What the last connection left, so that the next one brings only what we missed.
+    private var copy = Copy()
+    private let dial: @Sendable (Copy) async throws -> Connection
     private let tell: (Change) -> Void
     private var silence = Silence()
     private var isSilent = false
@@ -54,7 +58,7 @@ final class Line {
     private var reading: Task<Void, Never>?
     private var watching: Task<Void, Never>?
 
-    init(dial: @escaping @Sendable () async throws -> Connection, tell: @escaping (Change) -> Void) {
+    init(dial: @escaping @Sendable (Copy) async throws -> Connection, tell: @escaping (Change) -> Void) {
         self.dial = dial
         self.tell = tell
     }
@@ -130,7 +134,7 @@ final class Line {
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: Self.pause(after: failures))
-                    let next = try await dial()
+                    let next = try await dial(link?.copy ?? copy)
                     guard !Task.isCancelled else { return next.disconnect() }
                     return take(next)
                 } catch {

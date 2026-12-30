@@ -1,5 +1,6 @@
 //! The phone at the other end, which loses its connection often. A new connection takes over from
 //! the one it lost, and what it sends again happens once.
+use super::sync;
 use anyhow::{Result, ensure};
 use rex_rune::platform::dirs;
 use serde_json::{Value, json};
@@ -16,13 +17,15 @@ pub const QUIET: Duration = Duration::from_secs(40);
 /// How long the last connection may take to finish what it does and give the terminal back.
 const HANDOVER: Duration = Duration::from_secs(5);
 
-/// How the app started us: `rex-rune-mobile sync DEVICE`. An older app says nothing.
+/// How the app started us: `rex-rune-mobile sync DEVICE TASKS`. An older app says nothing.
 #[derive(Default)]
 pub struct Phone {
     /// It keeps a copy and says what it took.
     pub sync: bool,
     /// Its name for itself, so that we know its last connection.
     pub device: Option<String>,
+    /// The tags of the tasks that it has from its last connection.
+    pub tasks: Vec<String>,
 }
 
 impl Phone {
@@ -33,7 +36,16 @@ impl Phone {
         };
         let sync = words.get(1).is_some_and(|word| word == "sync");
         let device = words.get(2).filter(|name| sync && is_id(name)).cloned();
-        Self { sync, device }
+        let tags = words.get(3).map_or(&[][..], |tags| tags.as_bytes());
+        let tasks = tags
+            .chunks(sync::TAG)
+            .map(|tag| String::from_utf8_lossy(tag).into())
+            .collect();
+        Self {
+            sync,
+            device,
+            tasks,
+        }
     }
 }
 

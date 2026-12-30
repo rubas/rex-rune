@@ -22,6 +22,8 @@ nonisolated struct Entry: Decodable, Sendable {
     var since: String?
     var agent, voice: Bool?
     var works, spoken: Bool?
+    /// Stands for all of the above.
+    var tag: String?
 }
 
 /// What an agent waits for, as the desktop's Answer Stack shows it.
@@ -109,7 +111,7 @@ nonisolated enum Event: Decodable, Sendable {
 
 /// What the bridge sends, put together with what the phone has already. A bridge from before that
 /// sends everything each time, without a number.
-nonisolated struct Copy {
+nonisolated struct Copy: Sendable {
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private var rows: [[Run]] = []
@@ -130,6 +132,10 @@ nonisolated struct Copy {
             same = try data.decodeIfPresent([[Int]].self, forKey: .same)
         }
     }
+
+    /// The tags of the tasks, so that the next connection brings only what we missed. An older bridge
+    /// gives them none, or doesn't look at them.
+    var tags: String { order.compactMap { entries[$0]?.tag }.joined() }
 
     /// The event, and the number of its message if the bridge waits to hear that it is here.
     mutating func take(_ line: Data) throws -> (event: Event, n: UInt64?) {
@@ -256,14 +262,15 @@ private nonisolated final class Frames: ChannelInboundHandler {
     typealias InboundIn = SSHChannelData
     let output: AsyncThrowingStream<Batch, Error>.Continuation
     private let heard: OSAllocatedUnfairLock<ContinuousClock.Instant>
+    private let copy: OSAllocatedUnfairLock<Copy>
     private var line = Data()
     private var batch = Batch()
-    private var copy = Copy()
 
     init(_ output: AsyncThrowingStream<Batch, Error>.Continuation,
-         heard: OSAllocatedUnfairLock<ContinuousClock.Instant>) {
+         heard: OSAllocatedUnfairLock<ContinuousClock.Instant>, copy: OSAllocatedUnfairLock<Copy>) {
         self.output = output
         self.heard = heard
+        self.copy = copy
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -278,7 +285,7 @@ private nonisolated final class Frames: ChannelInboundHandler {
                 guard line.count + (end - start) <= 8 * 1024 * 1024 else { throw ConnectionError.invalidResponse }
                 line.append(contentsOf: input[start..<end])
                 guard end < input.endIndex else { break }
-                let message = try copy.take(line)
+                let message = try copy.withLock { [line] in try $0.take(line) }
                 batch.events.append(message.event)
                 if let n = message.n { batch.took = n }
                 line.removeAll(keepingCapacity: true)
@@ -309,14 +316,19 @@ nonisolated struct Connection: Sendable {
     private let transport: any Channel
     private let session: any Channel
     private let sign: OSAllocatedUnfairLock<ContinuousClock.Instant>
+    private let kept: OSAllocatedUnfairLock<Copy>
+
+    /// What the phone has, for the next connection.
+    var copy: Copy { kept.withLock { $0 } }
 
     /// When the connection last did something, also in the middle of a large message.
     var heard: ContinuousClock.Instant { sign.withLock { $0 } }
 
-    static func connect(to server: Server, identity: NIOSSHPrivateKey,
-                        command: String) async throws -> Connection {
+    static func connect(to server: Server, identity: NIOSSHPrivateKey, command: String,
+                        copy: Copy = Copy()) async throws -> Connection {
         let reason = OSAllocatedUnfairLock<ConnectionError?>(initialState: nil)
         let sign = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        let kept = OSAllocatedUnfairLock(initialState: copy)
         let channel = try await NIOTSConnectionBootstrap(group: group)
             .connectTimeout(.seconds(10))
             .channelInitializer { channel in
@@ -339,7 +351,7 @@ nonisolated struct Connection: Sendable {
                 handler.createChannel(promise) { child, type in
                     child.setOption(ChannelOptions.autoRead, value: false).flatMapThrowing {
                         guard type == .session else { throw ConnectionError.invalidResponse }
-                        try child.pipeline.syncOperations.addHandler(Frames(continuation, heard: sign))
+                        try child.pipeline.syncOperations.addHandler(Frames(continuation, heard: sign, copy: kept))
                     }
                 }
                 return promise.futureResult
@@ -348,7 +360,7 @@ nonisolated struct Connection: Sendable {
             let command = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)
             try await session.triggerUserOutboundEvent(command).get()
             sign.withLock { $0 = .now }
-            return Connection(batches: batches, transport: channel, session: session, sign: sign)
+            return Connection(batches: batches, transport: channel, session: session, sign: sign, kept: kept)
         } catch {
             channel.close(promise: nil)
             throw reason.withLock { $0 } ?? error

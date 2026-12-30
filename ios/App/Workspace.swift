@@ -302,8 +302,9 @@ final class Workspace {
             }
             for server in new {
                 let command = Self.command(for: server)
-                lines[server.id] = Line {
-                    try await Connection.connect(to: server, identity: key, command: command)
+                lines[server.id] = Line { copy in
+                    try await Connection.connect(to: server, identity: key,
+                                                 command: [command, copy.tags].joined(separator: " "), copy: copy)
                 } tell: { [weak self] in self?.hear($0, from: server) }
             }
         }
