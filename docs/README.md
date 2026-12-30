@@ -46,6 +46,7 @@ What is in this folder, one line per document or subfolder.
 
 ## Plans and design
 
+- [code-layout.md](code-layout.md): what each module does and which traps it has, to search for the file you change.
 - [plans/](plans/): plans and design notes for particular pieces of work (the roadmap from 0.5.2, Remote control, Update now for pacman installs, the cross-platform study and the M2.7 toolbar visibility slice), each stating its own status.
 - [design/](design/): the proposed, unimplemented design for consent and the host boundary in the cross-server relay (`client_call_requested`, issue #20).
 
