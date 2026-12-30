@@ -138,17 +138,7 @@ pub(super) fn field_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.project_launch.is_some() {
         return true;
     }
-    // Rune handles Ctrl+V. Send the terminal shortcut to the focused field too.
-    if ev.is_command('v')
-        && keys::control(ev.mods)
-        && ev.mods.shift
-        && !ev.mods.alt
-        && !ev.mods.logo
-        && !input::unnamed_chord(tx)
-    {
-        if !tx.key_repeat() {
-            tx.request_paste();
-        }
+    if input::pastes(ev, tx) {
         return true;
     }
     let pressed = bindings::Input::from_tx(ev, tx);

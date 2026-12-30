@@ -12,7 +12,7 @@ use serde_json::json;
 #[path = "own_tests/project_voice.rs"]
 mod voice_tests;
 
-fn projects() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
+pub(super) fn projects() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     let (mut ws, rx) = drawn_terminals();
     ws.settings.project_host = Some("build-server".into());
     ws.settings.pinned_projects = vec!["team/editor".into(), "studio/tools".into()];
@@ -59,7 +59,7 @@ fn projects() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
 }
 
 /// What a server offers. An older one names no models and takes an effort only for Codex.
-fn catalog(paths: &[&str], agents: &[Agent], models: bool) -> Catalog {
+pub(super) fn catalog(paths: &[&str], agents: &[Agent], models: bool) -> Catalog {
     let mut reply = json!({"projects": paths, "agents": agents, "codex_effort": true});
     if models {
         let all = ["low", "medium", "high", "xhigh", "max", "ultra"];

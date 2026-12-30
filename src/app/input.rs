@@ -45,6 +45,20 @@ fn space(ev: &KeyEvent, tx: &Tx) -> bool {
         || matches!(&ev.key, Key::Text(t) if t == " ")
 }
 
+/// Rune handles Ctrl+V. This sends the terminal's shortcut to a focused field too.
+pub(super) fn pastes(ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let pastes = ev.is_command('v')
+        && super::platform::keys::control(ev.mods)
+        && ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.logo
+        && !unnamed_chord(tx);
+    if pastes && !tx.key_repeat() {
+        tx.request_paste();
+    }
+    pastes
+}
+
 /// Global actions also reach fields and dialogs. Matching is still data-driven.
 pub fn global_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.recording().is_some() {
@@ -802,7 +816,7 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // The main view consumes both shortcuts (including sequence prefixes) and PTY keys.
     s.last_keypress = Some(std::time::Instant::now());
-    if ev.key == Key::Escape && (s.escape_voice_note() || s.escape_voice_task()) {
+    if ev.key == Key::Escape && s.escape_voice_note() {
         consume_key(s, ev, tx);
         return true;
     }

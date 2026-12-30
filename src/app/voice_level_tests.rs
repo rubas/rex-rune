@@ -111,3 +111,14 @@ fn a_quiet_voice_fills_the_wave() {
     assert_eq!([room, soft, loud], [0., 1., 1.]);
     assert!(after < 0.7, "{after}");
 }
+
+#[test]
+fn a_click_or_a_quiet_room_is_not_speech() {
+    let mut level = Level::start();
+    let now = level.since;
+    (0..SPOKEN * 5).for_each(|_| level.push_at(-50., now));
+    (0..SPOKEN - 1).for_each(|_| level.push_at(-20., now));
+    assert!(!level.spoke());
+    level.push_at(-20., now);
+    assert!(level.spoke());
+}

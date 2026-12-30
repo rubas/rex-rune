@@ -282,6 +282,9 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         Some(panel) if matches!(panel.kind, panel::PanelKind::Projects(_)) => {
             Some(projects::dialog(s, viewport))
         }
+        Some(panel) if matches!(panel.kind, panel::PanelKind::NewTask) => {
+            Some(voice_task::view(s, viewport))
+        }
         Some(panel::Panel {
             kind: panel::PanelKind::ProjectIcon(editor),
             ..

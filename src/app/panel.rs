@@ -529,6 +529,7 @@ pub enum PanelKind {
     Activity,
     Terminals,
     Projects(Box<super::projects::Browser>),
+    NewTask,
     ProjectIcon(Box<super::project_icons::Editor>),
     Ports(super::ports::Target),
     ProgramResume(super::program_resume::Target),
@@ -748,6 +749,7 @@ impl Panel {
             | PanelKind::Activity
             | PanelKind::Terminals
             | PanelKind::Projects(_)
+            | PanelKind::NewTask
             | PanelKind::ProjectIcon(_)
             | PanelKind::Ports(_)
             | PanelKind::ProgramResume(_)

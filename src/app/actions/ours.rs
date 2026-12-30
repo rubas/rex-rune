@@ -37,13 +37,13 @@ use Action::*;
 impl Action {
     pub(super) fn remote(self) -> Remote {
         Remote::Never(match self {
-            VoiceNote | VoiceTask => "Only the person at this computer can record a voice note.",
+            VoiceNote => "Only the person at this computer can record a voice note.",
             SlotSwapDirection | SlotTuck | SlotGridCap => {
                 "Only the person at this computer can rearrange workspace splits."
             }
             HighlightTab => "Only the person at this computer highlights tabs.",
             FullWidth => "Only the person at this computer can change a pane's reading width.",
-            Projects => "Only the person at this computer can open dialogs and popups.",
+            Projects | VoiceTask => "Only the person at this computer can open dialogs and popups.",
             SidebarMode => {
                 "Only the person at this computer can change saved interface preferences."
             }
@@ -166,7 +166,7 @@ impl Action {
             QuickPreviewToggle => s.toggle_quick_preview(tx),
             Projects => s.open_projects(),
             VoiceNote => s.toggle_voice_note(tx),
-            VoiceTask => s.toggle_voice_task(),
+            VoiceTask => s.new_task(tx),
             GotoTerminal => {
                 if let Some(number) = index(args) {
                     s.goto_terminal(number, tx);

@@ -79,8 +79,7 @@ that goes along with your answer. In **Open project** it records your task.
 
 To change or remove this shortcut, find **Record or send a voice note** in
 **Settings → Shortcuts**. Only a local shortcut can start `pane.voice_note` or
-`client.voice_task`, which records a
-[new task by voice](configuration.md#new-task-by-voice).
+`client.voice_task`, which opens [New task](configuration.md#new-task).
 
 Ctrl V goes to terminal programs by default for uses such as
 Vim's block selection and the shell's quoted insert. If your dictation tool

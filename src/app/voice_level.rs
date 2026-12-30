@@ -5,7 +5,6 @@ use super::{
     dialogs,
     overlay::look,
     platform::voice,
-    projects,
     theme::*,
     voice_task,
     widgets::glyph,
@@ -48,6 +47,10 @@ const OPENS: Duration = Duration::from_secs(6);
 /// Once he was heard, silence is a pause. After so much of it he reads that nothing arrives, without
 /// an alarm.
 const PAUSE: Duration = Duration::from_secs(15);
+/// He said something once it was at least so loud for so many levels, 0.4 s. His shortest notes
+/// have half a second of that.
+const SPEECH: f32 = -45.;
+const SPOKEN: usize = voice::RATE * 2 / 5;
 /// With Reduce Motion the meter stands still for so many levels, half a second.
 const HOLD: usize = voice::RATE / 2;
 
@@ -57,6 +60,10 @@ pub(super) struct Level {
     told: Instant,
     /// The last time that a sound came.
     heard: Option<Instant>,
+    /// How many levels were as loud as speech.
+    loud: usize,
+    /// The wave starts at the left edge and moves once it fills the row.
+    from_left: bool,
     wave: Rc<RefCell<Wave>>,
     /// Draws the wave again without the rest of the window.
     drawn: LiveRev,
@@ -147,6 +154,8 @@ impl Level {
             since,
             told: since,
             heard: None,
+            loud: 0,
+            from_left: false,
             wave: Rc::new(RefCell::new(Wave {
                 levels: VecDeque::with_capacity(BARS * HOLDS),
                 count: 0,
@@ -157,6 +166,18 @@ impl Level {
             drawn: LiveRev::new(),
             shown: Cell::new(None),
         }
+    }
+
+    pub fn fills_from_left(self) -> Self {
+        Self {
+            from_left: true,
+            ..self
+        }
+    }
+
+    /// Whether he said something so far, and not only a click or a quiet room.
+    pub fn spoke(&self) -> bool {
+        self.loud >= SPOKEN
     }
 
     pub fn length(&self) -> Duration {
@@ -179,6 +200,7 @@ impl Level {
         if sound {
             self.heard = Some(now);
         }
+        self.loud += usize::from(peak > SPEECH);
         self.wave.borrow_mut().push(sound.then_some(peak), now);
     }
 
@@ -209,7 +231,7 @@ impl Level {
 /// their places and as many are lit as he is loud.
 fn meter(s: &Workspace, level: &Level) -> El {
     let still = s.cursor_blink.reduced_motion.get();
-    let wave = level.wave.clone();
+    let (wave, from_left) = (level.wave.clone(), level.from_left);
     let (lit, dim) = (rgb(accent()), rgb(ink()).alpha(0.28));
     canvas_with_live(&level.drawn, move |[width, height], _, shape| {
         let wave = wave.borrow();
@@ -234,12 +256,23 @@ fn meter(s: &Workspace, level: &Level) -> El {
         }
         let head = wave.head(Instant::now());
         let newest = (head / HOLDS as f32).floor() as i64;
+        // How far the wave is past the left edge. Until then it stands still.
+        let past = head / HOLDS as f32 * STEP - (width - BAR);
+        let (free, out) = if from_left {
+            (past.min(0.), (past / FADE).clamp(0., 1.))
+        } else {
+            (0., 1.)
+        };
         (0..=last as i64).fold(shape, |shape, i| {
             let from = (newest - i) * HOLDS as i64;
+            if from_left && from < 0 {
+                return shape;
+            }
             // In bars. Each comes in at the right edge and goes out at the left one.
             let age = (head - from as f32) / HOLDS as f32;
-            let x = width - BAR / 2. - age * STEP;
-            let alpha = age.min(1.) * ((x - BAR / 2.) / FADE).clamp(0., 1.);
+            let x = width - BAR / 2. - age * STEP + free;
+            let edge = ((x - BAR / 2.) / FADE).clamp(0., 1.);
+            let alpha = age.min(1.) * (1. - out * (1. - edge));
             bar(shape, x, wave.bar(from, head), alpha)
         })
     })
@@ -358,6 +391,18 @@ pub(super) fn strip(s: &Workspace, level: &Level, time: El) -> El {
         .child(time)
 }
 
+/// The mark and the level of a recording, over all the room before its time.
+pub(super) fn wide(s: &Workspace, level: &Level) -> El {
+    row()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .gap(14.)
+        .center_y()
+        .children(mark(level))
+        .child(hearing(s, level, 40., 14.).grow(1.).shrink().min_w(0.))
+}
+
 /// How high the bar is. Over a prompt it covers the line that he types in and the rules around it.
 const HIGH: f32 = 56.;
 /// Under the bar, and beside it where a pane is narrow.
@@ -368,21 +413,19 @@ const SHORT: f32 = 320.;
 const WIDE: f32 = 640.;
 /// The words about silence need so much, on two lines. In a narrower pane the bar stands over its neighbour too.
 const NARROW: f32 = 340.;
-/// The same with the buttons of a task.
-const TASK: f32 = 440.;
 const MARK: f32 = 18.;
 /// Between the parts, and at the round ends.
 const APART: f32 = 12.;
 const START: f32 = 18.;
 const END: f32 = 22.;
-/// Around the button that sends, on three sides.
-const TASK_END: f32 = (HIGH - voice_task::SIZE) / 2.;
+/// Between the microphone and the edges of the corner.
+const CORNER: f32 = 16.;
 
 fn words() -> TextStyle {
     TextStyle::new(14., 620.).lh(20.)
 }
 
-fn wide(text: &str, style: TextStyle) -> f32 {
+fn width(text: &str, style: TextStyle) -> f32 {
     rune::text::measure(text, &[], style, None).0.ceil()
 }
 
@@ -400,11 +443,7 @@ fn frame(key: &'static str, [width, height]: [f32; 2], radius: f32) -> El {
 /// What he records for the terminal of an agent, or that it failed, in a row of at most this width.
 /// It stays while he looks at other tabs.
 fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
-    // A note from before can fail while he already speaks a task. That waits, as the bar is all that
-    // says that the microphone is on.
-    if let Some(text) = s.lost_voice_note()
-        && s.voice_task.level().is_none()
-    {
+    if let Some(text) = s.lost_voice_note() {
         return Some(lost_bar(text, most));
     }
     let (level, tab) = s.recorded_for()?;
@@ -414,33 +453,14 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
     let time = clock(level.length());
     let figures = TextStyle::new(15., 620.).lh(20.);
     // As wide with any digits.
-    let long = wide(&time.replace(|c: char| c.is_ascii_digit(), "0"), figures);
+    let long = width(&time.replace(|c: char| c.is_ascii_digit(), "0"), figures);
     let said = said(hears);
-    // Nothing else shows how to end a task that he speaks from anywhere.
-    let ends = s.voice_task.level().map(|_| {
-        let colors = if silent {
-            [on, warning()]
-        } else {
-            [accent(), on_accent()]
-        };
-        let (send, width) = voice_task::send(s, colors);
-        let discard = projects::control("voice-discard", "Discard", |s, _| s.cancel_voice_task())
-            .help("Discard")
-            .size(voice_task::SIZE, voice_task::SIZE)
-            .center()
-            .radius(voice_task::SIZE / 2.)
-            .child(glyph(&CLOSE, 14., rgb(on)));
-        let ends = row().gap(4.).center_y().child(discard).child(send);
-        (ends, voice_task::SIZE + 4. + width)
-    });
-    let (ends, more) = ends.unzip();
-    let more = more.unwrap_or(0.);
     let width = match said {
         Some(said) if !hears.is_fine() => {
-            (START + MARK + APART + wide(said, words()) + APART + long + END).max(SHORT)
+            (START + MARK + APART + width(said, words()) + APART + long + END).max(SHORT)
         }
         _ => SHORT,
-    } + more;
+    };
     let size = [width.min(most), HIGH];
     let mark = if hears.is_fine() {
         dot()
@@ -479,14 +499,13 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
             .w_full()
             .h(HIGH)
             .pl(START)
-            .pr(if ends.is_some() { TASK_END } else { END })
+            .pr(END)
             .gap(APART)
             .center_y()
             .child(row().key("voice-mark").w(MARK).center().child(mark))
             .children(wave)
             .children(said)
-            .child(time)
-            .children(ends),
+            .child(time),
     );
     Some((bar, size))
 }
@@ -555,23 +574,13 @@ fn among_notices(s: &Workspace) -> bool {
 }
 
 pub(super) fn notice(s: &Workspace) -> Option<(El, [f32; 2])> {
-    let most = if s.voice_task.level().is_some() {
-        TASK
-    } else {
-        NARROW
-    };
-    among_notices(s).then(|| bar(s, most)).flatten()
+    among_notices(s).then(|| bar(s, NARROW)).flatten()
 }
 
-fn in_corner(s: &Workspace, [width, height]: [f32; 2], gap: f32) -> [f32; 4] {
-    let [left, top, room, high] = s.slots.area;
-    let [x, y] = [left + room - gap - width, top + high - gap - height];
-    [x, y, width, height]
-}
-
-/// Where the button that sends stands while he records.
 fn microphone(s: &Workspace) -> [f32; 4] {
-    in_corner(s, [voice_task::SIZE; 2], GAP + TASK_END)
+    let [left, top, room, high] = s.slots.area;
+    let [x, y] = [left + room, top + high].map(|end| end - CORNER - voice_task::SIZE);
+    [x, y, voice_task::SIZE, voice_task::SIZE]
 }
 
 /// A search field is drawn at `bar`. In the corner, the microphone would cover its buttons.
@@ -583,9 +592,8 @@ pub(super) fn make_way(s: &Workspace, bar: [f32; 4]) {
 }
 
 /// The bar at the bottom of the pane that he records for, where he looks while he speaks. While
-/// that pane is out of sight, it is at the bottom of all panes. A task that he speaks has it in the
-/// corner, and without a recording the microphone for one is there. After [`super::panes::area`],
-/// which knows where the pane is.
+/// that pane is out of sight, it is at the bottom of all panes. Without a recording the microphone
+/// for a new task is in the corner. After [`super::panes::area`], which knows where the pane is.
 pub(super) fn over_panes(s: &Workspace, toasts: &mut Option<dialogs::Toasts>) -> Option<El> {
     let all = s.slots.area;
     let (pane, prompt) = s.take_voice_pane().unwrap_or((all, None));
@@ -595,10 +603,7 @@ pub(super) fn over_panes(s: &Workspace, toasts: &mut Option<dialogs::Toasts>) ->
     }
     let [left, _, room, _] = all;
     let most = room - 2. * GAP;
-    let (el, [x, y, width, height]) = if s.voice_task.level().is_some() {
-        let (bar, size) = bar(s, WIDE.min(most))?;
-        (bar, in_corner(s, size, GAP))
-    } else if let Some((bar, [width, height])) =
+    let (el, [x, y, width, height]) = if let Some((bar, [width, height])) =
         bar(s, (pane[2] - 2. * GAP).clamp(NARROW, WIDE).min(most))
     {
         let x = (pane[0] + (pane[2] - width) / 2.)
@@ -649,7 +654,10 @@ impl Workspace {
                 Some(recorder)
             }
             Err(error) => {
-                self.notify(format!("Couldn’t start {program}. {error}"));
+                let text = format!("Couldn’t start {program}. {error}");
+                if !self.say_in_dialog(text.clone()) {
+                    self.notify(text);
+                }
                 None
             }
         }
@@ -659,20 +667,20 @@ impl Workspace {
     pub(super) fn lost_recording(&mut self) {
         let text = lost(None);
         self.push_sticky_notice(&text, NoticeTone::Error);
-        self.say_in_project(text);
+        self.say_in_dialog(text);
     }
 
     /// One recording runs at a time, and another one neither sends nor drops it.
     pub(super) fn still_records(&mut self, tab: &str) {
         let text = format!("We’re still recording for “{tab}”. Send or cancel that note first.");
-        if !self.say_in_project(text.clone()) {
+        if !self.say_in_dialog(text.clone()) {
             self.inform(text);
         }
     }
 
-    /// Open project covers the notices and the bar.
-    pub(super) fn say_in_project(&mut self, text: String) -> bool {
-        let covered = self.chooses_project();
+    /// Open project and a new task cover the notices and the bar.
+    pub(super) fn say_in_dialog(&mut self, text: String) -> bool {
+        let covered = self.chooses_project() || self.composes_task();
         let panel = self.panel.as_mut().filter(|_| covered);
         panel.map(|panel| panel.error = Some(text)).is_some()
     }
