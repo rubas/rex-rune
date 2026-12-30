@@ -343,7 +343,7 @@ fn a_snoozed_pin_stays_searchable_and_returns_to_its_place() {
     click(&mut rt, heading);
     settle(&mut rt);
     assert!(!has(&rt, &row));
-    assert!(has(&rt, "focus-section-heading:snoozed"));
+    assert!(element_text(&rt, heading).contains(&"1".to_owned()));
     assert_eq!(rt.state.settings.pinned_tabs, pins);
     rt.update(|s, _| s.focus_rail_filter.text = "ready for review".into());
     settle(&mut rt);

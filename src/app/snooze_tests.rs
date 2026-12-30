@@ -234,8 +234,11 @@ fn snooze_moves_only_the_chosen_tab_out_of_ready_and_finds_it_again() {
         element_text(&rt, &format!("wake-time:1:{window}")),
         ["On new activity"]
     );
-    click(&mut rt, "terminal-section-header:snoozed");
+    let header = "terminal-section-header:snoozed";
+    assert_eq!(element_text(&rt, header), ["Snoozed"]);
+    click(&mut rt, header);
     settle(&mut rt);
+    assert_eq!(element_text(&rt, header), ["Snoozed", "1"]);
     assert!(!has(&rt, &row));
     assert!(has(&rt, &format!("terminal:0:other:{window}")));
     assert!(rt.state.unseen_on(1, &window));

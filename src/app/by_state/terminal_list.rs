@@ -1330,11 +1330,9 @@ impl Workspace {
         listed
             .into_iter()
             .map(|(section, rows)| {
-                let counted = matches!(
-                    section,
-                    Group::Activity(Section::Running | Section::Watching | Section::Idle)
-                ) && !unfolded(self, section);
-                let asking = if counted {
+                let counted = at_foot(section) && !unfolded(self, section);
+                // A snoozed question waits because someone wanted it to.
+                let asking = if counted && section != Group::Activity(Section::Snoozed) {
                     rows.iter().filter(|l| l.terminal.waiting()).count()
                 } else {
                     0

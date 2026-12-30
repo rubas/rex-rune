@@ -643,7 +643,8 @@ question, that same question doesn't come back before the chosen time. A new
 question, an error or an unseen bell from the tab or one of its helpers always
 ends either snooze early unless you've muted the alert.
 
-**Snoozed** starts open at the bottom of the sidebar. The second line shows
+**Snoozed** starts open at the bottom of the sidebar. While it's folded, the
+heading shows how many tabs are inside. The second line shows
 when the tab will wake. Click **Wake now** to bring it back without switching
 tabs. If you fold the section, you can still find the tab with **Find a
 terminal** in **By state** or the filter in **Focus**.
