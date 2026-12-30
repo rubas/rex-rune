@@ -12,13 +12,15 @@ struct Sidebar: View {
             list.safeAreaInset(edge: .bottom, spacing: 0) {
                 if workspace.query.isEmpty {
                     VStack(spacing: 0) {
+                        // The rows fade out above the button, never behind it.
+                        LinearGradient(colors: [.canvas.opacity(0), .canvas], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 14)
                         RecordButton(recording: false, side: 84) {
                             Drops.shared.presented = true
                             Task { try? await Drops.shared.begin() }
                         }
-                        .padding(.top, 14)
                         .frame(maxWidth: .infinity)
-                        .background(LinearGradient(colors: [.canvas.opacity(0), .canvas], startPoint: .top, endPoint: .center))
+                        .background(Color.canvas)
                         counts(scroll)
                     }
                 }
