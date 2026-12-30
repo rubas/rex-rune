@@ -563,6 +563,25 @@ pub(super) fn notice(s: &Workspace) -> Option<(El, [f32; 2])> {
     among_notices(s).then(|| bar(s, most)).flatten()
 }
 
+fn in_corner(s: &Workspace, [width, height]: [f32; 2], gap: f32) -> [f32; 4] {
+    let [left, top, room, high] = s.slots.area;
+    let [x, y] = [left + room - gap - width, top + high - gap - height];
+    [x, y, width, height]
+}
+
+/// Where the button that sends stands while he records.
+fn microphone(s: &Workspace) -> [f32; 4] {
+    in_corner(s, [voice_task::SIZE; 2], GAP + TASK_END)
+}
+
+/// A search field is drawn at `bar`. In the corner, the microphone would cover its buttons.
+pub(super) fn make_way(s: &Workspace, bar: [f32; 4]) {
+    let [x, y, w, h] = microphone(s);
+    if bar[0] < x + w && x < bar[0] + bar[2] && bar[1] < y + h && y < bar[1] + bar[3] {
+        s.voice_task.searched.set(true);
+    }
+}
+
 /// The bar at the bottom of the pane that he records for, where he looks while he speaks. While
 /// that pane is out of sight, it is at the bottom of all panes. A task that he speaks has it in the
 /// corner, and without a recording the microphone for one is there. After [`super::panes::area`],
@@ -570,18 +589,15 @@ pub(super) fn notice(s: &Workspace) -> Option<(El, [f32; 2])> {
 pub(super) fn over_panes(s: &Workspace, toasts: &mut Option<dialogs::Toasts>) -> Option<El> {
     let all = s.slots.area;
     let (pane, prompt) = s.take_voice_pane().unwrap_or((all, None));
+    let searched = s.voice_task.searched.take();
     if among_notices(s) {
         return None;
     }
-    let [left, top, room, high] = all;
-    let corner = |[width, height]: [f32; 2], gap| {
-        let [x, y] = [left + room - gap - width, top + high - gap - height];
-        [x, y, width, height]
-    };
+    let [left, _, room, _] = all;
     let most = room - 2. * GAP;
     let (el, [x, y, width, height]) = if s.voice_task.level().is_some() {
         let (bar, size) = bar(s, WIDE.min(most))?;
-        (bar, corner(size, GAP))
+        (bar, in_corner(s, size, GAP))
     } else if let Some((bar, [width, height])) =
         bar(s, (pane[2] - 2. * GAP).clamp(NARROW, WIDE).min(most))
     {
@@ -594,10 +610,10 @@ pub(super) fn over_panes(s: &Workspace, toasts: &mut Option<dialogs::Toasts>) ->
             (middle - height / 2.).min(lowest).max(pane[1] + GAP)
         });
         (bar, [x, y, width, height])
+    } else if searched {
+        return None;
     } else {
-        // Where the button that sends stands while he records.
-        let size = [voice_task::SIZE; 2];
-        (voice_task::button(s)?, corner(size, GAP + TASK_END))
+        (voice_task::button(s)?, microphone(s))
     };
     if let Some(toasts) = toasts {
         toasts.avoid([x, y, width, height]);

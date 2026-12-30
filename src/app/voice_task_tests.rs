@@ -174,7 +174,7 @@ fn without_a_command_there_is_no_button() {
 #[test]
 fn a_second_click_in_the_corner_sends() {
     for size in [(640., 480.), (1024., 700.)] {
-        let (mut rt, _folder) = speaking(size, 1., "exit 0");
+        let (mut rt, folder) = speaking(size, 1., "exit 0");
         let rect = |rt: &Runtime<Workspace>, key| super::super::pane_verb_tests::rect(rt, key);
         let mic = rect(&rt, BUTTON);
         let [x, y, w, h] = mic;
@@ -189,7 +189,7 @@ fn a_second_click_in_the_corner_sends() {
             let [_, top, _, high] = rect(rt, "toasts");
             assert!(top + high <= rect(rt, key)[1]);
         };
-        for _ in 0..2 {
+        for sent in 1..=2 {
             rt.update(|s, _| {
                 s.toggle_sidebar();
                 s.notify("Something else");
@@ -202,8 +202,8 @@ fn a_second_click_in_the_corner_sends() {
             clear(&rt, "voice-bar");
             press(&mut rt);
             settle(&mut rt);
-            assert!(!has(&rt, "voice-bar") && says(&rt.state, "Sorting it out"));
-            until(&mut rt, |s| s.voice_task.level().is_none());
+            until(&mut rt, |_| saved(&folder) == sent);
+            assert!(!has(&rt, "voice-bar"));
         }
     }
 }

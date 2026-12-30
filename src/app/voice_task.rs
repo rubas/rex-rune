@@ -3,7 +3,6 @@
 //! in the bottom right corner, where the bar of [`voice_level`] then shows how he is heard.
 use super::{
     activity::tab_facts,
-    find::Corner,
     overlay::look,
     platform::voice,
     projects::control,
@@ -15,6 +14,7 @@ use super::{
 use rex_rune::drops::{self, Taker};
 use rune::{El, Tx, text};
 use std::{
+    cell::Cell,
     collections::HashSet,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -43,6 +43,8 @@ pub struct VoiceTask {
     kept: Option<(Vec<PathBuf>, u64)>,
     /// Counts recordings, so what a cancelled one still brings is ignored.
     last: u64,
+    /// Whether a search field is in the corner in this frame.
+    pub(super) searched: Cell<bool>,
 }
 
 struct Capture {
@@ -245,14 +247,9 @@ impl Workspace {
     }
 }
 
-/// Records, in the bottom right corner of the panes. Only where a command takes it, and not over a
-/// search field that went there.
+/// Records, in the bottom right corner of the panes. Only where a command takes it.
 pub(super) fn button(s: &Workspace) -> Option<El> {
     s.voice_task.taker.as_ref()?;
-    let terminal = s.active_terminal();
-    if terminal.is_some_and(|t| t.search.is_some() && t.find.corner == Corner::BottomRight) {
-        return None;
-    }
     let button = control(BUTTON, NAME, |s, _| s.toggle_voice_task())
         .tab_index(-1)
         .size(SIZE, SIZE)

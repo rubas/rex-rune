@@ -159,6 +159,9 @@ fn takes_tasks(rt: &mut Runtime<Workspace>) -> tempfile::TempDir {
 
 #[test]
 fn a_search_field_in_the_corner_has_it_alone() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
     let (mut rt, _rx) = agent((640., 480.), "ffmpeg");
     let _folder = takes_tasks(&mut rt);
     ctrl_shift(&mut rt, 'f');
