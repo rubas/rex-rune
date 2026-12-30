@@ -40,12 +40,11 @@ extension Workspace {
         composer.plan.recents = projects.prefix(3).map { .init(server: laptop, project: $0) }
         func row(_ id: String, _ project: String, _ title: String, _ topic: String,
                  _ state: Terminal.State = .ready, parent: String? = nil,
-                 ago minutes: Double = 5, question: Question? = nil, watching: Bool = false, beside: Bool = false, spoken: Bool = false) -> Terminal {
+                 ago minutes: Double = 5, question: Question? = nil, watching: Bool = false, spoken: Bool = false) -> Terminal {
             Terminal(id: id, server: project == "Studio" ? build : laptop, host: project == "Studio" ? "build" : "laptop", project: project,
                      title: title, topic: topic, state: state, parent: parent,
                      question: question, watching: watching, since: .now.addingTimeInterval(-60 * minutes),
-                     agent: true, voice: true, works: beside, beside: beside,
-                     result: state == .ready ? "\(minutes)" : nil, spoken: spoken)
+                     agent: true, voice: true, result: state == .ready ? "\(minutes)" : nil, spoken: spoken)
         }
         terminals = [
             row("search", "Atlas", "Improve project search", "Show exact matches before recent projects", .running, ago: 12),
@@ -68,7 +67,7 @@ extension Workspace {
                 why: "Two of 340 have them.", choices: ["Convert them", "Reject them"])),
             row("docs", "Docs", "Update the setup guide", "Every command runs on version 3", ago: 65),
             row("index", "Search", "Rebuild the index", "Two checks still run", .waiting, ago: 7, question: Question(
-                record: "ask", text: "Can I delete the old index afterwards?", choices: ["Yes", "Keep it for a week"]), beside: true),
+                record: "ask", text: "Can I delete the old index afterwards?", choices: ["Yes", "Keep it for a week"])),
             row("cache", "Search", "Warm the cache", "Measure the first search of the day", .running, ago: 4),
             row("backup", "Fleet", "Test the backups", "Restore the newest one", .running, ago: 16),
             row("invoice", "Billing", "Round invoice totals", "Add the missing cases", .running, ago: 22),

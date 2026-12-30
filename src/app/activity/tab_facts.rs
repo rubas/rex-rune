@@ -96,15 +96,6 @@ pub fn question_stamp(model: &HostModel, window: &session::Window) -> Option<Str
         .clone()
 }
 
-/// Whether every agent of this tab, which asks something, goes on working meanwhile
-/// ([`asks_beside_work`]).
-pub fn works_on(model: &HostModel, window: &session::Window) -> bool {
-    blocks(window)
-        .filter_map(|block| model.activity.get(block))
-        .filter(|records| statuses(records).any(|r| r.state == ProgramState::Blocked))
-        .all(asks_beside_work)
-}
-
 /// The pane of `window` whose program waits for the person: the pane of the record that
 /// speaks for the tab ([`tab_activity`]), so it is the question the tab's row shows.
 pub fn waiting_block(model: &HostModel, window: &session::Window) -> Option<String> {

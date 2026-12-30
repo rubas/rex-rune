@@ -36,6 +36,16 @@ pub(super) fn status_from(state: ProgramState, owner: u64) -> BlockEvent {
     BlockEvent::StatusChanged { id, record }
 }
 
+/// The agent asks in a record of its own, beside what it says of its work.
+fn ask(ws: &mut Workspace, block: &str) {
+    let BlockEvent::StatusChanged { mut record, .. } = status_from(ProgramState::Blocked, 7) else {
+        unreachable!()
+    };
+    record.kind = Some(BlockedKind::Question);
+    let id = "rubas.mark".to_owned();
+    report(ws, 0, block, BlockEvent::StatusChanged { id, record });
+}
+
 fn look_at(ws: &mut Workspace, session: &str, i: usize) {
     let m = &mut ws.hosts[0].model;
     m.selected = Some(session.into());
@@ -83,11 +93,19 @@ fn nothing_that_needs_the_person_hides_in_a_folded_section() {
             match event {
                 // A message wakes it, or the person writes to it.
                 0 | 1 => {
+                    let ids = vec!["rubas.mark".into()];
+                    report(&mut ws, 0, &block, BlockEvent::StatusRemoved { ids });
                     agent(&mut ws, 0, &block, ProgramState::Working, None);
                     does[at] = Does::Works;
                 }
+                // Its subagents can go on meanwhile.
                 2 => {
-                    agent(&mut ws, 0, &block, ProgramState::Blocked, None);
+                    if rng.below(2) == 0 {
+                        agent(&mut ws, 0, &block, ProgramState::Working, None);
+                        ask(&mut ws, &block);
+                    } else {
+                        agent(&mut ws, 0, &block, ProgramState::Blocked, None);
+                    }
                     does[at] = Does::Asks;
                 }
                 // Its turn ends, also one of which this client saw nothing else.
@@ -361,54 +379,62 @@ fn watching_draw() {
     }
 }
 
-/// An agent that asks while its own subagents work isn't stuck. Its question waits in Running, on
-/// its line while that is folded, and moves to Needs you once the work is over.
+/// An agent that asks needs the person, also while its own subagents work, and so does its task.
+/// The folded Running shows only its count.
 #[test]
-fn a_question_beside_work_waits_in_running() {
-    let blocked = |ws: &mut Workspace, block: &str, kind| {
-        let BlockEvent::StatusChanged { mut record, .. } = status_from(ProgramState::Blocked, 7)
-        else {
-            unreachable!()
-        };
-        record.kind = Some(kind);
-        let id = "rubas.mark".to_owned();
-        report(ws, 0, block, BlockEvent::StatusChanged { id, record });
-    };
-    let ask = |ws: &mut Workspace, block: &str| blocked(ws, block, BlockedKind::Question);
-    let (mut ws, _rx) = fixture();
-    ws.set_tab_position(TabPosition::ByState);
-    look_at(&mut ws, "other", 0);
-    agent(&mut ws, 0, "s-1-0", ProgramState::Working, None);
-    for kind in [BlockedKind::Permission, BlockedKind::Auth] {
-        blocked(&mut ws, "s-1-0", kind);
-        assert_eq!(section_now(&ws, "s", 1), Section::NeedsYou, "{kind:?}");
-    }
-    ask(&mut ws, "s-1-0");
-    agent(&mut ws, 0, "third-0-0", ProgramState::Done, None);
-    ask(&mut ws, "third-0-0");
-    assert_eq!(section_now(&ws, "s", 1), Section::Running);
-    assert_eq!(section_now(&ws, "third", 0), Section::NeedsYou);
-    // Answer Stack goes through both, the stuck one first.
-    let waiting: Vec<_> = (ws.terminals_by_state(Instant::now()).into_iter())
-        .flat_map(|(_, rows)| rows)
-        .filter(|l| l.terminal.waiting())
-        .map(|l| l.terminal.window)
-        .collect();
-    assert_eq!(waiting, [window_id("third", 0), window_id("s", 1)]);
+fn a_question_beside_work_needs_the_person() {
+    for (mode, heading, running, row) in [
+        (
+            None,
+            "terminal-section-header:running",
+            "Running",
+            "terminal:0",
+        ),
+        (
+            Some(SidebarMode::Focus),
+            "focus-section-heading:working",
+            "Working",
+            "focus-row:live:0",
+        ),
+    ] {
+        let (mut ws, _rx) = fixture();
+        match mode {
+            Some(mode) => ws.set_sidebar_mode(mode),
+            None => ws.set_tab_position(TabPosition::ByState),
+        }
+        look_at(&mut ws, "other", 0);
+        for block in ["s-0-0", "s-1-0", "third-0-0", "third-1-0"] {
+            agent(&mut ws, 0, block, ProgramState::Working, None);
+        }
+        ask(&mut ws, "s-1-0");
+        let row = |session: &str, i| format!("{row}:{session}:{}", window_id(session, i));
+        let mut rt = runtime_at(ws, (1024., 1200.));
+        settle(&mut rt);
+        assert_eq!(element_text(&rt, heading), [running, "3"]);
+        assert!(!has(&rt, &row("s", 0)));
+        let asks = rect(&rt, &row("s", 1))[1];
+        for quiet in 0..2 {
+            assert!(asks < rect(&rt, &row("other", quiet))[1], "{mode:?}");
+        }
 
-    let mut rt = runtime_at(ws, (1024., 1200.));
-    settle(&mut rt);
-    let line = "terminal-section-asks:running";
-    assert_eq!(element_text(&rt, line), ["1 asking"]);
-    click(&mut rt, "terminal-section-header:running");
-    settle(&mut rt);
-    assert!(!has(&rt, line), "its row says so");
-    let ws = &mut rt.state;
-    agent(ws, 0, "s-1-0", ProgramState::Working, Some("working"));
-    assert_eq!(section_now(ws, "s", 1), Section::NeedsYou, "the turn ended");
-    // One that needs a permission goes nowhere, whatever else it runs.
-    agent(ws, 0, "s-1-0", ProgramState::Blocked, None);
-    assert_eq!(section_now(ws, "s", 1), Section::NeedsYou);
+        // A child that asks brings its family up, and the older question comes first.
+        let ws = &mut rt.state;
+        report(ws, 0, "third-1-0", fact("opener", "third-0-0", 7));
+        ask(ws, "third-1-0");
+        let listed = ws.terminals_by_state(Instant::now());
+        let windows = |rows: &[crate::app::terminals::Listed]| -> Vec<_> {
+            rows.iter().map(|l| l.terminal.window.clone()).collect()
+        };
+        assert_eq!(listed[0].0, Section::NeedsYou);
+        assert_eq!(
+            windows(&listed[0].1),
+            [
+                window_id("s", 1),
+                window_id("third", 0),
+                window_id("third", 1)
+            ]
+        );
+    }
 }
 
 /// A task whose agent is done stands under Running while an agent it started works.
@@ -480,8 +506,8 @@ fn a_restart_keeps_what_was_read() {
     assert_eq!(section_now(&ws, "s", 1), Section::Watching);
 }
 
-/// A morning with many agents: some are stuck on a question, two ask while their subagents work,
-/// a few results are new and most were read long ago. Run individually with REX_TEST_SNAP_DIR.
+/// A morning with many agents: some ask something, two of them while their subagents work, a few
+/// results are new and most were read long ago. Run individually with REX_TEST_SNAP_DIR.
 #[test]
 fn busy_morning_draw() {
     let Some(mut camera) = Camera::new() else {

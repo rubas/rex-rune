@@ -22,8 +22,6 @@ struct Terminal: Identifiable, Hashable {
     var voice = false
     /// Whether the agent works, also while its question is open.
     var works = false
-    /// Whether it asks something and goes on working, such as with subagents.
-    var beside = false
     /// Whether its progress bar is paused.
     var paused = false
     /// When the result came that its agent left. Empty when the server doesn't say.
@@ -467,7 +465,7 @@ final class Workspace {
                          question: entry.question, watching: entry.watching == true,
                          since: entry.since.flatMap { try? Date($0, strategy: .iso8601) },
                          agent: entry.agent == true, voice: entry.voice == true, works: entry.works == true,
-                         beside: entry.beside == true, paused: entry.paused == true,
+                         paused: entry.paused == true,
                          // An older bridge doesn't tell a result from an idle shell.
                          result: entry.result ?? (version < 5 && entry.state == .ready ? entry.since ?? "" : nil),
                          left: entry.left, spoken: entry.spoken == true)
@@ -621,9 +619,9 @@ final class Workspace {
         full = true
     }
 
-    /// Goes to the first question that keeps an agent from working, unless he already chose a task.
+    /// Goes to the first question, unless he already chose a task.
     func arrive() {
-        if selection == nil, let first = asking.first(where: isStuck) { open(first) }
+        if selection == nil, let first = asking.first { open(first) }
     }
 
     /// He has read a result once its terminal was on the screen.
@@ -722,16 +720,14 @@ final class Workspace {
         answered[Asked(id: id, question: question)] = true
     }
 
-    /// Every question, in the order of the list. Those of agents that work on meanwhile come last.
+    /// Every question, in the order of the list.
     var asking: [Terminal] {
         steps.filter { waits($0) && $0.question != nil }
     }
 
-    /// The questions and the one he just answered.
+    /// The tasks of the groups that can hold a question.
     private var steps: [Terminal] {
-        let groups = groups
-        let all = Group.allCases.filter { $0 != .snoozed }.flatMap { groups[$0] ?? [] }.flatMap(\.all)
-        return all.filter(stays) + all.filter { !stays($0) && asks($0) }
+        [Group.waiting, .voice].flatMap { families(in: $0) }.flatMap(\.all)
     }
 
     /// The questions before and after a task, round from the last to the first.
@@ -926,12 +922,10 @@ final class Workspace {
     struct Asker {
         let id: Terminal.ID
         let since: Date?
-        let beside: Bool
 
         init(_ item: Terminal) {
             id = item.id
             since = item.since
-            beside = item.beside
         }
     }
 
@@ -939,9 +933,6 @@ final class Workspace {
     func waits(_ item: Terminal) -> Bool {
         item.state == .waiting && snoozes[item.id] == nil && (item.question == nil || question(of: item) != nil)
     }
-
-    /// Whether nothing goes on there until he answers.
-    func isStuck(_ item: Terminal) -> Bool { waits(item) && !item.beside }
 
     /// Whether he just answered it and is still there.
     func isAnswered(_ item: Terminal) -> Bool {
@@ -951,16 +942,11 @@ final class Workspace {
     /// Whether its question shows in the list, or that he just answered it.
     func asks(_ item: Terminal) -> Bool { waits(item) || isAnswered(item) }
 
-    /// Whether it belongs under Needs you.
-    private func stays(_ item: Terminal) -> Bool {
-        isStuck(item) || isAnswered(item) && held?.beside == false
-    }
-
     /// Since when a family waits for him. An agent that asks again after his answer goes to the
     /// end, but not before he leaves it.
     private func asked(_ family: Family) -> Date {
-        family.all.filter(stays).map { item in
-            (held?.id == item.id && held?.beside == false ? held?.since : item.since) ?? .distantPast
+        family.all.filter(asks).map { item in
+            (held?.id == item.id ? held?.since : item.since) ?? .distantPast
         }.min() ?? .distantPast
     }
 
@@ -988,7 +974,7 @@ final class Workspace {
         let pinned = all.contains { pins.contains($0.id) }
         if family.root.spoken && !pinned { return .voice }
         // On a phone a pin never hides that something waits.
-        if all.contains(where: stays) { return .waiting }
+        if all.contains(where: asks) { return .waiting }
         if pinned { return .pinned }
         let own = group(of: family.root)
         // It runs as long as a subtask does.
@@ -999,7 +985,7 @@ final class Workspace {
     /// Where a task belongs that he doesn't have to answer first.
     private func group(of item: Terminal) -> Group {
         switch item.state {
-        // Its agent works on beside the question, or he answered and it hasn't said yet that it goes on.
+        // He answered, and the agent hasn't said yet that it goes on.
         case .waiting: .running
         case .running where !item.watching: .running
         case .running: isUnread(item) ? .ready : .watching

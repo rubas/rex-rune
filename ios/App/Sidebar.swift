@@ -94,7 +94,7 @@ struct Sidebar: View {
             let folded = workspace.folded.contains(group)
             // What he just answered stays in its place, but no longer counts.
             let count = group != .waiting ? families.count
-                : families.count { $0.all.contains(where: workspace.isStuck) }
+                : families.count { $0.all.contains(where: workspace.waits) }
             header(group, folded: folded, count: count)
             if starting {
                 HStack(spacing: 10) {
@@ -150,8 +150,6 @@ struct Sidebar: View {
                     ForEach(Self.quiet, id: \.self) { group in
                         let families = workspace.families(in: group)
                         let open = !workspace.folded.contains(group)
-                        // Snoozed questions wait for nothing yet.
-                        let asking = open || group == .snoozed ? 0 : families.flatMap(\.all).count(where: workspace.waits)
                         if !families.isEmpty {
                             Button {
                                 workspace.folded.toggle(group)
@@ -165,11 +163,6 @@ struct Sidebar: View {
                                 HStack(spacing: 5) {
                                     Text(group.rawValue)
                                     Text(families.count, format: .number).monospacedDigit().foregroundStyle(Color.strong)
-                                    if asking > 0 {
-                                        Text("\(asking) asking").monospacedDigit()
-                                            .foregroundStyle(Color.attention)
-                                            .padding(.leading, 3)
-                                    }
                                 }
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(open ? Color.strong : .quiet)
@@ -249,7 +242,7 @@ private struct TaskRow: View {
                         .font(nested ? .subheadline.weight(.medium) : .callout.weight(.semibold))
                         .foregroundStyle(Color.strong)
                         .lineLimit(1)
-                    if nested || item.spoken || item.beside, workspace.waits(item) {
+                    if nested || item.spoken, workspace.waits(item) {
                         Circle().fill(Color.attention).frame(width: 7, height: 7)
                             .accessibilityLabel("Needs you")
                     }

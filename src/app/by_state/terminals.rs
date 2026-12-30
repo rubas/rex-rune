@@ -10,7 +10,7 @@
 use super::{
     activity::{
         PaneProgram, TabActivity, default_title, naming_block, own_name, tab_activity, tab_facts,
-        tab_word, works_on,
+        tab_word,
     },
     workspace::Workspace,
 };
@@ -179,8 +179,7 @@ impl Section {
     /// Trouble, a question or an unseen bell needs the person, a paused or failed progress bar
     /// says so, and one that stopped running less than [`RUNNING_HOLD`] ago (`held`) stays
     /// in Running. A terminal whose activity isn't shown (muted, or Activity in tabs off) is
-    /// Ready, whatever its programs do. A question that an agent asks beside its work waits in
-    /// Running until the work is over.
+    /// Ready, whatever its programs do.
     pub fn of(terminal: &Terminal, held: bool) -> Self {
         use TerminalProgress::{Error, Paused};
         if terminal.tools {
@@ -190,13 +189,6 @@ impl Section {
             return Self::Ready;
         }
         match terminal.state {
-            State::NeedsYou(_)
-                if terminal.works
-                    && !terminal.bell
-                    && !matches!(terminal.progress, Some(Error(_))) =>
-            {
-                Self::Running
-            }
             State::NeedsYou(_) | State::Error => Self::NeedsYou,
             _ if terminal.bell || matches!(terminal.progress, Some(Error(_))) => Self::NeedsYou,
             _ if matches!(terminal.progress, Some(Paused(_))) => Self::Ready,
@@ -234,8 +226,6 @@ pub struct Terminal {
     pub progress: Option<TerminalProgress>,
     /// Its programs run ([`running`]).
     pub running: bool,
-    /// Its agent goes on working beside the question it asks ([`works_on`]).
-    pub works: bool,
     /// Its bell rang while it was out of sight.
     pub bell: bool,
     /// It shows its activity: Activity in tabs is on and it isn't muted.
@@ -271,18 +261,13 @@ impl Terminal {
     }
 
     pub fn show_snooze_clock(&self) -> bool {
-        (self.section == Section::Ready || self.stuck()) && self.facts.opener.is_none()
+        (self.section == Section::Ready || self.waiting()) && self.facts.opener.is_none()
     }
 
     /// Its agent asks the person something: a question, a permission or a sign-in. Trouble, a
     /// bell or a failed progress bar wait for no answer, and a snoozed question for none yet.
     pub fn waiting(&self) -> bool {
         self.shown && self.wake.is_none() && matches!(self.state, State::NeedsYou(_))
-    }
-
-    /// It asks, and nothing goes on until the person answers.
-    pub fn stuck(&self) -> bool {
-        self.waiting() && !self.works
     }
 
     /// Another agent opened it, so it stays with that agent.
@@ -302,8 +287,7 @@ pub fn age(terminal: &Terminal, now: Instant) -> Duration {
     terminal.age.map_or(Duration::MAX, |a| a.elapsed(now))
 }
 
-/// The age of the oldest question in each family that keeps an agent from working, at the index
-/// of its root.
+/// The age of the oldest question in each family, at the index of its root.
 pub fn asked<'a>(
     rows: impl ExactSizeIterator<Item = &'a Listed>,
     roots: &[usize],
@@ -311,7 +295,7 @@ pub fn asked<'a>(
 ) -> Vec<Option<Duration>> {
     let mut asked = vec![None; rows.len()];
     for (l, &root) in rows.zip(roots) {
-        if l.terminal.stuck() {
+        if l.terminal.waiting() {
             let age = age(&l.terminal, now);
             asked[root] = Some(asked[root].map_or(age, |other| age.max(other)));
         }
@@ -461,7 +445,6 @@ impl Workspace {
                         .then(|| self.tab_clock(index, &session.session_id, id, state.timed(), now))
                         .flatten(),
                     running: running(&activity),
-                    works: matches!(state, State::NeedsYou(_)) && works_on(model, window),
                     message: activity.msg.filter(|_| shown),
                     progress: activity.progress,
                     bell,
