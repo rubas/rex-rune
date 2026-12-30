@@ -110,13 +110,10 @@ final class Workspace {
     var wide = false {
         didSet {
             guard wide != oldValue else { return }
-            arrive()
+            if wide { arrive() }
             full = selection != nil
         }
     }
-    /// The servers whose tasks still load. The first question among them opens by itself. A later
-    /// one never takes the list from under his thumb.
-    var arriving: Set<UUID> = []
     /// Whether the terminal on the screen still has the lines of its last size.
     private var resizing = false
     static let changed = "The question changed, so we didn’t send your answer."
@@ -233,7 +230,6 @@ final class Workspace {
         lines.removeValue(forKey: server.id)?.stop()
         for (id, entry) in uploads where entry.server == server.id { endUpload(id, done: false) }
         status[server.id] = nil
-        arriving.remove(server.id)
         defaults.set(try? JSONEncoder().encode(servers), forKey: "servers")
     }
 
@@ -350,7 +346,6 @@ final class Workspace {
                 line.stop()
                 status[id] = terminals.contains { $0.server == id } ? .reconnecting : .connecting
             }
-            if line.link == nil { arriving.insert(id) }
             line.wake()
         }
         paths = paths ?? Task { [weak self] in
@@ -400,13 +395,9 @@ final class Workspace {
         case .lost: lost(server.id)
         case .failed(let count):
             // He sees that it takes longer. We go on trying.
-            if count >= 3 {
-                status[server.id] = .offline
-                arriving.remove(server.id)
-            }
+            if count >= 3 { status[server.id] = .offline }
         case .refused(let reason):
             lost(server.id)
-            arriving.remove(server.id)
             status[server.id] = reason == .wrongHost ? .wrongHost : .refused
         }
     }
@@ -450,7 +441,6 @@ final class Workspace {
             let selectedServerChanged = composer.capability(online ? epoch : nil, for: server.id)
             guard online else {
                 status[server.id] = .offline
-                arriving.remove(server.id)
                 known[server.id] = nil
                 awaiting.insert(server.id)
                 if selected?.server == server.id { retire() }
@@ -497,8 +487,7 @@ final class Workspace {
             }
             sendAgain(on: server.id)
             if openStartedTask() { return }
-            if wide || !arriving.isEmpty { arrive() }
-            if complete { arriving.remove(server.id) }
+            if wide { arrive() }
             guard let previous, previous.server == server.id else { return }
             if selected == nil {
                 selection = nil
@@ -621,8 +610,9 @@ final class Workspace {
         full = true
     }
 
-    /// Goes to the first question that keeps an agent from working, unless he already chose a task.
-    func arrive() {
+    /// Beside the list, shows the first question that keeps an agent from working, unless he already
+    /// chose a task. The folded phone stays on the list until he picks one.
+    private func arrive() {
         if selection == nil, let first = asking.first(where: isStuck) { open(first) }
     }
 
