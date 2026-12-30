@@ -508,6 +508,132 @@ struct WorkspaceTests {
         #expect(!workspace.reaches(item))
     }
 
+    /// A task with a subtask, and one of its own, on a bridge that can close them.
+    private func closable(_ host: Server, api: Int = 6) -> (workspace: Workspace, tasks: [Entry]) {
+        let workspace = Workspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let tasks = [task("a", .running), task("sub", parent: "a"), task("b")]
+        workspace.handle(.inventory(online: true, tasks: tasks, api: api), from: host)
+        return (workspace, tasks)
+    }
+
+    private func titles(_ workspace: Workspace) -> [String] { workspace.terminals.map(\.title) }
+
+    @Test func aClosedTaskGoesWithItsSubtasksAndComesBack() throws {
+        let host = server()
+        let (workspace, tasks) = closable(host)
+        workspace.open(workspace.terminals[1])
+        workspace.close(workspace.terminals[0])
+        #expect(titles(workspace) == ["b"] && workspace.closed?.title == "a")
+        #expect(workspace.selection == nil && !workspace.full, "back to the list")
+        let ticket = try #require(workspace.undo)
+        let line = try #require(workspace.closings[ticket]?.request?.line)
+        let sent = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
+        #expect(sent.keys.sorted() == ["ids", "op", "ticket"] && sent["ids"] as? [String] == ["a", "sub"])
+        // The list from just before the close.
+        workspace.handle(.inventory(online: true, tasks: tasks, api: 6), from: host)
+        #expect(titles(workspace) == ["b"])
+        workspace.handle(.closing(ticket, undone: false, done: true), from: host)
+        workspace.handle(.inventory(online: true, tasks: [tasks[2]], api: 6), from: host)
+
+        workspace.takeBack()
+        #expect(titles(workspace) == ["a", "sub", "b"] && workspace.closed == nil)
+        #expect(workspace.closings[ticket]?.request?.op == .reopen)
+        workspace.handle(.inventory(online: true, tasks: [tasks[2]], api: 6), from: host)
+        #expect(titles(workspace) == ["a", "sub", "b"], "the server doesn't have it yet")
+        workspace.handle(.closing(ticket, undone: true, done: true), from: host)
+        workspace.handle(.inventory(online: true, tasks: tasks, api: 6), from: host)
+        #expect(workspace.closings.isEmpty && workspace.error == nil)
+        workspace.handle(.inventory(online: true, tasks: [tasks[2]], api: 6), from: host)
+        #expect(titles(workspace) == ["b"], "closed on the desktop later")
+    }
+
+    @Test func aSubtaskClosesAloneAndANewerCloseTakesTheBar() throws {
+        let host = server()
+        let (workspace, tasks) = closable(host)
+        workspace.close(workspace.terminals[1])
+        let first = try #require(workspace.undo)
+        #expect(titles(workspace) == ["a", "b"])
+        workspace.close(workspace.terminals[1])
+        #expect(titles(workspace) == ["a"] && workspace.closed?.title == "b")
+        for ticket in workspace.closings.keys { workspace.handle(.closing(ticket, undone: false, done: true), from: host) }
+        workspace.expire(first)
+        #expect(workspace.closed?.title == "b")
+        workspace.handle(.inventory(online: true, tasks: [tasks[0]], api: 6), from: host)
+        workspace.takeBack()
+        #expect(titles(workspace) == ["a", "b"])
+    }
+
+    @Test func aFailedCloseOrUndoSaysSo() throws {
+        let host = server()
+        let (workspace, tasks) = closable(host)
+        workspace.close(workspace.terminals[0])
+        workspace.handle(.closing(try #require(workspace.undo), undone: false, done: false), from: host)
+        #expect(titles(workspace) == ["a", "sub", "b"] && workspace.closed == nil)
+        #expect(workspace.error == "We couldn’t close “a”")
+
+        workspace.error = nil
+        workspace.close(workspace.terminals[0])
+        let ticket = try #require(workspace.undo)
+        workspace.handle(.closing(ticket, undone: false, done: true), from: host)
+        workspace.handle(.inventory(online: true, tasks: [tasks[2]], api: 6), from: host)
+        workspace.takeBack()
+        workspace.handle(.closing(ticket, undone: true, done: false), from: host)
+        #expect(titles(workspace) == ["b"] && workspace.error == "We couldn’t reopen “a”")
+
+        workspace.error = nil
+        workspace.close(workspace.terminals[0])
+        workspace.handle(.closing(try #require(workspace.undo), undone: false, done: true), from: host)
+        workspace.expire(try #require(workspace.undo))
+        #expect(workspace.closed == nil && workspace.error == nil)
+    }
+
+    @Test func aCloseWaitsForTheNextConnection() throws {
+        let host = server()
+        let (workspace, tasks) = closable(host)
+        workspace.hear(.lost, from: host)
+        workspace.close(workspace.terminals[0])
+        #expect(titles(workspace) == ["b"])
+        workspace.takeBack()
+        #expect(titles(workspace) == ["a", "sub", "b"] && workspace.closings.isEmpty, "it never went out")
+
+        workspace.close(workspace.terminals[0])
+        let ticket = try #require(workspace.undo)
+        workspace.hear(.opened, from: host)
+        workspace.handle(.inventory(online: true, tasks: [tasks[0]], complete: false, api: 6), from: host)
+        #expect(workspace.closings[ticket]?.sent == false)
+        workspace.handle(.inventory(online: true, tasks: tasks, api: 6), from: host)
+        #expect(workspace.closings[ticket]?.sent == true && titles(workspace) == ["b"])
+        // Nobody knows if it got there, so the undo has to go there too.
+        workspace.hear(.lost, from: host)
+        workspace.takeBack()
+        #expect(workspace.closings[ticket]?.waits == true)
+        workspace.hear(.opened, from: host)
+        workspace.handle(.inventory(online: true, tasks: [tasks[2]], api: 6), from: host)
+        #expect(workspace.closings[ticket]?.waits == false && titles(workspace) == ["a", "sub", "b"])
+
+        workspace.close(workspace.terminals[2])
+        workspace.hear(.lost, from: host)
+        workspace.expire(try #require(workspace.undo))
+        #expect(titles(workspace) == ["a", "sub", "b"] && workspace.error == "We couldn’t close “b”")
+    }
+
+    @Test func anOlderBridgeOffersNoClose() {
+        let (workspace, _) = closable(server(), api: 5)
+        #expect(!workspace.closes(workspace.terminals[0]))
+        workspace.close(workspace.terminals[0])
+        #expect(titles(workspace) == ["a", "sub", "b"])
+    }
+
+    @Test func theSampleClosesAndUndoes() throws {
+        let workspace = makeWorkspace()
+        workspace.loadSample()
+        let all = workspace.terminals
+        workspace.close(try #require(all.first { $0.id == "search" }))
+        #expect(workspace.terminals.count == all.count - 3)
+        workspace.takeBack()
+        #expect(workspace.terminals == all)
+    }
+
     @Test func removeOfflineServer() {
         let workspace = makeWorkspace()
         let host = server()

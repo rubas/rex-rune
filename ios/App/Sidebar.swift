@@ -10,6 +10,9 @@ struct Sidebar: View {
     var body: some View {
         ScrollViewReader { scroll in
             list.safeAreaInset(edge: .bottom, spacing: 0) {
+                if let closed = workspace.closed { ClosedBar(workspace: workspace, item: closed) }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if workspace.query.isEmpty {
                     VStack(spacing: 0) {
                         RecordButton(recording: false, side: 84) {
@@ -299,6 +302,10 @@ private struct TaskRow: View {
         .modifier(PlainRow())
         .contextMenu { TaskActions(workspace: workspace, item: item) }
         .swipeActions(edge: .trailing) {
+            if workspace.closes(item) {
+                Button("Close", systemImage: "xmark") { withAnimation { workspace.close(item) } }
+                    .tint(.red)
+            }
             if workspace.snoozes[item.id] == nil {
                 Button("Snooze", systemImage: "clock") { workspace.snooze(item) }
                     .tint(.indigo)
@@ -321,6 +328,28 @@ private struct TaskRow: View {
         case ..<86400: return "\(seconds / 3600)h"
         default: return "\(seconds / 86400)d"
         }
+    }
+}
+
+/// He can take back what he closed.
+private struct ClosedBar: View {
+    let workspace: Workspace
+    let item: Terminal
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("Closed “\(item.title)”").lineLimit(1).foregroundStyle(Color.strong)
+            Spacer(minLength: 0)
+            Button("Undo") { withAnimation { workspace.takeBack() } }
+                .fontWeight(.semibold)
+                .foregroundStyle(Color.action)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .font(.subheadline)
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .background(Color.raised, in: .rect(cornerRadius: 12))
+        .padding(.horizontal, 8)
     }
 }
 
@@ -356,6 +385,9 @@ struct TaskActions: View {
             Button("Wake", systemImage: "sunrise") { workspace.snoozes[item.id] = nil }
         } else {
             Button("Snooze for an hour", systemImage: "clock") { workspace.snooze(item) }
+        }
+        if workspace.closes(item) {
+            Button("Close", systemImage: "xmark", role: .destructive) { withAnimation { workspace.close(item) } }
         }
     }
 }

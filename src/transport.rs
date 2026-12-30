@@ -696,6 +696,19 @@ pub async fn discovery_from_socket(socket: Socket, name: &str) -> Result<Client>
     .await
 }
 
+/// The client of [`discovery_from_socket`] again, by the token from its welcome.
+pub async fn resume_from_socket(socket: Socket, name: &str, token: &str) -> Result<Client> {
+    connect(
+        socket,
+        Some(token),
+        name,
+        &crate::settings::hostname(),
+        rexrs::ClientKind::Other,
+        API_REVISION,
+    )
+    .await
+}
+
 async fn connect(
     socket: Socket,
     reconnect: Option<&str>,

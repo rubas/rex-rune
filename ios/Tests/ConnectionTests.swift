@@ -48,6 +48,18 @@ struct ConnectionTests {
         #expect(try take(nil, ["d": "D"], order: "null") == ["D"], "an older bridge sends all of them")
     }
 
+    @Test func theBridgeAnswersACloseAndItsUndo() throws {
+        let ticket = UUID()
+        for (word, undone) in [("closed", false), ("reopened", true)] {
+            var copy = Copy()
+            let line = Data("{\"\(word)\":true,\"ticket\":\"\(ticket)\"}".utf8)
+            guard case .closing(ticket, undone, true) = try copy.take(line).event else {
+                Issue.record("\(word)")
+                continue
+            }
+        }
+    }
+
     @Test func theNextConnectionBringsOnlyWhatChanged() throws {
         func take(_ copy: inout Copy, _ n: String, _ tasks: [(String, String)], order: String) throws -> [String] {
             let list = tasks.map {

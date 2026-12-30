@@ -52,7 +52,17 @@ enum Group: String, CaseIterable {
 final class Workspace {
     let composer: TaskDraft
     private var opening: (server: UUID, reply: LaunchResult)?
-    var terminals: [Terminal] = []
+    var terminals: [Terminal] {
+        closings.isEmpty ? listed : listed.filter { item in
+            !closings.values.contains { !$0.undone && $0.ids.contains(item.id) }
+        }
+    }
+    /// The same with what he just closed.
+    var listed: [Terminal] = []
+    /// What he closed in the last minute, by the ticket of its request.
+    var closings: [UUID: Closing] = [:]
+    /// The close that he can take back.
+    var undo: UUID?
     var selection: Terminal.ID? {
         didSet {
             if selection != oldValue {
@@ -118,7 +128,7 @@ final class Workspace {
     static let changed = "The question changed, so we didn’t send your answer."
     /// The questions he answered here, and whether the agent had long enough to take the answer.
     private var answered: [Asked: Bool] = [:]
-    private var api: [UUID: Int] = [:]
+    private(set) var api: [UUID: Int] = [:]
     @ObservationIgnored private var reads: [UUID: Read] = [:]
     var expanded: Set<String> = []
     var drafts: [String: String] = [:]
@@ -134,12 +144,12 @@ final class Workspace {
     /// The replies that go out once the bridge knows their terminals.
     @ObservationIgnored private var unsent: Set<Terminal.ID> = []
     /// The terminals that the bridges found on their connections, and whether that's all of them.
-    @ObservationIgnored private var known: [UUID: (ids: Set<Terminal.ID>, complete: Bool)] = [:]
+    @ObservationIgnored private(set) var known: [UUID: (ids: Set<Terminal.ID>, complete: Bool)] = [:]
     /// Whether the picture is from an earlier connection. The next one can use its numbers again.
     private(set) var stale = false
     /// Whether an agent had the terminal in that picture.
     @ObservationIgnored private var staleAgent = false
-    @ObservationIgnored private var lines: [UUID: Line] = [:]
+    @ObservationIgnored private(set) var lines: [UUID: Line] = [:]
     @ObservationIgnored private var uploads: [UUID: (server: UUID, upload: Upload, done: CheckedContinuation<Bool, Never>)] = [:]
     /// The replies whose photos and voice notes are still on their way.
     @ObservationIgnored private var uploading: Set<UUID> = []
@@ -225,7 +235,8 @@ final class Workspace {
         attached = attached.filter { !$0.key.hasPrefix(prefix) }
         expanded = expanded.filter { !$0.hasPrefix(prefix) }
         pending = pending.filter { !$0.key.hasPrefix(prefix) }
-        terminals.removeAll { $0.server == server.id }
+        for (ticket, closing) in closings where closing.task.server == server.id { forget(ticket) }
+        listed.removeAll { $0.server == server.id }
         lines.removeValue(forKey: server.id)?.stop()
         for (id, entry) in uploads where entry.server == server.id { endUpload(id, done: false) }
         status[server.id] = nil
@@ -269,6 +280,7 @@ final class Workspace {
         known[server] = nil
         if selected?.server == server { retire() }
         if status[server]?.isDown != true, status[server] != .connecting { status[server] = .reconnecting }
+        for (ticket, closing) in closings where closing.task.server == server { closings[ticket]?.waits = true }
         // A bridge without tickets could type them twice.
         for (id, request) in pending where id.hasPrefix(server.uuidString) {
             if request.ticket != nil {
@@ -463,7 +475,7 @@ final class Workspace {
             }
             // An agent that a message woke, and that waits again without news, still has its result.
             for index in list.indices where version >= 5 && list[index].state != .ready {
-                if let last = terminals.first(where: { $0.id == list[index].id }), isUnread(last) {
+                if let last = listed.first(where: { $0.id == list[index].id }), isUnread(last) {
                     list[index].result = last.result
                 }
             }
@@ -471,20 +483,22 @@ final class Workspace {
             known[server.id] = (ids, complete)
             // After a lost connection the bridge finds the tasks again one by one.
             if !complete {
-                list += terminals.filter { $0.server == server.id && !ids.contains($0.id) }
+                list += listed.filter { $0.server == server.id && !ids.contains($0.id) }
             }
+            keepClosed(in: &list, from: server.id, listing: ids)
             if starting != nil, server == dropServer,
                list.contains(where: { $0.spoken && !heard.contains($0.id) }) { starting = nil }
             // Each server keeps its place, or the list would change its order with every update.
             let later = servers.drop { $0.id != server.id }.dropFirst().map(\.id)
-            terminals.removeAll { $0.server == server.id }
-            terminals.insert(contentsOf: list, at: terminals.firstIndex { $0.server.map(later.contains) == true }
-                             ?? terminals.endIndex)
+            listed.removeAll { $0.server == server.id }
+            listed.insert(contentsOf: list, at: listed.firstIndex { $0.server.map(later.contains) == true }
+                          ?? listed.endIndex)
             wake()
             if complete, version >= 5, met.insert(server.id.uuidString).inserted {
                 for item in list { if let result = item.result, !result.isEmpty { seen[item.id] = result } }
             }
             sendAgain(on: server.id)
+            sendClosings(on: server.id)
             if openStartedTask() { return }
             if wide { arrive() }
             guard let previous, previous.server == server.id else { return }
@@ -518,6 +532,7 @@ final class Workspace {
                 uploads[id]?.upload.got(file, size).forEach { lines[server.id]?.link?.send($0) }
                 if uploads[id]?.upload.isDone == true { endUpload(id, done: true) }
             }
+        case .closing(let ticket, let undone, let done): hear(ticket, undone: undone, done: done)
         case .dropped, .pong: break
         case .paused:
             if selected?.server == server.id { retire() }
@@ -1008,7 +1023,7 @@ final class Workspace {
         })
     }
 
-    private var families: [Family] {
+    var families: [Family] {
         let lineages = lineages
         let members = Dictionary(grouping: terminals) { lineages[$0.id]?.last ?? $0.id }
         return terminals.compactMap { item in

@@ -34,6 +34,16 @@ Running, Watching, Idle and Snoozed sit at the bottom as counters that open
 with a tap. Snooze lasts an hour. If the agent asks a new question in that
 time, the task wakes up. The question you snoozed doesn't wake it.
 
+Swipe a task left or pick Close in its menu to end it immediately without
+asking, even while the agent is working. Its subtasks close too. Closing one
+leaves the rest alone. A bottom bar offers Undo for 60 seconds while the
+server keeps the programs running. Undo restores the task and its subtasks,
+even if you lose connection and reconnect in time. Closing another task
+replaces the bar, so you can't undo the earlier one from the phone. If the
+server stays unreachable for a minute, the task returns with a message. Close
+appears once the server's `rex-rune-mobile` helper is updated, but on a Rex
+server below API 33 the task isn't closed and returns with the same message.
+
 You read a question in the terminal. Its choices sit in one row of buttons
 under the terminal. Each button shows a number and the first words of the
 choice. If the question's text has scrolled off the screen, it appears above
