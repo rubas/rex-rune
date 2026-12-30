@@ -331,9 +331,10 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 
 Rust 1.99+, Zig 0.17.x and the platform libraries are required. Mise
 recipes, macOS builds, private-server acceptance scripts and vendored
-patches are in [Building and development](docs/building.md). The code layout,
-conventions and platform boundary rules are in [AGENTS.md](AGENTS.md). How we
-build our packages is in [Our releases](docs/releases.md).
+patches are in [Building and development](docs/building.md). The modules are in
+[Code layout](docs/code-layout.md), and the conventions and platform boundary
+rules in [AGENTS.md](AGENTS.md). How we build our packages is in
+[Our releases](docs/releases.md).
 
 The Rune toolkit is pinned to `b6370e54e9d383dc86559bfcff6ac5f9dedf7acf`.
 The [vendoring notes](vendor/rune/README.md) cover the presentation override,
