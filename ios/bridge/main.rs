@@ -1,6 +1,7 @@
 //! SSH forced command. One local connection for discovery and Ghostty frames.
 //! No shell, listener, URL from the phone, implicit session creation or focus change. Only the
 //! terminal that the phone shows takes its size, and gets its own back.
+mod close;
 mod drop;
 mod fit;
 mod note;
@@ -10,6 +11,7 @@ mod screen;
 mod sync;
 mod upload;
 use anyhow::{Context, Result, ensure};
+use close::{Closes, Pane};
 use fit::Fit;
 use note::Files;
 use phone::{Heard, Phone};
@@ -94,6 +96,16 @@ enum Request {
     Key {
         target: Target,
         key: String,
+    },
+    /// A task, and the subtasks that he saw under it.
+    Close {
+        ids: Vec<String>,
+        /// The same when the phone sends it again.
+        ticket: String,
+    },
+    /// Takes the close with this ticket back.
+    Reopen {
+        ticket: String,
     },
     /// Whether we are still there.
     Ping,
@@ -553,7 +565,13 @@ fn serve(
         let _ = read_requests(tx, hears);
     });
     let tickets = dirs::state().join("tickets");
+    let closes = Closes {
+        endpoint,
+        runtime,
+        folder: dirs::runtime().join("closed"),
+    };
     phone::clean(&tickets);
+    phone::clean(&closes.folder);
     phone::clean(&upload::folder());
     let mut showing: Option<String> = None;
     let mut displayed: Option<(Target, Arc<Frame>)> = None;
@@ -612,7 +630,7 @@ fn serve(
             && told.as_ref() != Some(list)
         {
             let now = Instant::now();
-            let mut message = json!({"api":5, "online":list.online, "complete":list.complete,
+            let mut message = json!({"api":6, "online":list.online, "complete":list.complete,
                 "projects":list.projects, "drops":drop::config().exists()});
             match pace.wait(Kind::List, now) {
                 // Until we know them all, the phone keeps the tasks from its last connection. It
@@ -856,6 +874,37 @@ fn serve(
                     json!({"accepted":accepted,"id":id})
                 });
                 emit(reply?)?;
+            }
+            Request::Close { ids, ticket } => {
+                let done = phone::once(&tickets, Some(&ticket), "", || {
+                    let find = |id: &str| {
+                        let entry = entries.iter().find(|e| e.id == id)?;
+                        Some(Pane {
+                            session: entry.session.clone(),
+                            block: entry.id.clone(),
+                        })
+                    };
+                    let panes = close::panes(&ids, find);
+                    json!({"accepted":panes.is_some_and(|panes| closes.close(&ticket, panes))})
+                })?["accepted"]
+                    == true;
+                if !done {
+                    // It may have closed some of them, also on a connection that ended meanwhile.
+                    closes.reopen(&ticket);
+                }
+                emit(json!({"closed":done,"ticket":ticket}))?;
+            }
+            Request::Reopen { ticket } => {
+                // A close that never came here can't come later either.
+                let closed = phone::once(
+                    &tickets,
+                    Some(&ticket),
+                    "",
+                    || json!({"accepted":false}),
+                )?["accepted"]
+                    == true;
+                let done = closes.reopen(&ticket) || !closed && !closes.began(&ticket);
+                emit(json!({"reopened":done,"ticket":ticket}))?;
             }
             Request::Key { target, key } => {
                 ensure!(

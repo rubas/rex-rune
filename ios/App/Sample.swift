@@ -46,7 +46,7 @@ extension Workspace {
                      question: question, watching: watching, since: .now.addingTimeInterval(-60 * minutes),
                      agent: true, voice: true, result: state == .ready ? "\(minutes)" : nil, spoken: spoken)
         }
-        terminals = [
+        listed = [
             row("search", "Atlas", "Improve project search", "Show exact matches before recent projects", .running, ago: 12),
             row("typos", "Atlas", "Test typo matching", "Find a project with a missing letter", .running, parent: "search", ago: 9),
             row("recent", "Atlas", "Check recent results", "Keep the order of recent projects", parent: "search", ago: 3),
