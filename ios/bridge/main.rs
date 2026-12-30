@@ -594,17 +594,14 @@ fn serve(
                 Some(Duration::ZERO) => {
                     if let Some(n) = pace.next() {
                         let next = sync::tags(&list.tasks);
-                        let ids = |list: &List| {
-                            let ids = list.tasks.iter().map(|task| task.id.clone());
-                            ids.collect::<Vec<_>>()
-                        };
+                        let ids = || list.tasks.iter().map(|task| &task.id);
                         let same = match &told {
-                            Some(told) => ids(told) == ids(list),
+                            Some(told) => told.tasks.iter().map(|task| &task.id).eq(ids()),
                             None => tags == next,
                         };
                         message["n"] = json!(n);
                         message["tasks"] = json!(sync::tasks(&tags, &list.tasks, &next));
-                        message["order"] = json!((!same).then(|| ids(list)));
+                        message["order"] = json!((!same).then(|| ids().collect::<Vec<_>>()));
                         tags = next;
                     } else {
                         message["tasks"] = json!(list.tasks);

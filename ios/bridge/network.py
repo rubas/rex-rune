@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections import Counter, deque
+from collections import deque
 
 # Nothing stays behind, also not the compiled imports.
 sys.dont_write_bytecode = True
@@ -236,20 +236,17 @@ class Protocol:
     def __init__(self, write, last=None):
         self.write = write
         self.copy = Copy(last and last.copy)
-        # What the bridge sent of each kind.
-        self.bytes = Counter()
-        self.tasks, self.complete = 0, False
+        self.tasks, self.complete, self.list_bytes = 0, False, 0
         self.target, self.screen = None, ""
         self.waits = False
 
     def receive(self, line):
         """Takes one message and says what is new, "tasks" or "screen"."""
-        message = json.loads(line)
-        self.bytes["tasks" if "tasks" in message else "screen" if "rows" in message else "other"] += len(line)
-        message = self.copy.whole(message)
+        message = self.copy.whole(json.loads(line))
         if "n" in message:
             self.write(dict(op="took", n=message["n"]))
         if "tasks" in message:
+            self.list_bytes += len(line)
             self.tasks = len(message["tasks"])
             self.complete = message["online"] and message["complete"]
             return "tasks"
@@ -557,7 +554,7 @@ def measure(binary, profile):
                     raise RuntimeError("The next connection brought no list or no frame")
                 after = dict(again_list=round(back - again.started, 3),
                              again_frame=round(seen_again - again.started, 3),
-                             list_bytes=phone.protocol.bytes["tasks"], again_bytes=again.protocol.bytes["tasks"])
+                             again_bytes=again.protocol.list_bytes)
             return dict(
                 first_list=round(first - phone.started, 3),
                 complete_list=round(whole - phone.started, 3), first_frame=round(start - asked, 3),

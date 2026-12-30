@@ -155,7 +155,8 @@ struct RootView: View {
                         } actions: {
                             Button("Add server") { workspace.showsServers = true }
                         }
-                    } else if workspace.status.values.contains(where: { $0 == .connecting || $0 == .reconnecting }) {
+                    } else if !workspace.arriving.isEmpty
+                                || workspace.status.values.contains(where: { $0 == .connecting || $0 == .reconnecting }) {
                         ProgressView("Connecting")
                     } else {
                         ContentUnavailableView {

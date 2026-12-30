@@ -303,8 +303,11 @@ final class Workspace {
             for server in new {
                 let command = Self.command(for: server)
                 lines[server.id] = Line { copy in
-                    try await Connection.connect(to: server, identity: key,
-                                                 command: [command, copy.tags].joined(separator: " "), copy: copy)
+                    // Without tags we can't say what we have, so the bridge starts from nothing.
+                    let tags = copy.tags
+                    return try await Connection.connect(to: server, identity: key,
+                                                        command: [command, tags].joined(separator: " "),
+                                                        copy: tags.isEmpty ? Copy() : copy)
                 } tell: { [weak self] in self?.hear($0, from: server) }
             }
         }
