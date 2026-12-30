@@ -77,6 +77,7 @@ impl<'a> ResultsRead<'a> {
         let complete = model.connected
             && !model.activity_reading
             && !model.activity_incomplete
+            && !model.names_reading
             && (model.sessions.iter()).all(|s| model.views.contains_key(&s.session_id));
         let windows = || model.views.values().flat_map(|view| &view.windows);
         if complete && !self.known {
