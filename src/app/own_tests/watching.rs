@@ -1,6 +1,6 @@
 //! What works or waits folds away, and what holds something for the person stays in sight.
 use super::*;
-use crate::app::tests::pane_verb_tests::{Camera, studio};
+use crate::app::tests::pane_verb_tests::{Camera, rect, studio};
 use rex_rune::settings::interface::SidebarMode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -28,7 +28,7 @@ fn left(rest: &str) -> BlockEvent {
     BlockEvent::StatusChanged { id, record }
 }
 
-fn status_from(state: ProgramState, owner: u64) -> BlockEvent {
+pub(super) fn status_from(state: ProgramState, owner: u64) -> BlockEvent {
     let BlockEvent::StatusChanged { id, mut record } = status(state, None) else {
         unreachable!()
     };
@@ -55,9 +55,10 @@ fn section_now(ws: &Workspace, session: &str, i: usize) -> Section {
 fn nothing_that_needs_the_person_hides_in_a_folded_section() {
     let tabs: Vec<_> = SESSIONS.iter().flat_map(|s| [(*s, 0), (*s, 1)]).collect();
     let mut rng = Rng(0x7a3c_19d5_e204_6b8f);
-    let mut met = [0usize; 5];
+    let mut met = [0usize; 7];
     for run in 0..200 {
         let (mut ws, _rx) = fixture();
+        ws.settings.idle_open = false;
         ws.set_tab_position(TabPosition::ByState);
         // What each agent does: works or asks, or what it left after its last turn.
         #[derive(Clone, Copy, PartialEq)]
@@ -121,8 +122,8 @@ fn nothing_that_needs_the_person_hides_in_a_folded_section() {
                 let expected = match does[n] {
                     Does::Asks => Section::NeedsYou,
                     Does::Works => Section::Running,
-                    Does::Left(None) => Section::Ready,
                     Does::Left(_) if unread[n] || n == front && read_here => Section::Ready,
+                    Does::Left(None) => Section::Idle,
                     Does::Left(Some(activity::Left::Working)) => Section::Running,
                     Does::Left(Some(activity::Left::Watching)) => Section::Watching,
                 };
@@ -132,13 +133,13 @@ fn nothing_that_needs_the_person_hides_in_a_folded_section() {
                 let listed = shown.iter().any(|r| {
                     r.host == ws.hosts[0].id && r.session == session && r.window == window
                 });
-                let folds = matches!(expected, Section::Running | Section::Watching);
+                let folds = !matches!(expected, Section::NeedsYou | Section::Ready);
                 assert_eq!(listed, !folds || n == front, "{case}");
-                met[expected as usize % 5] += 1;
+                met[expected as usize] += 1;
             }
         }
     }
-    assert!(met.iter().filter(|n| **n > 0).count() >= 4, "{met:?}");
+    assert!(met.iter().filter(|n| **n > 0).count() == 5, "{met:?}");
 }
 
 #[test]
@@ -358,4 +359,341 @@ fn watching_draw() {
         settle(&mut rt);
         camera.snap(&mut rt, &format!("{name}-open"));
     }
+}
+
+/// An agent that asks while its own subagents work isn't stuck. Its question waits in Running, on
+/// its line while that is folded, and moves to Needs you once the work is over.
+#[test]
+fn a_question_beside_work_waits_in_running() {
+    let blocked = |ws: &mut Workspace, block: &str, kind| {
+        let BlockEvent::StatusChanged { mut record, .. } = status_from(ProgramState::Blocked, 7)
+        else {
+            unreachable!()
+        };
+        record.kind = Some(kind);
+        let id = "rubas.mark".to_owned();
+        report(ws, 0, block, BlockEvent::StatusChanged { id, record });
+    };
+    let ask = |ws: &mut Workspace, block: &str| blocked(ws, block, BlockedKind::Question);
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    look_at(&mut ws, "other", 0);
+    agent(&mut ws, 0, "s-1-0", ProgramState::Working, None);
+    for kind in [BlockedKind::Permission, BlockedKind::Auth] {
+        blocked(&mut ws, "s-1-0", kind);
+        assert_eq!(section_now(&ws, "s", 1), Section::NeedsYou, "{kind:?}");
+    }
+    ask(&mut ws, "s-1-0");
+    agent(&mut ws, 0, "third-0-0", ProgramState::Done, None);
+    ask(&mut ws, "third-0-0");
+    assert_eq!(section_now(&ws, "s", 1), Section::Running);
+    assert_eq!(section_now(&ws, "third", 0), Section::NeedsYou);
+    // Answer Stack goes through both, the stuck one first.
+    let waiting: Vec<_> = (ws.terminals_by_state(Instant::now()).into_iter())
+        .flat_map(|(_, rows)| rows)
+        .filter(|l| l.terminal.waiting())
+        .map(|l| l.terminal.window)
+        .collect();
+    assert_eq!(waiting, [window_id("third", 0), window_id("s", 1)]);
+
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    let line = "terminal-section-asks:running";
+    assert_eq!(element_text(&rt, line), ["1 asking"]);
+    click(&mut rt, "terminal-section-header:running");
+    settle(&mut rt);
+    assert!(!has(&rt, line), "its row says so");
+    let ws = &mut rt.state;
+    agent(ws, 0, "s-1-0", ProgramState::Working, Some("working"));
+    assert_eq!(section_now(ws, "s", 1), Section::NeedsYou, "the turn ended");
+    // One that needs a permission goes nowhere, whatever else it runs.
+    agent(ws, 0, "s-1-0", ProgramState::Blocked, None);
+    assert_eq!(section_now(ws, "s", 1), Section::NeedsYou);
+}
+
+/// A task whose agent is done stands under Running while an agent it started works.
+#[test]
+fn a_task_runs_as_long_as_one_of_its_agents_does() {
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    look_at(&mut ws, "other", 0);
+    report(&mut ws, 0, "s-1-0", fact("opener", "third-0-0", 7));
+    let section = |ws: &Workspace| {
+        let listed = ws.terminals_by_state(Instant::now() + RUNNING_HOLD);
+        let holds = |rows: &[crate::app::terminals::Listed]| {
+            (rows.iter()).any(|l| l.host == 0 && l.terminal.window == window_id("third", 0))
+        };
+        listed.iter().find(|(_, rows)| holds(rows)).unwrap().0
+    };
+    assert_eq!(section(&ws), Section::Idle);
+    report(&mut ws, 0, "s-1-0", status(ProgramState::Working, None));
+    assert_eq!(section(&ws), Section::Running);
+    report(&mut ws, 0, "s-1-0", status(ProgramState::Idle, None));
+    assert_eq!(section(&ws), Section::Idle);
+}
+
+/// What was read stays read after a restart, and what came meanwhile is new.
+#[test]
+fn a_restart_keeps_what_was_read() {
+    let done = |ws: &mut Workspace, block: &str, at: &str, live: bool| {
+        let BlockEvent::StatusChanged { id, mut record } = status_from(ProgramState::Done, 7)
+        else {
+            unreachable!()
+        };
+        record.stamp = Some(at.into());
+        record.live = live;
+        report(ws, 0, block, BlockEvent::StatusChanged { id, record });
+    };
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    look_at(&mut ws, "other", 0);
+    for block in ["s-1-0", "third-0-0"] {
+        agent(&mut ws, 0, block, ProgramState::Working, None);
+        done(&mut ws, block, "10:00", true);
+    }
+    look_at(&mut ws, "s", 1);
+    look_at(&mut ws, "other", 0);
+    let saved = ws.settings.results_read.clone();
+
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    ws.settings.results_read = saved;
+    look_at(&mut ws, "other", 0);
+    done(&mut ws, "s-1-0", "10:00", false);
+    done(&mut ws, "third-0-0", "10:00", false);
+    done(&mut ws, "third-1-0", "11:00", false);
+    assert_eq!(section_now(&ws, "s", 1), Section::Idle, "read");
+    assert_eq!(section_now(&ws, "third", 0), Section::Ready, "unread");
+    assert_eq!(
+        section_now(&ws, "third", 1),
+        Section::Ready,
+        "came meanwhile"
+    );
+    // A whole turn between two looks leaves the state as it was.
+    done(&mut ws, "s-1-0", "12:00", true);
+    assert_eq!(section_now(&ws, "s", 1), Section::Ready, "a newer one");
+    // Each message that wakes an agent that watches ends in a turn without a result.
+    look_at(&mut ws, "s", 1);
+    look_at(&mut ws, "other", 0);
+    report(&mut ws, 0, "s-1-0", left("watching"));
+    done(&mut ws, "s-1-0", "13:00", false);
+    assert_eq!(section_now(&ws, "s", 1), Section::Watching);
+}
+
+/// A morning with many agents: some are stuck on a question, two ask while their subagents work,
+/// a few results are new and most were read long ago. Run individually with REX_TEST_SNAP_DIR.
+#[test]
+fn busy_morning_draw() {
+    let Some(mut camera) = Camera::new() else {
+        return;
+    };
+    let (mut ws, _rx) = busy_morning();
+    ws.settings.idle_open = false;
+    let size = (1024., 1100.);
+    ws.viewport = [size.0, size.1];
+    ws.settings.sidebar_width = 271.;
+    let mut rt = studio(ws, size, Env::new(true, 2.), true);
+    settle(&mut rt);
+    camera.snap(&mut rt, "busy-morning");
+    let [x, y, ..] = rect(&rt, "terminal-name:0:window:busy-7");
+    rt.pointer_move(x + 5., y + 6.);
+    settle(&mut rt);
+    camera.snap(&mut rt, "busy-morning-snooze");
+    rt.pointer_move(700., 500.);
+    rt.update(|s, _| s.settings.running_open = true);
+    settle(&mut rt);
+    camera.snap(&mut rt, "busy-morning-running");
+}
+
+#[derive(Clone, Copy)]
+enum Doing {
+    /// It asked and does nothing until the answer comes.
+    Asks(&'static str),
+    /// It asked, and its subagents go on.
+    AsksAndWorks(&'static str),
+    Works,
+    Watches,
+    /// Its result, and whether the person read it.
+    Done(&'static str, bool),
+}
+
+fn busy_morning() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
+    use Doing::*;
+    let agents: [(&str, u64, Option<usize>, Doing); 24] = [
+        (
+            "Shop: checkout copy",
+            9,
+            None,
+            Asks("Which of the three headlines should go live?"),
+        ),
+        (
+            "Search: faster index",
+            4,
+            None,
+            AsksAndWorks("Can I also move the old index to the new format?"),
+        ),
+        (
+            "Launch: landing page",
+            760,
+            None,
+            Asks("Can the new hero go to staging?"),
+        ),
+        ("Launch: pricing", 700, Some(2), Works),
+        (
+            "Launch: screenshots",
+            720,
+            Some(2),
+            Done("Six screenshots at both sizes.", true),
+        ),
+        (
+            "Mail: spam filter",
+            35,
+            None,
+            Asks("Block the whole domain or only this sender?"),
+        ),
+        (
+            "Phone: pair two devices",
+            6,
+            None,
+            AsksAndWorks("Can you send me the key from your second phone?"),
+        ),
+        (
+            "Desk: compare chairs",
+            62,
+            None,
+            Asks("Should I order the grey one for 240?"),
+        ),
+        (
+            "Docs: rewrite the guide",
+            3,
+            None,
+            Done("The guide is half as long and every example runs.", false),
+        ),
+        (
+            "Backup: weekly restore",
+            18,
+            None,
+            Done("Restored last night's backup in 4 minutes.", false),
+        ),
+        (
+            "Fonts: smaller files",
+            130,
+            None,
+            Done("The page loads 180 KB less.", true),
+        ),
+        (
+            "Calendar: time zones",
+            170,
+            None,
+            Done("Fixed, with a test for the change to summer time.", true),
+        ),
+        (
+            "Invoices: December",
+            200,
+            None,
+            Done("All 14 invoices are booked.", true),
+        ),
+        (
+            "Kitchen: find a lamp",
+            260,
+            None,
+            Done("Three lamps under 150, all in stock.", true),
+        ),
+        ("Crash on wake", 320, None, Done("The fix is merged.", true)),
+        (
+            "Icons: dark mode",
+            400,
+            None,
+            Done("All 32 icons read well on dark.", true),
+        ),
+        (
+            "Trip: train tickets",
+            500,
+            None,
+            Done("Booked for the 12th.", true),
+        ),
+        (
+            "Upgrade the database",
+            640,
+            None,
+            Done("Staging runs on the new version.", true),
+        ),
+        ("API: rate limits", 2, None, Works),
+        ("Tests: flaky login", 14, None, Works),
+        ("Player: subtitles", 22, None, Works),
+        ("Import: old archive", 48, None, Works),
+        ("Sofa: seller chat", 90, None, Watches),
+        ("Parcel: delivery date", 210, None, Watches),
+    ];
+    let (mut ws, rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    ws.settings.hosts[0].label = "laptop".into();
+    let window = |i: usize| format!("window:busy-{i}");
+    let block = |i: usize| format!("busy-{i}-0");
+    let windows: Vec<_> = (agents.iter().enumerate())
+        .map(|(i, (name, ..))| {
+            json!({"window_id":window(i),"label":name,"focused_block_id":block(i),
+                "layers":[{"kind":"tiled","blocks":[
+                    {"block_id":block(i),"creator_name":activity::TERMINAL}]}]})
+        })
+        .collect();
+    let view = json!({"session_id":"busy","revision":1,"active_window_id":window(18),
+        "windows":windows});
+    ws.hosts[1].model.sessions.clear();
+    ws.hosts[1].model.views.clear();
+    let host = ws.hosts[0].id;
+    let m = &mut ws.hosts[0].model;
+    m.sessions = vec![session("busy")];
+    m.views = [("busy".to_owned(), serde_json::from_value(view).unwrap())].into();
+    m.selected = Some("busy".into());
+    m.local_tabs.clear();
+    let now = Instant::now();
+    for (i, (name, minutes, parent, doing)) in agents.into_iter().enumerate() {
+        m.status_read.insert(block(i));
+        m.foreground.insert(block(i), vec![7]);
+        let record = |state, msg: Option<&str>| StatusRecord {
+            state,
+            msg: msg.map(Into::into),
+            owner: Some(7),
+            age: Some(Age {
+                observed: now,
+                initial: Duration::from_secs(minutes * 60),
+                reported: false,
+            }),
+            ..Default::default()
+        };
+        let mut records = std::collections::BTreeMap::new();
+        let mut says = |fact: &str, value: String| {
+            let mut record = record(ProgramState::Idle, None);
+            record.title = Some(value);
+            records.insert(format!("{}/{fact}", activity::FACTS), record);
+        };
+        let project = name.split(':').next().unwrap().to_lowercase();
+        says("model", "opus".into());
+        says("repo", project);
+        if let Some(parent) = parent {
+            says("opener", block(parent));
+        }
+        if matches!(doing, Watches) {
+            says("rest", "watching".into());
+        }
+        let (own, question) = match doing {
+            Asks(question) => (record(ProgramState::Done, None), Some(question)),
+            AsksAndWorks(question) => (record(ProgramState::Working, None), Some(question)),
+            Works | Watches => (record(ProgramState::Working, None), None),
+            Done(result, _) => (record(ProgramState::Done, Some(result)), None),
+        };
+        records.insert(String::new(), own);
+        if let Some(question) = question {
+            let mut asked = record(ProgramState::Blocked, Some(question));
+            asked.kind = Some(BlockedKind::Question);
+            records.insert("rubas.mark".into(), asked);
+        }
+        m.activity.insert(block(i), records);
+        if matches!(doing, Done(_, false)) {
+            ws.unseen_done.insert((host, window(i)));
+        }
+    }
+    ws.track_activity(0);
+    (ws, rx)
 }

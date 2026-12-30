@@ -142,6 +142,8 @@ while read -r line; do
     case $line in
         size) stty size ;;
         links) printf '%s\n' "See https://example.com/a and $HOME/notes.txt or /no/such.txt" ;;
+        works) report "state=working" ;;
+        ends) report "state=clear:id=ask"; report "state=done:msg=$(text 'Shipped')" ;;
         broken) printf '%s\n' "In ($HOME/a" '  /long-' '  name.txt). More' ;;
         *) printf 'got <%s>\n' "$line" ;;
     esac
@@ -185,6 +187,7 @@ def test_agent(binary, sync):
             question = task["question"]
             assert question["choices"] == ["Ship it", "Wait"] and question["why"] == "CI is green.", question
             assert task["voice"] and task["state"] == "waiting" and "." not in task["since"], task
+            assert not task["beside"] and "result" not in task, task
 
             # He answers from the list, with no terminal open.
             for other in (dict(text="Another?"), dict(choices=["Wait", "Ship it"])):
@@ -224,6 +227,9 @@ def test_agent(binary, sync):
                      if run.get("link") == str(home / "a/long-name.txt")]
             assert parts[-2:] == ["/long-", "name.txt"], parts
 
+            send(op="send", target=target, text="works")
+            receive(lambda m: any(t["beside"] and t["state"] == "waiting" and t["works"] for t in m.get("tasks", [])))
+
             audio, photo = b"\0\0\0\x18ftypM4A", b"\xff\xd8\xff"
             files = dict(audio=base64.b64encode(audio).decode(), photos=[base64.b64encode(photo).decode()])
             if sync:
@@ -233,6 +239,8 @@ def test_agent(binary, sync):
             told = receive(lambda m: "Read it." in str(m.get("rows")))
             assert "got <Look>" in str(told["rows"]) and "Photo 1: " in str(told["rows"])
             assert len(list((home / ".cache/tasks/rex-phone").iterdir())) == 2
+            send(op="send", target=target, text="ends")
+            receive(lambda m: any(t["state"] == "ready" and t.get("result") for t in m.get("tasks", [])))
 
             send(op="show", id=None)
             deadline = time.monotonic() + 5

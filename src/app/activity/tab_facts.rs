@@ -87,6 +87,24 @@ fn has_closed(model: &HostModel, block: &str) -> bool {
     views.all(|view| view.is_some_and(|v| !v.windows.iter().flat_map(blocks).any(|b| b == block)))
 }
 
+/// When the server got the question that this tab's row shows.
+pub fn question_stamp(model: &HostModel, window: &session::Window) -> Option<String> {
+    let records = blocks(window).filter_map(|block| model.activity.get(block));
+    deciding(records.flat_map(statuses))
+        .filter(|r| r.state == ProgramState::Blocked)?
+        .stamp
+        .clone()
+}
+
+/// Whether every agent of this tab, which asks something, goes on working meanwhile
+/// ([`asks_beside_work`]).
+pub fn works_on(model: &HostModel, window: &session::Window) -> bool {
+    blocks(window)
+        .filter_map(|block| model.activity.get(block))
+        .filter(|records| statuses(records).any(|r| r.state == ProgramState::Blocked))
+        .all(asks_beside_work)
+}
+
 /// The pane of `window` whose program waits for the person: the pane of the record that
 /// speaks for the tab ([`tab_activity`]), so it is the question the tab's row shows.
 pub fn waiting_block(model: &HostModel, window: &session::Window) -> Option<String> {
