@@ -3481,6 +3481,23 @@ fn pinned_lists_what_needs_him_then_what_stopped_then_what_runs() {
     settle(&mut rt);
     assert!(dot(&rt, index));
 
+    // A pass that couldn't read it doesn't tell either.
+    rt.update(|s, _| {
+        let model = &mut s.hosts[1].model;
+        model.activity_reading = false;
+        model.activity_incomplete = true;
+        model.status_read.remove("other-1-0");
+        s.relist();
+    });
+    settle(&mut rt);
+    assert!(!dot(&rt, index));
+    rt.update(|s, _| {
+        s.hosts[1].model.activity_incomplete = false;
+        s.relist();
+    });
+    settle(&mut rt);
+    assert!(dot(&rt, index));
+
     // A muted tab says nothing.
     rt.update(|s, tx| {
         let target = s.tab_target(1, "other", &window_id("other", 1)).unwrap();
@@ -3489,7 +3506,6 @@ fn pinned_lists_what_needs_him_then_what_stopped_then_what_runs() {
     });
     settle(&mut rt);
     assert!(!dot(&rt, index));
-    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 /// Pinned with a task in each state, at 1024x640 and twice the scale. Run individually with
@@ -3510,7 +3526,6 @@ fn pinned_status_draw() {
     rt.pointer_move(700., 300.);
     settle(&mut rt);
     camera.snap(&mut rt, "pinned-open");
-    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 /// Five pinned tasks, in this order: two that work, a read result, a question and a new result.

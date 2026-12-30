@@ -1022,18 +1022,19 @@ final class Workspace {
         }
     }
 
-    /// Under Needs you the oldest question comes first, and under Pinned what stopped.
+    /// Under Needs you the oldest question comes first.
     private var groups: [Group: [Family]] {
         var groups = Dictionary(grouping: families, by: group)
         groups[.waiting] = groups[.waiting]?.enumerated()
             .sorted { (asked($0.element), $0.offset) < (asked($1.element), $1.offset) }.map(\.element)
-        if let pinned = groups[.pinned] {
-            groups[.pinned] = pinned.filter(stopped) + pinned.filter { !stopped($0) }
-        }
         return groups
     }
 
-    func families(in group: Group) -> [Family] { groups[group] ?? [] }
+    /// Under Pinned what stopped comes first.
+    func families(in group: Group) -> [Family] {
+        let families = groups[group] ?? []
+        return group == .pinned ? families.filter(stopped) + families.filter { !stopped($0) } : families
+    }
 
     var found: [Terminal] {
         terminals.filter { item in

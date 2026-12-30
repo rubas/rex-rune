@@ -623,6 +623,16 @@ fn terminal_row(
     let (menu_session, menu_window) = (session.clone(), window.clone());
     let duration = t.age.filter(|_| t.section == Section::Running);
     let duration = duration.map(|age| age.short(layout.now));
+    let fresh = t.shown && matches!(t.state, State::Done { unseen: true });
+    // The section can be the family's, for a question of a child.
+    let needs_you = !layout.delegate && Section::of(t, false) == Section::NeedsYou;
+    let attention = if layout.asks || layout.mixed && needs_you {
+        Some("Needs you")
+    } else if layout.stopped {
+        Some(if fresh { "New result" } else { "Not running" })
+    } else {
+        None
+    };
     let label = [
         Some(t.name.as_str()),
         t.wake.as_deref(),
@@ -631,7 +641,7 @@ fn terminal_row(
         Some(machine.as_str()),
         t.word.as_ref().map(|(word, _)| word.as_ref()),
         duration.as_deref(),
-        layout.stopped.then_some("Not running"),
+        attention.filter(|_| layout.stopped),
         t.description(),
         t.highlighted.then_some("Highlighted"),
         t.muted.then_some("Muted"),
@@ -728,8 +738,7 @@ fn terminal_row(
         .color(rgb(title))
         .group_color(rgb(lit)),
     );
-    let fresh = t.shown && matches!(t.state, State::Done { unseen: true });
-    if fresh && !layout.stopped {
+    if fresh && attention.is_none() {
         line = line.child(
             el().key(format!("terminal-fresh:{id}"))
                 .size(5., 5.)
@@ -753,15 +762,6 @@ fn terminal_row(
                 .group_color(rgb(lit)),
         );
     }
-    // The section can be the family's, for a question of a child.
-    let needs_you = !layout.delegate && Section::of(t, false) == Section::NeedsYou;
-    let attention = if layout.asks || layout.mixed && needs_you {
-        Some("Needs you")
-    } else if layout.stopped {
-        Some(if fresh { "New result" } else { "Not running" })
-    } else {
-        None
-    };
     if let Some(why) = attention {
         line = line.child(
             el().key(format!("terminal-attention:{id}"))
@@ -1251,7 +1251,7 @@ impl Workspace {
         let model = &self.hosts[l.host].model;
         l.terminal.shown
             && matches!(l.terminal.section, Section::Ready | Section::Idle)
-            && !(model.activity_reading
+            && !((model.activity_reading || model.activity_incomplete)
                 && l.terminal
                     .blocks
                     .iter()
