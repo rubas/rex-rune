@@ -685,22 +685,14 @@ pub(crate) async fn control_for_kind(
 /// Connect a short-lived discovery probe as `ClientKind::Other` so rev 17+ servers never
 /// select it as a `rex.ui` prompt target.
 pub async fn discovery_from_socket(socket: Socket, name: &str) -> Result<Client> {
-    connect(
-        socket,
-        None,
-        name,
-        &crate::settings::hostname(),
-        rexrs::ClientKind::Other,
-        API_REVISION,
-    )
-    .await
+    resume_from_socket(socket, name, None).await
 }
 
-/// The client of [`discovery_from_socket`] again, by the token from its welcome.
-pub async fn resume_from_socket(socket: Socket, name: &str, token: &str) -> Result<Client> {
+/// The same, or its client again by the token from an earlier welcome.
+pub async fn resume_from_socket(socket: Socket, name: &str, token: Option<&str>) -> Result<Client> {
     connect(
         socket,
-        Some(token),
+        token,
         name,
         &crate::settings::hostname(),
         rexrs::ClientKind::Other,

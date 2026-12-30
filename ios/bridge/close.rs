@@ -14,11 +14,11 @@ pub struct Pane {
     pub block: String,
 }
 
-/// What it takes to undo a close.
+/// What it takes to undo a close. The task closes first, so once it is back, so are its subtasks.
 #[derive(Serialize, Deserialize)]
 struct Closed {
     token: String,
-    panes: Vec<Pane>,
+    task: Pane,
 }
 
 /// The panes to close, the task's first. A subtask can be gone by now, but without the task there
@@ -46,6 +46,11 @@ impl Closes<'_> {
         self.run(reopen(self.endpoint, &self.file(ticket)))
     }
 
+    /// Whether the close with this ticket got as far as the server.
+    pub fn began(&self, ticket: &str) -> bool {
+        self.file(ticket).exists()
+    }
+
     fn file(&self, ticket: &str) -> PathBuf {
         self.folder.join(ticket.to_lowercase())
     }
@@ -60,26 +65,35 @@ impl Closes<'_> {
 
 async fn client(endpoint: &str, token: Option<&str>) -> Result<transport::Client> {
     let socket = transport::socket(endpoint, "/api/control", "rex.control.v1").await?;
-    match token {
-        Some(token) => transport::resume_from_socket(socket, "Rex Rune iOS", token).await,
-        None => transport::discovery_from_socket(socket, "Rex Rune iOS").await,
+    transport::resume_from_socket(socket, "Rex Rune iOS", token).await
+}
+
+/// Joins a session, which a close that can be undone needs. Returns all its blocks, also those
+/// that the phone doesn't list, such as a file browser or a program in no tab.
+async fn join(client: &mut transport::Client, session: &str) -> rexrs::Result<Vec<session::Block>> {
+    client.call(session::Attach::new(session)).await?;
+    let blocks = client.call(session::ListBlocks::new(session)).await?.blocks;
+    Ok(blocks)
+}
+
+fn shows(blocks: &[session::Block], pane: &Pane) -> bool {
+    let mut placed = blocks.iter().filter(|block| block.placement == "placed");
+    placed.any(|block| block.block_id.as_ref() == Some(&pane.block))
+}
+
+/// Closes a pane, or says that it is gone. The server keeps a session without tabs, so the last
+/// pane takes its session with it.
+async fn close_pane(client: &mut transport::Client, pane: &Pane) -> rexrs::Result<bool> {
+    let blocks = match join(client, &pane.session).await {
+        Err(Error::Api(ApiError::SessionNotFound { .. })) => return Ok(false),
+        blocks => blocks?,
+    };
+    // Out of its tab, the server would close it for good.
+    if !shows(&blocks, pane) {
+        return Ok(false);
     }
-}
-
-/// Joins a session, which a close that can be undone needs. Returns the blocks of all its tabs,
-/// also those that the phone doesn't list, such as a file browser.
-async fn join(client: &mut transport::Client, session: &str) -> rexrs::Result<Vec<String>> {
-    let view = client.call(session::Attach::new(session)).await?.view;
-    let layers = view.windows.into_iter().flat_map(|window| window.layers);
-    let blocks = layers.flat_map(|layer| layer.blocks);
-    Ok(blocks.filter_map(|block| block.block_id).collect())
-}
-
-/// Closes a pane. The server keeps a session without tabs, so the last pane takes its session
-/// with it.
-async fn close_pane(client: &mut transport::Client, pane: &Pane) -> rexrs::Result<()> {
     let hold = DEFAULT_UNDO_CLOSE_SECS.into();
-    if join(client, &pane.session).await? == [pane.block.as_str()] {
+    if blocks.len() == 1 {
         let request = session::Destroy::new(&pane.session).undoable_for_secs(hold);
         client.call(request).await?;
     } else {
@@ -88,7 +102,7 @@ async fn close_pane(client: &mut transport::Client, pane: &Pane) -> rexrs::Resul
             .undoable_for_secs(hold);
         client.call(request).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn close(endpoint: &str, file: &Path, panes: Vec<Pane>) -> Result<()> {
@@ -99,9 +113,9 @@ async fn close(endpoint: &str, file: &Path, panes: Vec<Pane>) -> Result<()> {
         "can't undo"
     );
     let token = client.welcome().client.as_ref().context("no client")?;
-    let mut closed = Closed {
+    let closed = Closed {
         token: token.reconnect_token.clone(),
-        panes: vec![],
+        task: panes.first().context("no task")?.clone(),
     };
     dirs::private(file.parent().context("no folder")?)?;
     // Before the first pane closes, so that nothing stays closed that he can't get back.
@@ -111,16 +125,9 @@ async fn close(endpoint: &str, file: &Path, panes: Vec<Pane>) -> Result<()> {
     client.call(session::AttachAll::new("session")).await?;
     // The task closes first and so comes back last, which gives it the focus.
     for pane in panes {
-        match close_pane(&mut client, &pane).await {
-            Err(Error::Api(ApiError::NotFound { .. } | ApiError::SessionNotFound { .. }))
-                if !closed.panes.is_empty() => {}
-            reply => {
-                reply?;
-                closed.panes.push(pane);
-            }
-        }
+        let done = close_pane(&mut client, &pane).await?;
+        ensure!(done || pane != closed.task, "the task is gone");
     }
-    fs::write(file, serde_json::to_vec(&closed)?)?;
     // The client goes without a goodbye, after which the server would end the programs at once.
     // As it is, the server keeps its place for a minute.
     Ok(())
@@ -135,10 +142,8 @@ async fn reopen(endpoint: &str, file: &Path) -> Result<()> {
             reply => reply?,
         };
     }
-    for pane in closed.panes {
-        let open = join(&mut client, &pane.session).await?;
-        ensure!(open.contains(&pane.block), "still closed");
-    }
+    let blocks = join(&mut client, &closed.task.session).await?;
+    ensure!(shows(&blocks, &closed.task), "still closed");
     client.close().await?;
     Ok(())
 }

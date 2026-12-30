@@ -93,9 +93,12 @@ extension Workspace {
 
     /// Each close has its ticket, so that it happens once, also when it goes out again.
     func sendClosings(on server: UUID) {
-        guard known[server]?.complete == true else { return }
+        guard let known = known[server] else { return }
         for (ticket, closing) in closings where closing.waits && closing.task.server == server {
-            guard let request = closing.request else { continue }
+            // The bridge needs its list to close them, but not to open them again.
+            guard let request = closing.request, known.complete || closing.undone else { continue }
+            // The server's minute starts now.
+            if !closing.sent { startMinute(ticket) }
             closings[ticket]?.waits = false
             closings[ticket]?.sent = true
             lines[server]?.link?.send(request)
