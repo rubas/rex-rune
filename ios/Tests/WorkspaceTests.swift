@@ -531,6 +531,29 @@ struct WorkspaceTests {
         #expect(workspace.attached[item.id] == nil)
     }
 
+    @Test func closingNewTaskEndsTheUploadAndKeepsTheDraft() async throws {
+        let workspace = Workspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let host = server(), photo = Data([0xff, 0xd8, 0xff]), draft = workspace.composer
+        workspace.handle(.inventory(online: true, tasks: [], projects: 1, api: 4), from: host)
+        draft.plan = TaskPlan(host: host.id, project: "team/Studio", task: "Look")
+        draft.listings[host.id] = .ready(Catalog(projects: ["team/Studio"], agents: [.codex], codexEffort: true, voice: [.codex]))
+        draft.attached = Attachments(photos: [.init(data: photo, image: UIImage())])
+        workspace.startTask()
+        while !workspace.isUploading { await Task.yield() }
+        workspace.keepDraft()
+        for _ in 0..<1000 where workspace.isUploading { await Task.yield() }
+        #expect(!workspace.isUploading && !draft.isBusy)
+        #expect(draft.ready && draft.plan.task == "Look" && draft.attached.photos.count == 1)
+
+        // The next try waits for its own upload.
+        workspace.startTask()
+        while !workspace.isUploading { await Task.yield() }
+        #expect(draft.uploading)
+        workspace.handle(.got(Upload.id(of: photo), size: 3), from: host)
+        for _ in 0..<1000 where draft.uploading { await Task.yield() }
+        #expect(!draft.isBusy)
+    }
+
     @Test func anOlderBridgeNeverGetsAReplyTwice() {
         let workspace = Workspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let host = server()

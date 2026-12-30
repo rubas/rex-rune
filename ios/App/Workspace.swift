@@ -158,6 +158,8 @@ final class Workspace {
     @ObservationIgnored private var uploads: [UUID: (server: UUID, upload: Upload, done: CheckedContinuation<Bool, Never>)] = [:]
     /// The replies whose photos and voice notes are still on their way.
     @ObservationIgnored private var uploading: Set<UUID> = []
+    /// Starts a new task once its photos and voice note are there.
+    @ObservationIgnored private var launching: Task<Void, Never>?
     @ObservationIgnored private var paths: Task<Void, Never>?
     @ObservationIgnored private var resting: Task<Void, Never>?
     @ObservationIgnored private var stay = UIBackgroundTaskIdentifier.invalid
@@ -612,14 +614,22 @@ final class Workspace {
         guard let server = composer.plan.host, composer.ready else { return }
         guard let files = composer.attached.files, remembers(server) else { return start(on: server, inParts: false) }
         composer.uploading = true
-        Task {
+        launching = Task {
             // Without them the task stays a draft, and the next try goes on where this one stopped.
             let there = await upload(files, to: server)
             // On a new connection the projects come after the last part.
-            for _ in 0..<400 where there && composer.catalog == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            for _ in 0..<400 where there && composer.catalog == nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+            guard !Task.isCancelled else { return }
             composer.uploading = false
             if there { start(on: server, inParts: true) }
         }
+    }
+
+    /// He closed New Task while his photos were on their way, so nothing starts and everything stays in the draft.
+    func keepDraft() {
+        guard composer.uploading else { return }
+        launching?.cancel()
+        composer.uploading = false
     }
 
     private func start(on server: UUID, inParts: Bool) {
@@ -850,16 +860,20 @@ final class Workspace {
     /// Whether the server has all of it. It goes on after a lost connection.
     private func upload(_ files: Files, to server: UUID) async -> Bool {
         let id = UUID()
-        return await withCheckedContinuation { done in
-            var upload = Upload([files.audio].compactMap(\.self) + files.photos)
-            upload.begin().forEach { lines[server]?.link?.send($0) }
-            uploads[id] = (server, upload, done)
-            Task {
-                while let moved = uploads[id]?.upload.moved {
-                    if moved.duration(to: .now) >= Self.patience { return endUpload(id, done: false) }
-                    try? await Task.sleep(until: moved + Self.patience)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { done in
+                var upload = Upload([files.audio].compactMap(\.self) + files.photos)
+                upload.begin().forEach { lines[server]?.link?.send($0) }
+                uploads[id] = (server, upload, done)
+                Task {
+                    while let moved = uploads[id]?.upload.moved {
+                        if moved.duration(to: .now) >= Self.patience { return endUpload(id, done: false) }
+                        try? await Task.sleep(until: moved + Self.patience)
+                    }
                 }
             }
+        } onCancel: {
+            Task { @MainActor in endUpload(id, done: false) }
         }
     }
 
