@@ -1,18 +1,18 @@
 //! A new task that he only speaks. He chooses neither server nor project: the command of
 //! `drop.json` ([`rex_rune::drops`]) listens to the recording and starts the agents. The button is
-//! at the foot of the sidebar, and the bar of [`voice_level`] shows how he is heard.
+//! in the bottom right corner, where the bar of [`voice_level`] then shows how he is heard.
 use super::{
     activity::tab_facts,
     overlay::look,
     platform::voice,
     projects::control,
     theme::*,
-    voice_level::{self, Level},
+    voice_level::Level,
     widgets::glyph,
     workspace::{HostId, NoticeTone, Workspace},
 };
 use rex_rune::drops::{self, Taker};
-use rune::{El, Tx};
+use rune::{El, Tx, text};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -21,7 +21,10 @@ use std::{
 
 pub(super) const ACTION: &str = "client.voice_task";
 pub(super) const NAME: &str = "New task by voice";
-const SEND: &str = "Send voice note";
+const SEND: &str = "Send";
+const BUTTON: &str = "voice-task";
+/// How high the microphone is, and the button that sends.
+pub(super) const SIZE: f32 = 36.;
 /// What the recording is for, where the name of a tab stands for others.
 const ABOUT: &str = "New task";
 const SORTING: &str = "Got your note. Sorting it out…";
@@ -241,22 +244,33 @@ impl Workspace {
     }
 }
 
-/// Records, and sends what he said. Only where a command takes it.
-pub(super) fn button(s: &Workspace, [size, icon_size]: [f32; 2], ink: u32) -> Option<El> {
+/// Records, in the bottom right corner of the panes. Only where a command takes it.
+pub(super) fn button(s: &Workspace) -> Option<El> {
     s.voice_task.taker.as_ref()?;
-    let level = s.voice_task.level();
-    let (label, icon, ink) = match level {
-        Some(_) => (SEND, &look::SEND, list_inks().ink),
-        None => (NAME, &look::MIC, ink),
-    };
-    let button = control("voice-task", label, |s, _| s.toggle_voice_task())
+    let button = control(BUTTON, NAME, |s, _| s.toggle_voice_task())
         .tab_index(-1)
-        .size(size, size)
+        .size(SIZE, SIZE)
         .center()
-        .help(s.shortcut_help(label, ACTION))
-        .child(glyph(icon, icon_size, rgb(ink)));
-    Some(match level {
-        Some(level) => button.fill(voice_level::fill(level)),
-        None => button,
-    })
+        .radius(SIZE / 2.)
+        .fill(rgb(popover()))
+        .border(1., palette().strong_border())
+        .hover(rgb(mix(ink(), popover(), 0.1)))
+        .help(s.shortcut_help(NAME, ACTION))
+        .child(glyph(&look::MIC, 17., rgb(list_inks().sec)));
+    Some(button)
+}
+
+/// Stands where the microphone was, so a second click there sends.
+pub(super) fn send(s: &Workspace, [ink, on]: [u32; 2]) -> (El, f32) {
+    let words = medium(14.).lh(20.);
+    let width = rune::text::measure(SEND, &[], words, None).0.ceil() + 32.;
+    let button = control(BUTTON, "Send voice note", |s, _| s.toggle_voice_task())
+        .size(width, SIZE)
+        .center()
+        .radius(SIZE / 2.)
+        .fill(rgb(ink))
+        .hover(rgb(mix(on, ink, 0.12)))
+        .help(s.shortcut_help("Send voice note", ACTION))
+        .child(text(SEND).font(words).color(rgb(on)));
+    (button, width)
 }

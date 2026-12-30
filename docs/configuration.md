@@ -1275,7 +1275,7 @@ Restarting clears unsent recordings from memory but keeps written comments.
 
 ### New task by voice
 
-On Linux, a small microphone button called "New task by voice" sits at the bottom of the sidebar. Click it or press Ctrl Alt M to record. The microphone turns into an arrow. Click the arrow or press Ctrl Alt M again to send. Esc or the × in the pill that shows your voice level discards the recording.
+On Linux, a small round microphone button called "New task by voice" sits in the bottom right corner of the window, even when the sidebar is closed. Click it or press Ctrl Alt M to record. A bar opens in that corner with a red dot, a live wave of your voice, the time, a × and a Send button right where the microphone was. Click Send or press Ctrl Alt M again to send. Esc or the × discards the recording.
 
 You don't choose a server or a project. Your own command gets the recording and starts the agents. The task then shows up under "Voice notes" when the sidebar is in By state. In the other views, it appears as a normal terminal.
 

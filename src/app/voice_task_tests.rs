@@ -1,8 +1,8 @@
-//! The microphone at the foot of the sidebar. The recorder of the tests hands over a fixture once it
+//! The microphone in the bottom right corner. The recorder of the tests hands over a fixture once it
 //! ends.
 use super::*;
 use crate::app::{theme, voice_task::VoiceTask};
-use rex_rune::{drops, settings::interface::SidebarMode};
+use rex_rune::drops;
 
 const BUTTON: &str = "voice-task";
 
@@ -171,24 +171,31 @@ fn without_a_command_there_is_no_button() {
     assert!(says(&rt.state, "drop.json") && !has(&rt, "voice-bar"));
 }
 
-/// The servers stay in the middle of the foot, and every list has the button.
 #[test]
-fn the_button_is_in_every_sidebar() {
-    let (mut rt, _folder) = speaking((1024., 700.), 1., "exit 0");
-    let id = rt.state.hosts[0].id.0;
-    let server = |rt: &Runtime<Workspace>| {
-        super::super::pane_verb_tests::rect(rt, &format!("open-projects:{id}"))
-    };
-    let beside = server(&rt);
-    let task = std::mem::take(&mut rt.state.voice_task);
-    settle(&mut rt);
-    assert_eq!(server(&rt), beside);
-    rt.state.voice_task = task;
-    rt.update(|s, _| s.set_tab_position(TabPosition::Sidebar));
-    for mode in [SidebarMode::Focus, SidebarMode::default()] {
-        rt.update(|s, _| s.settings.interface.sidebar_mode = mode);
+fn a_second_click_in_the_corner_sends() {
+    for size in [(640., 480.), (1024., 700.)] {
+        let (mut rt, _folder) = speaking(size, 1., "exit 0");
+        let rect = |rt: &Runtime<Workspace>, key| super::super::pane_verb_tests::rect(rt, key);
+        let [x, y, w, h] = rect(&rt, BUTTON);
+        assert_eq!([x + w, y + h], [size.0 - 16., size.1 - 16.]);
+        // The notices stay clear of it, and of the bar.
+        rt.update(|s, _| s.notify("Something else"));
         settle(&mut rt);
-        assert!(has(&rt, BUTTON));
+        let [_, top, _, high] = rect(&rt, "toasts");
+        assert!(top + high <= y);
+        for open in [true, false] {
+            rt.update(|s, _| s.settings.sidebar_open = open);
+            settle(&mut rt);
+            assert_eq!(rect(&rt, BUTTON), [x, y, w, h]);
+            click(&mut rt, BUTTON);
+            settle(&mut rt);
+            let send = rect(&rt, BUTTON);
+            assert_eq!([send[0] + send[2], send[1], send[3]], [x + w, y, h]);
+            let [_, top, _, high] = rect(&rt, "toasts");
+            assert!(top + high <= rect(&rt, "voice-bar")[1]);
+            click(&mut rt, "voice-discard");
+            settle(&mut rt);
+        }
     }
 }
 
@@ -239,6 +246,14 @@ fn voice_task_draw() {
         });
         settle(&mut rt);
         camera.snap(&mut rt, &name("records"));
+        rt.update(|s, _| s.cancel_voice_task());
+        rt.update(|s, _| s.toggle_voice_task());
+        // Nothing is heard, first for a moment and then for too long.
+        for (wait, what) in [(2100, "waits"), (4000, "deaf")] {
+            std::thread::sleep(Duration::from_millis(wait));
+            settle(&mut rt);
+            camera.snap(&mut rt, &name(what));
+        }
         rt.update(|s, _| {
             s.cancel_voice_task();
             s.push_sticky_notice(

@@ -7,6 +7,7 @@ use super::{
     platform::voice,
     projects,
     theme::*,
+    voice_task,
     widgets::glyph,
     workspace::{NoticeTone, Workspace},
 };
@@ -367,12 +368,15 @@ const SHORT: f32 = 320.;
 const WIDE: f32 = 640.;
 /// The words about silence need so much, on two lines. In a narrower pane the bar stands over its neighbour too.
 const NARROW: f32 = 340.;
+/// The same with the buttons of a task.
+const TASK: f32 = 440.;
 const MARK: f32 = 18.;
 /// Between the parts, and at the round ends.
 const APART: f32 = 12.;
 const START: f32 = 18.;
 const END: f32 = 22.;
-const DISCARD: f32 = 32.;
+/// Around the button that sends, on three sides.
+const TASK_END: f32 = (HIGH - voice_task::SIZE) / 2.;
 
 fn words() -> TextStyle {
     TextStyle::new(14., 620.).lh(20.)
@@ -408,22 +412,31 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
     // As wide with any digits.
     let long = wide(&time.replace(|c: char| c.is_ascii_digit(), "0"), figures);
     let said = said(hears);
-    // Nothing else shows how to cancel a task that he speaks from anywhere.
-    let discard = s.recorded_task().map(|_| {
-        projects::control("voice-discard", "Discard", |s, _| s.cancel_voice_task())
+    // Nothing else shows how to end a task that he speaks from anywhere.
+    let ends = s.recorded_task().map(|_| {
+        let colors = if silent {
+            [on, warning()]
+        } else {
+            [accent(), on_accent()]
+        };
+        let (send, width) = voice_task::send(s, colors);
+        let discard = projects::control("voice-discard", "Discard", |s, _| s.cancel_voice_task())
             .help("Discard")
-            .size(DISCARD, DISCARD)
+            .size(voice_task::SIZE, voice_task::SIZE)
             .center()
-            .radius(8.)
-            .child(glyph(&CLOSE, 14., rgb(on)))
+            .radius(voice_task::SIZE / 2.)
+            .child(glyph(&CLOSE, 14., rgb(on)));
+        let ends = row().gap(4.).center_y().child(discard).child(send);
+        (ends, voice_task::SIZE + 4. + width)
     });
-    let end = if discard.is_some() { DISCARD } else { 0. };
+    let (ends, more) = ends.unzip();
+    let more = more.unwrap_or(0.);
     let width = match said {
         Some(said) if !hears.is_fine() => {
-            (START + MARK + APART + wide(said, words()) + APART + long + end + END).max(SHORT)
+            (START + MARK + APART + wide(said, words()) + APART + long + END).max(SHORT)
         }
         _ => SHORT,
-    };
+    } + more;
     let size = [width.min(most), HIGH];
     let mark = if hears.is_fine() {
         dot()
@@ -462,14 +475,14 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
             .w_full()
             .h(HIGH)
             .pl(START)
-            .pr(if discard.is_some() { APART } else { END })
+            .pr(if ends.is_some() { TASK_END } else { END })
             .gap(APART)
             .center_y()
             .child(row().key("voice-mark").w(MARK).center().child(mark))
             .children(wave)
             .children(said)
             .child(time)
-            .children(discard),
+            .children(ends),
     );
     Some((bar, size))
 }
@@ -537,15 +550,18 @@ fn among_notices(s: &Workspace) -> bool {
     s.overlay.is_some() || s.page.is_shown()
 }
 
-pub(super) const NOTICE: f32 = NARROW;
-
-pub(super) fn notice(s: &Workspace) -> Option<(El, f32)> {
-    let (bar, [_, height]) = among_notices(s).then(|| bar(s, NOTICE)).flatten()?;
-    Some((bar, height))
+pub(super) fn notice(s: &Workspace) -> Option<(El, [f32; 2])> {
+    let most = if s.recorded_task().is_some() {
+        TASK
+    } else {
+        NARROW
+    };
+    among_notices(s).then(|| bar(s, most)).flatten()
 }
 
 /// The bar at the bottom of the pane that he records for, where he looks while he speaks. While
-/// that pane is out of sight, it is at the bottom of all panes. After [`super::panes::area`],
+/// that pane is out of sight, it is at the bottom of all panes. A task that he speaks has it in the
+/// corner, and without a recording the microphone for one is there. After [`super::panes::area`],
 /// which knows where the pane is.
 pub(super) fn over_panes(s: &Workspace, toasts: &mut Option<dialogs::Toasts>) -> Option<El> {
     let all = s.slots.area;
@@ -553,11 +569,29 @@ pub(super) fn over_panes(s: &Workspace, toasts: &mut Option<dialogs::Toasts>) ->
     if among_notices(s) {
         return None;
     }
-    let [left, _, room, _] = all;
+    let [left, top, room, high] = all;
+    if s.recorded_task().is_some() {
+        let (bar, [width, height]) = bar(s, WIDE.min(room - 2. * GAP))?;
+        let [x, y] = [left + room - GAP - width, top + high - GAP - height];
+        if let Some(toasts) = toasts {
+            toasts.avoid([x, y, width, height]);
+        }
+        return Some(bar.absolute(x, y));
+    }
     let most = (pane[2] - 2. * GAP)
         .clamp(NARROW, WIDE)
         .min(room - 2. * GAP);
-    let (bar, [width, height]) = bar(s, most)?;
+    let Some((bar, [width, height])) = bar(s, most) else {
+        // Where the button that sends stands while he records.
+        let size = voice_task::SIZE;
+        let away = GAP + TASK_END + size;
+        let [x, y] = [left + room - away, top + high - away];
+        let button = voice_task::button(s)?;
+        if let Some(toasts) = toasts {
+            toasts.avoid([x, y, size, size]);
+        }
+        return Some(button.absolute(x, y));
+    };
     let x = (pane[0] + (pane[2] - width) / 2.)
         .min(left + room - GAP - width)
         .max(left + GAP);
