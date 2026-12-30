@@ -2,7 +2,7 @@
 //! ends.
 use super::*;
 use crate::app::{theme, voice_task::VoiceTask};
-use rex_rune::drops;
+use rex_rune::{drops, settings::NoticePosition};
 
 const BUTTON: &str = "voice-task";
 
@@ -176,25 +176,34 @@ fn a_second_click_in_the_corner_sends() {
     for size in [(640., 480.), (1024., 700.)] {
         let (mut rt, _folder) = speaking(size, 1., "exit 0");
         let rect = |rt: &Runtime<Workspace>, key| super::super::pane_verb_tests::rect(rt, key);
-        let [x, y, w, h] = rect(&rt, BUTTON);
+        let mic = rect(&rt, BUTTON);
+        let [x, y, w, h] = mic;
         assert_eq!([x + w, y + h], [size.0 - 16., size.1 - 16.]);
+        rt.update(|s, _| s.settings.notice_position = NoticePosition::BottomRight);
+        let press = |rt: &mut Runtime<Workspace>| {
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+        };
         // The notices stay clear of it, and of the bar.
-        rt.update(|s, _| s.notify("Something else"));
-        settle(&mut rt);
-        let [_, top, _, high] = rect(&rt, "toasts");
-        assert!(top + high <= y);
-        for open in [true, false] {
-            rt.update(|s, _| s.settings.sidebar_open = open);
+        let clear = |rt: &Runtime<Workspace>, key| {
+            let [_, top, _, high] = rect(rt, "toasts");
+            assert!(top + high <= rect(rt, key)[1]);
+        };
+        for _ in 0..2 {
+            rt.update(|s, _| {
+                s.toggle_sidebar();
+                s.notify("Something else");
+            });
             settle(&mut rt);
-            assert_eq!(rect(&rt, BUTTON), [x, y, w, h]);
-            click(&mut rt, BUTTON);
+            assert_eq!(rect(&rt, BUTTON), mic);
+            clear(&rt, BUTTON);
+            press(&mut rt);
             settle(&mut rt);
-            let send = rect(&rt, BUTTON);
-            assert_eq!([send[0] + send[2], send[1], send[3]], [x + w, y, h]);
-            let [_, top, _, high] = rect(&rt, "toasts");
-            assert!(top + high <= rect(&rt, "voice-bar")[1]);
-            click(&mut rt, "voice-discard");
+            clear(&rt, "voice-bar");
+            press(&mut rt);
             settle(&mut rt);
+            assert!(!has(&rt, "voice-bar") && says(&rt.state, "Sorting it out"));
+            until(&mut rt, |s| s.voice_task.level().is_none());
         }
     }
 }

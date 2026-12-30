@@ -566,7 +566,7 @@ impl Palette {
         })
         .alpha(a)
     }
-    pub fn strong_border(&self) -> Color {
+    fn strong_border(&self) -> Color {
         self.border_strong
             .map_or_else(|| self.tint(strong_border_tint(self.dark)), rgb)
     }

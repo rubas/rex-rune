@@ -146,6 +146,51 @@ fn a_note_on_its_way_leaves_the_shortcut_to_the_next_recording() {
     assert!(rt.state.voice.recording());
 }
 
+/// Shows the microphone for a new task.
+fn takes_tasks(rt: &mut Runtime<Workspace>) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("drop.json"), r#"{"command": ["true"]}"#).unwrap();
+    rt.update(|s, _| {
+        s.voice_task = crate::app::voice_task::VoiceTask::start(&folder.path().join("a.json"));
+        s.drops = folder.path().join("drops");
+    });
+    folder
+}
+
+#[test]
+fn a_search_field_in_the_corner_has_it_alone() {
+    let (mut rt, _rx) = agent((640., 480.), "ffmpeg");
+    let _folder = takes_tasks(&mut rt);
+    ctrl_shift(&mut rt, 'f');
+    rt.frame(1.);
+    assert!(has(&rt, "voice-task"));
+    rt.update(|s, _| {
+        s.active_terminal_mut().unwrap().find.corner = crate::app::find::Corner::BottomRight;
+    });
+    rt.frame(1.);
+    assert!(!has(&rt, "voice-task"));
+}
+
+#[test]
+fn an_older_failure_waits_while_he_speaks_a_task() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, _rx) = agent((1280., 800.), "empty");
+    let _folder = takes_tasks(&mut rt);
+    ctrl_shift(&mut rt, 'm');
+    rt.update(|s, _| {
+        s.finish_voice_note();
+        s.toggle_voice_task();
+    });
+    rt.frame(1.);
+    assert!(rt.state.lost_voice_note().is_some());
+    assert!(has(&rt, "voice-bar") && has(&rt, "voice-task") && !has(&rt, "voice-lost"));
+    click(&mut rt, "voice-discard");
+    rt.frame(1.);
+    assert!(has(&rt, "voice-lost"));
+}
+
 #[test]
 fn any_new_recording_clears_an_old_failure() {
     if !crate::app::platform::voice::SUPPORTED {

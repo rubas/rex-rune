@@ -3,6 +3,7 @@
 //! in the bottom right corner, where the bar of [`voice_level`] then shows how he is heard.
 use super::{
     activity::tab_facts,
+    find::Corner,
     overlay::look,
     platform::voice,
     projects::control,
@@ -244,16 +245,21 @@ impl Workspace {
     }
 }
 
-/// Records, in the bottom right corner of the panes. Only where a command takes it.
+/// Records, in the bottom right corner of the panes. Only where a command takes it, and not over a
+/// search field that went there.
 pub(super) fn button(s: &Workspace) -> Option<El> {
     s.voice_task.taker.as_ref()?;
+    let terminal = s.active_terminal();
+    if terminal.is_some_and(|t| t.search.is_some() && t.find.corner == Corner::BottomRight) {
+        return None;
+    }
     let button = control(BUTTON, NAME, |s, _| s.toggle_voice_task())
         .tab_index(-1)
         .size(SIZE, SIZE)
         .center()
         .radius(SIZE / 2.)
         .fill(rgb(popover()))
-        .border(1., palette().strong_border())
+        .border(1., border_strong())
         .hover(rgb(mix(ink(), popover(), 0.1)))
         .help(s.shortcut_help(NAME, ACTION))
         .child(glyph(&look::MIC, 17., rgb(list_inks().sec)));

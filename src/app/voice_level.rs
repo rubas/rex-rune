@@ -400,7 +400,11 @@ fn frame(key: &'static str, [width, height]: [f32; 2], radius: f32) -> El {
 /// What he records for the terminal of an agent, or that it failed, in a row of at most this width.
 /// It stays while he looks at other tabs.
 fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
-    if let Some(text) = s.lost_voice_note() {
+    // A note from before can fail while he already speaks a task. That waits, as the bar is all that
+    // says that the microphone is on.
+    if let Some(text) = s.lost_voice_note()
+        && s.voice_task.level().is_none()
+    {
         return Some(lost_bar(text, most));
     }
     let (level, tab) = s.recorded_for()?;
@@ -413,7 +417,7 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
     let long = wide(&time.replace(|c: char| c.is_ascii_digit(), "0"), figures);
     let said = said(hears);
     // Nothing else shows how to end a task that he speaks from anywhere.
-    let ends = s.recorded_task().map(|_| {
+    let ends = s.voice_task.level().map(|_| {
         let colors = if silent {
             [on, warning()]
         } else {
@@ -551,7 +555,7 @@ fn among_notices(s: &Workspace) -> bool {
 }
 
 pub(super) fn notice(s: &Workspace) -> Option<(El, [f32; 2])> {
-    let most = if s.recorded_task().is_some() {
+    let most = if s.voice_task.level().is_some() {
         TASK
     } else {
         NARROW
@@ -570,40 +574,35 @@ pub(super) fn over_panes(s: &Workspace, toasts: &mut Option<dialogs::Toasts>) ->
         return None;
     }
     let [left, top, room, high] = all;
-    if s.recorded_task().is_some() {
-        let (bar, [width, height]) = bar(s, WIDE.min(room - 2. * GAP))?;
-        let [x, y] = [left + room - GAP - width, top + high - GAP - height];
-        if let Some(toasts) = toasts {
-            toasts.avoid([x, y, width, height]);
-        }
-        return Some(bar.absolute(x, y));
-    }
-    let most = (pane[2] - 2. * GAP)
-        .clamp(NARROW, WIDE)
-        .min(room - 2. * GAP);
-    let Some((bar, [width, height])) = bar(s, most) else {
-        // Where the button that sends stands while he records.
-        let size = voice_task::SIZE;
-        let away = GAP + TASK_END + size;
-        let [x, y] = [left + room - away, top + high - away];
-        let button = voice_task::button(s)?;
-        if let Some(toasts) = toasts {
-            toasts.avoid([x, y, size, size]);
-        }
-        return Some(button.absolute(x, y));
+    let corner = |[width, height]: [f32; 2], gap| {
+        let [x, y] = [left + room - gap - width, top + high - gap - height];
+        [x, y, width, height]
     };
-    let x = (pane[0] + (pane[2] - width) / 2.)
-        .min(left + room - GAP - width)
-        .max(left + GAP);
-    // Over the line that he types in, as nobody types while he speaks. The words below it stay.
-    let lowest = pane[1] + pane[3] - GAP - height;
-    let y = prompt.map_or(lowest, |middle| {
-        (middle - height / 2.).min(lowest).max(pane[1] + GAP)
-    });
+    let most = room - 2. * GAP;
+    let (el, [x, y, width, height]) = if s.voice_task.level().is_some() {
+        let (bar, size) = bar(s, WIDE.min(most))?;
+        (bar, corner(size, GAP))
+    } else if let Some((bar, [width, height])) =
+        bar(s, (pane[2] - 2. * GAP).clamp(NARROW, WIDE).min(most))
+    {
+        let x = (pane[0] + (pane[2] - width) / 2.)
+            .min(left + room - GAP - width)
+            .max(left + GAP);
+        // Over the line that he types in, as nobody types while he speaks. The words below it stay.
+        let lowest = pane[1] + pane[3] - GAP - height;
+        let y = prompt.map_or(lowest, |middle| {
+            (middle - height / 2.).min(lowest).max(pane[1] + GAP)
+        });
+        (bar, [x, y, width, height])
+    } else {
+        // Where the button that sends stands while he records.
+        let size = [voice_task::SIZE; 2];
+        (voice_task::button(s)?, corner(size, GAP + TASK_END))
+    };
     if let Some(toasts) = toasts {
         toasts.avoid([x, y, width, height]);
     }
-    Some(bar.absolute(x, y))
+    Some(el.absolute(x, y))
 }
 
 impl Workspace {
