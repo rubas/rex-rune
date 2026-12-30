@@ -96,14 +96,13 @@ pub fn question_stamp(model: &HostModel, window: &session::Window) -> Option<Str
         .clone()
 }
 
-/// Whether every agent of this tab that asks something goes on working meanwhile
+/// Whether every agent of this tab, which asks something, goes on working meanwhile
 /// ([`asks_beside_work`]).
 pub fn works_on(model: &HostModel, window: &session::Window) -> bool {
-    let mut asking = blocks(window)
+    blocks(window)
         .filter_map(|block| model.activity.get(block))
         .filter(|records| statuses(records).any(|r| r.state == ProgramState::Blocked))
-        .peekable();
-    asking.peek().is_some() && asking.all(asks_beside_work)
+        .all(asks_beside_work)
 }
 
 /// The pane of `window` whose program waits for the person: the pane of the record that

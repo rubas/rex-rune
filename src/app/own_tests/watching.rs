@@ -28,7 +28,7 @@ fn left(rest: &str) -> BlockEvent {
     BlockEvent::StatusChanged { id, record }
 }
 
-fn status_from(state: ProgramState, owner: u64) -> BlockEvent {
+pub(super) fn status_from(state: ProgramState, owner: u64) -> BlockEvent {
     let BlockEvent::StatusChanged { id, mut record } = status(state, None) else {
         unreachable!()
     };
@@ -365,19 +365,24 @@ fn watching_draw() {
 /// its line while that is folded, and moves to Needs you once the work is over.
 #[test]
 fn a_question_beside_work_waits_in_running() {
-    let ask = |ws: &mut Workspace, block: &str| {
+    let blocked = |ws: &mut Workspace, block: &str, kind| {
         let BlockEvent::StatusChanged { mut record, .. } = status_from(ProgramState::Blocked, 7)
         else {
             unreachable!()
         };
-        record.kind = Some(BlockedKind::Question);
+        record.kind = Some(kind);
         let id = "rubas.mark".to_owned();
         report(ws, 0, block, BlockEvent::StatusChanged { id, record });
     };
+    let ask = |ws: &mut Workspace, block: &str| blocked(ws, block, BlockedKind::Question);
     let (mut ws, _rx) = fixture();
     ws.set_tab_position(TabPosition::ByState);
     look_at(&mut ws, "other", 0);
     agent(&mut ws, 0, "s-1-0", ProgramState::Working, None);
+    for kind in [BlockedKind::Permission, BlockedKind::Auth] {
+        blocked(&mut ws, "s-1-0", kind);
+        assert_eq!(section_now(&ws, "s", 1), Section::NeedsYou, "{kind:?}");
+    }
     ask(&mut ws, "s-1-0");
     agent(&mut ws, 0, "third-0-0", ProgramState::Done, None);
     ask(&mut ws, "third-0-0");
@@ -464,6 +469,15 @@ fn a_restart_keeps_what_was_read() {
         Section::Ready,
         "came meanwhile"
     );
+    // A whole turn between two looks leaves the state as it was.
+    done(&mut ws, "s-1-0", "12:00", true);
+    assert_eq!(section_now(&ws, "s", 1), Section::Ready, "a newer one");
+    // Each message that wakes an agent that watches ends in a turn without a result.
+    look_at(&mut ws, "s", 1);
+    look_at(&mut ws, "other", 0);
+    report(&mut ws, 0, "s-1-0", left("watching"));
+    done(&mut ws, "s-1-0", "13:00", false);
+    assert_eq!(section_now(&ws, "s", 1), Section::Watching);
 }
 
 /// A morning with many agents: some are stuck on a question, two ask while their subagents work,

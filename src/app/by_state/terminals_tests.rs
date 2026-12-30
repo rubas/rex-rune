@@ -1869,6 +1869,29 @@ fn delegate_shown_last() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     (ws, rx)
 }
 
+/// The tab that host 1 had in front before isn't on screen while the person goes to another of
+/// its tabs, so its new result stays unread.
+#[test]
+fn going_to_another_host_reads_no_result_on_the_way() {
+    let (mut ws, _rx) = delegate_shown_last();
+    let before = window_id("s", 1);
+    for state in [ProgramState::Working, ProgramState::Done] {
+        report(&mut ws, 1, "s-1-0", watching::status_from(state, 7));
+    }
+    *ws.hosts[1].connection.model.lock().unwrap() = ws.hosts[1].model.clone();
+    assert!(ws.unseen_on(1, &before));
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    click(
+        &mut rt,
+        &format!("terminal:1:third:{}", window_id("third", 0)),
+    );
+    let ws = &mut rt.state;
+    assert_eq!(ws.active, 1);
+    ws.track_activity(1);
+    assert!(ws.unseen_on(1, &before));
+}
+
 /// Host 1 last showed the delegate its agent opened, folded under it. Going there from host
 /// 0, with the list scrolled and its ends pinned, the list never lists or lights that
 /// delegate and moves no row on any frame: while the host is asked, when it answers, refuses

@@ -190,7 +190,13 @@ impl Section {
             return Self::Ready;
         }
         match terminal.state {
-            State::NeedsYou(_) if terminal.works && !terminal.bell => Self::Running,
+            State::NeedsYou(_)
+                if terminal.works
+                    && !terminal.bell
+                    && !matches!(terminal.progress, Some(Error(_))) =>
+            {
+                Self::Running
+            }
             State::NeedsYou(_) | State::Error => Self::NeedsYou,
             _ if terminal.bell || matches!(terminal.progress, Some(Error(_))) => Self::NeedsYou,
             _ if matches!(terminal.progress, Some(Paused(_))) => Self::Ready,
@@ -455,7 +461,7 @@ impl Workspace {
                         .then(|| self.tab_clock(index, &session.session_id, id, state.timed(), now))
                         .flatten(),
                     running: running(&activity),
-                    works: works_on(model, window),
+                    works: matches!(state, State::NeedsYou(_)) && works_on(model, window),
                     message: activity.msg.filter(|_| shown),
                     progress: activity.progress,
                     bell,

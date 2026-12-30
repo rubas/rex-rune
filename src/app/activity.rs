@@ -401,7 +401,14 @@ impl Workspace {
 
     /// The tab is in front of the user: this window has focus and shows that tab.
     pub fn tab_seen(&self, index: usize, session: &str, window: &str) -> bool {
-        self.window_focused && self.tab_in_front(index, session, window)
+        // A switch to another host makes it active at once. Until it shows the chosen tab, the
+        // screen doesn't show the one it had in front before either.
+        let passing = self.navigation.pending.as_ref().is_some_and(|p| {
+            let there =
+                p.visit.session == session && p.visit.window.as_deref().is_none_or(|w| w == window);
+            !there && (p.from.as_ref()).is_some_and(|row| row.host != self.hosts[index].id)
+        });
+        self.window_focused && !passing && self.tab_in_front(index, session, window)
     }
 
     /// Compare each tab of host `index` with its last state: latch unseen Done, clear what
@@ -417,9 +424,9 @@ impl Workspace {
             self.tab_states.retain(|(host, _), _| *host != id);
         }
         let mut now = HashMap::new();
+        let mut waking = super::snooze::Waking::new(self, index);
         let endpoint = &self.settings.hosts[index].endpoint;
         let mut results_read = ResultsRead::new(self.settings.results_read.get(endpoint));
-        let mut waking = super::snooze::Waking::new(self, index);
         let mut notes = Vec::new();
         let mut seen_tabs = Vec::new();
         let model = &self.hosts[index].model;
@@ -467,11 +474,10 @@ impl Workspace {
                 }
             }
         }
-        let unread = (now.iter())
-            .filter(|(key, (_, _, latch, _))| *latch || self.unseen_done.contains(*key))
-            .map(|((_, window), _)| window.as_str())
-            .collect();
-        let read = results_read.settle(model, &unread);
+        let read = results_read.settle(model, |window| {
+            let key = (id, window.to_owned());
+            now.get(&key).is_some_and(|(_, _, latch, _)| *latch) || self.unseen_done.contains(&key)
+        });
         self.hosts[index].pane_results = results;
         self.wake_snoozed(index, waking);
         let on_screen = self.row_on_screen();
