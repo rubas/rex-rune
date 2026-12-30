@@ -5486,7 +5486,7 @@ async fn after_request(
 ) -> Result<()> {
     shared.update(|m| m.notice = None);
     if let Some(id) = session {
-        // Destroying a session, or closing its last tab, ends it: nothing to re-read.
+        // Destroying a session ends it: nothing to re-read. Without its last tab it stays, empty.
         match refresh_for_event(control, shared, state, sweep, id).await {
             Err(error)
                 if matches!(
