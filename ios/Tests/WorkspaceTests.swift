@@ -253,6 +253,7 @@ struct WorkspaceTests {
         let host = server()
         var left = task("a", result: "1")
         left.left = "watching"
+        left.since = "2026-12-30T10:00:00Z"
         var watches = task("a", .running)
         watches.watching = true
         workspace.handle(.inventory(online: true, tasks: [], api: 5), from: host)
@@ -262,6 +263,7 @@ struct WorkspaceTests {
         workspace.handle(.inventory(online: true, tasks: [task("a", .waiting)], api: 5), from: host)
         workspace.handle(.inventory(online: true, tasks: [watches], api: 5), from: host)
         #expect(workspace.families(in: .ready).count == 1)
+        #expect(workspace.terminals[0].since != nil, "or it would come last under Pinned")
         read(workspace.terminals[0], in: workspace, from: host)
         workspace.full = false
         workspace.handle(.inventory(online: true, tasks: [watches], api: 5), from: host)

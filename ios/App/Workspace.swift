@@ -484,6 +484,7 @@ final class Workspace {
             for index in list.indices where version >= 5 && list[index].state != .ready {
                 if let last = listed.first(where: { $0.id == list[index].id }), isUnread(last) {
                     list[index].result = last.result
+                    if list[index].since == nil { list[index].since = last.since }
                 }
             }
             let ids = Set(list.map(\.id))

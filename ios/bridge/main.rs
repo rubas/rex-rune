@@ -309,9 +309,9 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                     None
                 };
                 // A result that comes while the agent goes on watching has no record of its own.
-                let since = record
-                    .and_then(|r| r.stamp.as_deref())
-                    .or(result.as_deref())
+                let since = result
+                    .as_deref()
+                    .or_else(|| record.and_then(|r| r.stamp.as_deref()))
                     .and_then(whole_seconds);
                 let topic = [
                     record.and_then(|r| r.msg.as_deref()),
