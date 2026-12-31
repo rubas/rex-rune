@@ -1389,10 +1389,11 @@ app and [voice notes](#voice-notes) follow the same rule and go only to an agent
 Right before it sends an answer, Rex Rune checks that the agent in the pane still asks the same
 question and is waiting for input. An agent that only runs one task and has no prompt, like
 `codex exec`, gets no answer because the shell behind it would run the text. Instead, you get a
-notice that nothing was sent. If the connection drops on the way, a notice says that the answer
-may not have arrived. Rex Rune never sends it again by itself, so check the terminal. It says the
-same when the agent still asks ten seconds after your answer. An agent that is working can take
-longer, so Rex Rune waits until it stops.
+notice that nothing was sent. On Windows and older Rex servers, Rex Rune can't tell whether a
+program is waiting for input, so it sends the answer anyway. If the connection drops on the
+way, a notice says that the answer may not have arrived. Rex Rune never sends it again by
+itself, so check the terminal. It says the same when the agent still asks ten seconds after
+your answer. An agent that is working can take longer, so Rex Rune waits until it stops.
 
 An agent asks from one of its hooks with OSC 7501 status records of its pane. Because an agent
 reads its hook's normal output, the hook has to write the records directly to `/dev/tty`.

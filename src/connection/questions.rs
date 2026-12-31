@@ -218,8 +218,8 @@ impl Answer {
             let model = shared.model.lock().expect("host model");
             question(&model, &self.block).as_ref() == Some(&self.question)
         };
-        let (sent, result) = if open && self.has_a_prompt(control).await {
-            self.type_in(control).await
+        let (sent, result) = if open {
+            self.type_at_prompt(control).await
         } else {
             (Sent::No(Refused::Closed), Ok(()))
         };
@@ -230,12 +230,16 @@ impl Answer {
 
     /// An agent that only runs a task, such as `codex exec`, prints what its commands say as it
     /// came and reads no keys: the shell behind it would run the answer.
-    async fn has_a_prompt(&self, control: &mut Client) -> bool {
+    async fn type_at_prompt(&self, control: &mut Client) -> (Sent, Result<()>) {
         let pane = json!({"session_id": self.session, "block_id": self.block, "args": {}});
-        // Windows can't tell.
-        !request(control, INPUT_MODE, pane)
-            .await
-            .is_ok_and(|mode| mode["canonical"] == true)
+        match request(control, INPUT_MODE, pane).await {
+            Ok(mode) if mode["canonical"] == true => (Sent::No(Refused::Closed), Ok(())),
+            // Windows and an old server can't tell.
+            Err(error) if !matches!(error.downcast_ref(), Some(rexrs::Error::Api(_))) => {
+                outcome(Err(error), false)
+            }
+            _ => self.type_in(control).await,
+        }
     }
 
     async fn type_in(&self, control: &mut Client) -> (Sent, Result<()>) {
