@@ -743,6 +743,46 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// What the app opens with when there is no settings file yet: our own look, which the
+    /// first save writes down. [`Self::default`] stays what a key missing from an existing file
+    /// means. Files leave out some choices, such as asking before every close, so a new
+    /// default there would change what a person chose.
+    pub fn first_start() -> Self {
+        let base = Self::default();
+        Self {
+            sidebar_open: true,
+            vertical_tabs: true,
+            tabs_by_state: true,
+            pane_density: PaneDensity::Compact,
+            pane_padding: 14.,
+            notice_position: NoticePosition::BottomRight,
+            match_system_appearance: true,
+            interface: interface::InterfaceConfig {
+                toolbar: interface::ToolbarBehavior::OnHover,
+                close_confirm: interface::CloseConfirm::Never,
+                tabs_fill_available_space: true,
+                tab_icon_color: interface::TabIconColor::ActivePane,
+                fade_inactive_pane_headers: true,
+                fade_pane_headers_in_inactive_window: true,
+                ..base.interface
+            },
+            terminal: terminal::TerminalConfig {
+                max_columns: Some(88),
+                ..base.terminal
+            },
+            notifications: NotificationsConfig {
+                system_notifications: false,
+                ..base.notifications
+            },
+            // The check reads upstream's releases, not ours.
+            updates: UpdatesConfig {
+                check: false,
+                ..base.updates
+            },
+            ..base
+        }
+    }
+
     pub fn tab_position(&self) -> TabPosition {
         match (self.vertical_tabs, self.tabs_by_state) {
             (false, _) => TabPosition::Top,
@@ -888,9 +928,8 @@ impl Settings {
             return Ok((
                 Self {
                     fresh_install: true,
-                    match_system_appearance: true,
                     shortcut_file: shortcuts::Shortcuts::load(path),
-                    ..Self::default()
+                    ..Self::first_start()
                 },
                 None,
             ));
@@ -2620,12 +2659,12 @@ mod tests {
 
         let mut c = Settings::load(&path).unwrap();
         let mut d = Settings::load(&path).unwrap();
-        c.interface.sidebar_mode = interface::SidebarMode::Focus;
+        c.interface.wrap_tab_navigation = true;
         c.save_merged(&path).unwrap();
         d.interface.focus_follows_mouse = true;
         d.save_merged(&path).unwrap();
         let merged = Settings::load(&path).unwrap();
-        assert_eq!(merged.interface.sidebar_mode, interface::SidebarMode::Focus);
+        assert!(merged.interface.wrap_tab_navigation);
         assert!(merged.interface.focus_follows_mouse);
         assert!(merged.interface.tab_numbers);
 
@@ -2690,6 +2729,40 @@ mod tests {
         assert_eq!(saved["match_system_appearance"], true);
         assert_eq!(saved["notice_position"], "bottom_right");
         assert!(Settings::load(&path).unwrap().match_system_appearance);
+    }
+
+    #[test]
+    fn a_first_start_keeps_its_look_and_an_existing_file_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut fresh = Settings::load(&path).unwrap();
+        assert_eq!(fresh.tab_position(), TabPosition::ByState);
+        assert!(fresh.sidebar_open);
+        fresh.save_merged(&path).unwrap();
+        let mut again = Settings::load(&path).unwrap();
+        assert_eq!(again.to_object().unwrap(), fresh.to_object().unwrap());
+        assert!(again.sidebar_open);
+        // Turning one of them off lasts, though the file then leaves the key out.
+        again.interface.close_confirm = interface::CloseConfirm::Always;
+        again.terminal.max_columns = None;
+        again.set_tab_position(TabPosition::Sidebar);
+        again.save_merged(&path).unwrap();
+        let chosen = Settings::load(&path).unwrap();
+        assert_eq!(
+            chosen.interface.close_confirm,
+            interface::CloseConfirm::Always
+        );
+        assert_eq!(chosen.terminal.max_columns, None);
+        assert_eq!(chosen.tab_position(), TabPosition::Sidebar);
+
+        // An older file still loads with the sidebar switch we removed, and a key it leaves
+        // out keeps its old meaning.
+        std::fs::write(&path, br#"{"interface": {"sidebar_mode": "focus"}}"#).unwrap();
+        let old = Settings::load(&path).unwrap();
+        assert_eq!(
+            old.to_object().unwrap(),
+            Settings::default().to_object().unwrap()
+        );
     }
 
     #[test]
@@ -2852,10 +2925,6 @@ mod tests {
         let fresh = Settings::load(&path).unwrap();
         assert_eq!(fresh.font_size, crate::platform::DEFAULT_FONT_SIZE);
         assert_eq!(fresh.font_size_unit, FontSizeUnit::Pt);
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(fresh.font_size, 11.);
-        #[cfg(target_os = "macos")]
-        assert_eq!(fresh.font_size, 15.);
         assert!(!path.exists(), "reading writes nothing");
         fresh.save(&path).unwrap();
         assert_eq!(on_disk(&path)[FONT_SIZE_UNIT], "pt");

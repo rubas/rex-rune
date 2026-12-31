@@ -3,7 +3,6 @@ use super::*;
 
 /// Those with one key on every platform, `mod` for its main modifier.
 const ACTIONS: &[(&str, &str)] = &[
-    ("mod+alt+b", "client.sidebar.mode"),
     ("mod+shift+j", "client.answer_stack.toggle"),
     ("mod+shift+k", "client.answer_stack.prev"),
     ("mod+alt+o", "client.quick_preview.toggle"),

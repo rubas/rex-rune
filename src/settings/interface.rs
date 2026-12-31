@@ -1,9 +1,6 @@
 //! Local chrome preferences; defaults preserve the original toolbar and pane decoration.
 use serde::{Deserialize, Serialize};
 
-mod sidebar_mode;
-pub use sidebar_mode::SidebarMode;
-
 /// How the local interface moves. Keep today's timing for older or unknown settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -189,9 +186,6 @@ pub struct InterfaceConfig {
         deserialize_with = "lenient_bool"
     )]
     pub hide_toolbar_buttons: bool,
-    /// Focus Rail vs classic host tree in the docked sidebar.
-    #[serde(skip_serializing_if = "SidebarMode::is_default")]
-    pub sidebar_mode: SidebarMode,
     /// Window and terminal background opacity (`0.0..=1.0`, default `1.0` = opaque).
     #[serde(
         default = "default_background_opacity",
@@ -363,7 +357,6 @@ impl Default for InterfaceConfig {
             font_smoothing: FontSmoothing::default(),
             rounded_window_corners: false,
             hide_toolbar_buttons: false,
-            sidebar_mode: SidebarMode::default(),
             background_opacity: DEFAULT_BACKGROUND_OPACITY,
             background_opacity_cells: false,
             background_blur: 0,

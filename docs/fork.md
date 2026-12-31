@@ -8,7 +8,7 @@ Rex Rune began as a fork of [shuv1337/rex-rune](https://github.com/shuv1337/rex-
 - Resolve a conflict in favour of how our app works, and leave out what we dropped, such as Nix and Windows.
 - If it has to be written again for our code, name the upstream commit in the message and credit its author with a `Co-authored-by:` trailer.
 - Bring its tests along and run them.
-- A new setting keeps upstream's default, so the app stays as it is until someone turns it on.
+- A new setting keeps upstream's default, so the app stays as it is until someone turns it on. What a first start shows instead is in `Settings::first_start`.
 
 ## Where code goes
 
@@ -46,7 +46,7 @@ The code layout is in [code-layout.md](code-layout.md). Paths are below `src/`.
 - `local_rex_config` (`app/home.rs`) is off by default and written only when on, so sessions keep their host's own actions.
 - `activity::naming_block` (`app/activity/tab_facts.rs`) picks the pane a tab goes by for its name, facts, folder and icon: its agent's, else the focused one. An agent is a pane whose facts name a model or a repository. Input, pane actions and the tab strip's icons, which start with the pane in front, still follow `focused_block`. Answer Stack shows one pane, so it names the agent in it (`activity::agent_name`).
 - `Rest` (`connection/activity/facts.rs`) is what an agent says once its turn is over. `activity::statuses` then leaves out that agent's Working records, `track_activity` takes a turn that ends without a result as no news, and `Workspace::terminals` puts the tab under Watching, Running or Idle once its result was seen. `results_read.rs` keeps in `state.json` which results were read. `Workspace::watched_tabs` holds the running tabs moved to Watching by hand. `own_tests/watching.rs` checks in random orders that no question and no unread result is hidden by a folded section.
-- Rows of By state (`row_height` in `terminal_list.rs`) and Focus (`ROW_HEIGHT` in `focus_rail.rs`) have a fixed height, so text from a program never moves another row. `own_tests/steady_rows.rs` checks it with random changes.
+- Rows of By state (`row_height` in `terminal_list.rs`) have a fixed height, so text from a program never moves another row. `own_tests/steady_rows.rs` checks it with random changes.
 - `scripts/zig_packages.py` keeps our own copy of the Zig packages of Ghostty's build in the release `zig-packages`, so that a release builds while a host such as codeberg.org is down. `prefetch-ghostty.py` calls it before Zig. After a bump of `ghostty-vt`, upload the new packages as its docstring says.
 - `app/by_state/terminals_tests.rs` holds the event-order property tests (reports; closes and focus changes), the section, hold, Background, highlight and view tests and the `terminal_list_draw` and `highlighted_terminals_draw` captures (run individually with `REX_TEST_SNAP_DIR`).
 - `examples/terminal_inventory_probe` is read-only: it prints what one connection knows about every terminal of every session, then again for each line on stdin. `scripts/terminal-inventory-private.py` checks it on a private server.

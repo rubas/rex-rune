@@ -263,9 +263,11 @@ impl Settings {
     }
 
     /// Whether `workspace.json` could lose a value `state.json` does not have yet, or this
-    /// window has state to write.
+    /// window has state to write. A first launch opens the sidebar, and once there is a settings
+    /// file, a missing `state.json` would mean a closed one.
     fn state_needs_saving(&self, path: &Path) -> bool {
         self.restore_state_changed()
+            || (self.fresh_install && !path.exists())
             || (self.migrated_legacy_state
                 && !matches!(read_object(path), Ok(Some(disk)) if holds_every_key(&disk)))
     }

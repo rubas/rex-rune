@@ -181,6 +181,8 @@ fn use_this_computer_asks_to_connect_and_a_failure_shows_after() {
     let mut ws = first_launch(&["rex-rune"], None);
     let rx = capture_host(&mut ws, 0);
     ws.hosts[0].model.status = REFUSED.into();
+    // The toolbar says Reconnecting, and a first start shows it on hover only.
+    ws.settings.interface.toolbar = rex_rune::settings::interface::ToolbarBehavior::Always;
     let mut rt = runtime_at(ws, (1440., 900.));
     click(&mut rt, "first-run-use-this-computer");
     assert!(

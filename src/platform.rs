@@ -13,10 +13,10 @@
 pub const HAS_RELEASES: bool = cfg!(target_os = "linux");
 
 /// The terminal font size a fresh settings file starts from, in whole points (the
-/// Settings stepper only steps whole points), drawn at about 15 logical pixels on
-/// every platform: 11 pt off macOS (a point is 4/3 px at the 96 dpi reference, so
-/// 14.67 px), 15 pt on macOS (a point already is a logical pixel).
-pub const DEFAULT_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 15. } else { 11. };
+/// Settings stepper only steps whole points), drawn at 12 logical pixels on
+/// every platform: 9 pt off macOS (a point is 4/3 px at the 96 dpi reference), 12 pt on
+/// macOS (a point already is a logical pixel).
+pub const DEFAULT_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 12. } else { 9. };
 
 /// A point of terminal font size is not one logical pixel here, so a settings file saved
 /// before sizes were points, which held pixels, is converted once when it is read.
@@ -60,8 +60,8 @@ mod tests {
     #[test]
     fn default_font_size_is_a_whole_number_of_points() {
         #[cfg(target_os = "macos")]
-        assert_eq!(super::DEFAULT_FONT_SIZE, 15.);
+        assert_eq!(super::DEFAULT_FONT_SIZE, 12.);
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(super::DEFAULT_FONT_SIZE, 11.);
+        assert_eq!(super::DEFAULT_FONT_SIZE, 9.);
     }
 }

@@ -116,10 +116,10 @@ impl Workspace {
         )
     }
 
-    /// Only a running tab moves to Watching by hand, in By state and Focus. A quiet one can
+    /// Only a running tab moves to Watching by hand, in By state. A quiet one can
     /// snooze, and a pin keeps its tab at the top.
     pub(in crate::app) fn watch_label(&self, target: &TabTarget) -> Option<&'static str> {
-        if !self.lists_by_state() && !self.focus_rail_active() {
+        if !self.lists_by_state() {
             return None;
         }
         if self.tab_watched(target.host, &target.window) {

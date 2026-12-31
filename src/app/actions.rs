@@ -6,9 +6,7 @@ use rune::Tx;
 use serde_json::{Value, json};
 
 mod ours;
-pub use ours::{
-    FULL_WIDTH, GOTO_TERMINAL, HIGHLIGHT_TAB, NEXT_WAITING, SIDEBAR_MODE, is_overlay_action,
-};
+pub use ours::{FULL_WIDTH, GOTO_TERMINAL, HIGHLIGHT_TAB, NEXT_WAITING, is_overlay_action};
 
 pub const SEARCH: &str = "client.search";
 pub const SELECT_SESSION: &str = "session.select";
@@ -144,7 +142,6 @@ specs! {
     "client.settings" => Settings,
     super::recorder::EDIT => Shortcuts,
     "client.sidebar.toggle" => Sidebar,
-    SIDEBAR_MODE => Ours(SidebarMode),
     SIDEBAR_ACTIVITY_TOGGLE => SidebarActivity,
     FULL_SCREEN => FullScreen,
     "client.close" => Close,
