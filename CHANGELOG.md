@@ -70,6 +70,7 @@
 
 ### Fixed
 
+- **Question cards and voice notes.** Only a coding agent running in the pane can now show a question card or take an answer or a voice note. Any other pane that waits shows its terminal. An agent inside an `ssh` connection started in a pane is treated the same way, so connect Rex Rune to that server instead. The iPhone app needs the new version of the `rex-rune-mobile` helper on the server for this.
 - **Web pages on iPhone and iPad.** A web or mail link on a page opened in the app now opens only when you tap it. Before, a script on the page could open one by itself. Holding a finger on a link now selects the text instead of showing the iOS preview and menu, because the preview loads the linked page. The page also no longer loads symbolic links or hidden files such as `.env` from its folder and can't connect to the internet or look up a host at all.
 - **Snoozed count in the sidebar.** When you fold the Snoozed section in By state, it now shows how many tabs are inside.
 - **Tab order in By state.** The list no longer re-sorts while your pointer moves over it or for two seconds after you press Ctrl (Command on macOS) to see the jump keys, so you don't open the wrong tab. It sorts itself again when your pointer leaves or has rested for two seconds. When you open a tab with a new result in By state, it now stays in Ready until you switch to another tab, instead of moving straight to Watching or Running.

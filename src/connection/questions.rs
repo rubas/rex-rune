@@ -1,4 +1,4 @@
-//! A question a program waits on at its prompt, the answer typed into its pane, and the
+//! A question an agent waits on at its prompt, the answer typed into its pane, and the
 //! pictures its choices name.
 //!
 //! The question is a status record of the pane (OSC 7501): blocked on a question, under an id
@@ -7,9 +7,13 @@
 //! the choice has a picture, its absolute path on that host as the message. The root record is
 //! never such a question: a program reports its own dialogs there, and typed text could land in
 //! one. Every text is a program's, so it is shown and sent as plain text.
+//!
+//! Text that a shell prints can hold such records too, and a shell would run the answer. So only
+//! the agent in front of the pane asks, with records that Rex took from its process.
 use super::{
-    Client, Command, Shared,
+    Client, Command, HostModel, Shared,
     activity::{BlockedKind, ProgramState, StatusRecord, is_fact},
+    agents::agent_in,
     input, request,
 };
 use crate::download::{
@@ -29,6 +33,7 @@ use std::{collections::BTreeMap, time::Duration};
 /// The API revision with `terminal.input`, which types a paste and its Enter in one write.
 const INPUT_MIN_API_REVISION: u32 = 35;
 const INPUT: &str = "com.superlogical.terminal.input";
+const INPUT_MODE: &str = "com.superlogical.terminal.input_mode";
 
 pub const MAX_CHOICES: usize = 4;
 /// The most of a program's text a card takes, in characters.
@@ -81,21 +86,29 @@ fn picture(path: &str) -> Option<String> {
         .then(|| path.to_owned())
 }
 
-/// The question a pane's records ask, when an answer typed at its prompt settles it. With a
-/// second blocked record the pane waits on something else too, such as a permission dialog
-/// that would take the text, so its terminal has to be seen.
-pub fn question(records: &BTreeMap<String, StatusRecord>) -> Option<Question> {
+/// The question that the agent in front of a pane asks, when an answer typed at its prompt settles
+/// it. With a second blocked record the pane waits on something else too, such as a permission
+/// dialog that would take the text, so its terminal has to be seen.
+pub fn question(model: &HostModel, block: &str) -> Option<Question> {
+    agent_in(model, block)?;
+    let agent = model.foreground.get(block)?.first()?;
+    let records = model.activity.get(block)?;
+    let its = |r: &StatusRecord| r.owner.as_ref() == Some(agent);
     let mut blocked = records
         .iter()
         .filter(|(id, r)| !is_fact(id) && r.state == ProgramState::Blocked);
     let (id, asks) = blocked.next()?;
-    if blocked.next().is_some() || id.is_empty() || asks.kind != Some(BlockedKind::Question) {
+    if blocked.next().is_some()
+        || id.is_empty()
+        || asks.kind != Some(BlockedKind::Question)
+        || !its(asks)
+    {
         return None;
     }
     let beneath = |name: &str| {
         records
             .get(&format!("{id}/{name}"))
-            .filter(|r| r.state == ProgramState::Idle)
+            .filter(|r| r.state == ProgramState::Idle && its(r))
     };
     let choices = (1..=MAX_CHOICES)
         .map_while(|n| {
@@ -144,7 +157,7 @@ pub enum Sent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// The pane no longer asks this question.
+    /// No agent in the pane asks this question anymore.
     Closed,
     Disconnected,
     /// The server takes no message of this size.
@@ -162,7 +175,7 @@ pub enum Request {
     Picture(Picture),
 }
 
-/// Type `text` and Enter into the pane that asked, once, while it still asks `question`.
+/// Type `text` and Enter into the pane that asked, once, while its agent still asks `question`.
 pub struct Answer {
     pub session: String,
     pub block: String,
@@ -203,16 +216,30 @@ impl Answer {
         // The worker owns this model: no report can come between the look and the write.
         let open = {
             let model = shared.model.lock().expect("host model");
-            model.activity.get(&self.block).and_then(question).as_ref() == Some(&self.question)
+            question(&model, &self.block).as_ref() == Some(&self.question)
         };
         let (sent, result) = if open {
-            self.type_in(control).await
+            self.type_at_prompt(control).await
         } else {
             (Sent::No(Refused::Closed), Ok(()))
         };
         let _ = self.reply.send(sent);
         shared.wake.notify();
         result
+    }
+
+    /// An agent that only runs a task, such as `codex exec`, prints what its commands say as it
+    /// came and reads no keys: the shell behind it would run the answer.
+    async fn type_at_prompt(&self, control: &mut Client) -> (Sent, Result<()>) {
+        let pane = json!({"session_id": self.session, "block_id": self.block, "args": {}});
+        match request(control, INPUT_MODE, pane).await {
+            Ok(mode) if mode["canonical"] == true => (Sent::No(Refused::Closed), Ok(())),
+            // Windows and an old server can't tell.
+            Err(error) if !matches!(error.downcast_ref(), Some(rexrs::Error::Api(_))) => {
+                outcome(Err(error), false)
+            }
+            _ => self.type_in(control).await,
+        }
     }
 
     async fn type_in(&self, control: &mut Client) -> (Sent, Result<()>) {

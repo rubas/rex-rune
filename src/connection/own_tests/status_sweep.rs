@@ -64,6 +64,41 @@ async fn a_name_change_an_attach_answers_over_is_kept_over_an_older_read() {
 }
 
 #[tokio::test]
+async fn a_process_read_that_took_too_long_is_asked_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 13).await;
+        let request = recv(&mut ws).await;
+        let mut boot = boot_with(&[]);
+        boot["selected_session"]["view"] = terminal_view(SESSION, &["front"]);
+        reply(&mut ws, &request, 1, boot).await;
+        old_status(&mut ws, SESSION, "front").await;
+        let request = next(&mut ws).await;
+        assert_eq!(request["method"], format!("{}.title", activity::TERMINAL));
+        reply(&mut ws, &request, 2, json!({"title":"front"})).await;
+        // A busy server takes longer for the first one than the selected session waits.
+        for answers in [false, true] {
+            let request = next(&mut ws).await;
+            assert_eq!(request["method"], format!("{}.process", activity::TERMINAL));
+            if answers {
+                let process = json!({"foreground":{"pid":7,"name":"claude"}});
+                reply(&mut ws, &request, 3, process).await;
+            }
+        }
+        assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
+    });
+    let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+    until(&host, |m| {
+        m.programs.get("front").is_some_and(|p| p == "claude")
+    })
+    .await;
+    drop(host);
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn a_layout_the_sidebar_retries_goes_before_the_names() {
     const PANES: usize = 30;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

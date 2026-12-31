@@ -127,8 +127,8 @@ class Bridge:
         return name
 
 
-# It asks, takes a line at a time and says what it got.
-AGENT = r"""
+# Asks a question with two choices.
+ASKS = r"""
 report() { printf '\033]7501;%s\033\\' "$1"; }
 text() { printf %s "$1" | base64 -w0; }
 ask() {
@@ -139,6 +139,13 @@ ask() {
 }
 report "state=idle:id=rex-rune/phone:title=$(text 1)"
 ask 'Ship now?'
+"""
+
+# It asks, takes a line at a time and says what it got. The terminal passes on each key, as to an
+# agent with a prompt.
+AGENT = r"""
+stty -icanon
+""" + ASKS + r"""
 while read -r line; do
     case $line in
         size) stty size ;;
@@ -275,6 +282,39 @@ def test_agent(binary, sync):
         assert bridge.process.wait(timeout=5) != 0
         bridge.process.stdin.close()
         assert size() == before, "nobody reads"
+
+
+def test_shell(binary):
+    """A question that a shell shows, in whatever name, has no answer that the shell could run."""
+    with fixture() as (env, api):
+        home = Path(env["HOME"])
+        (home / "text").write_text(ASKS + 'report "state=idle:id=name:app=antigravity"\n')
+        session = api("session.list")["sessions"][0]["session_id"]
+        block = api("session.view", session_id=session)["windows"][0]["focused_block_id"]
+
+        def terminal(method, **args):
+            return api("com.superlogical.terminal." + method, session_id=session, block_id=block, args=args)
+
+        terminal("input", parts=[dict(paste=f". {home}/text"), dict(key="enter")])
+        with Bridge(binary, env) as bridge:
+            def waits(message):
+                return next((t for t in message.get("tasks", []) if t["id"] == block and t["state"] == "waiting"), None)
+
+            task = waits(bridge.receive(waits))
+            assert not task["agent"] and "question" not in task, task
+            stamp = next(r["updated_at"] for r in terminal("program_status")["records"] if r.get("id") == "ask")
+            question = dict(record="ask", stamp=stamp, text="Ship now?", choices=["Ship it", "Wait"])
+            bridge.send(op="answer", id=block, question=question, text="1. Ship it; touch $HOME/ran")
+            assert not bridge.receive(lambda m: "accepted" in m)["accepted"]
+            bridge.send(op="send", id=block, agent=True, text="touch $HOME/ran")
+            assert not bridge.receive(lambda m: "accepted" in m)["accepted"]
+        # The shell takes the next line only after all that came before it.
+        terminal("input", parts=[dict(paste="touch $HOME/last"), dict(key="enter")])
+        deadline = time.monotonic() + 5
+        while not (home / "last").exists():
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        assert not (home / "ran").exists()
 
 
 def test_drop(binary):
@@ -665,6 +705,7 @@ if __name__ == "__main__":
     for sync in (True, False):
         test(sys.argv[1], sync)
         test_agent(sys.argv[1], sync)
+    test_shell(sys.argv[1])
     test_again(sys.argv[1])
     test_slow(sys.argv[1])
     test_lost(sys.argv[1])

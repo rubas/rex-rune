@@ -341,7 +341,7 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                     parent: facts.opener,
                     spoken: facts.voice,
                     phone: facts.phone,
-                    question: records.and_then(questions::question).map(Wait::from),
+                    question: questions::question(m, id).map(Wait::from),
                     works: records
                         .into_iter()
                         .flat_map(statuses)
@@ -459,11 +459,11 @@ async fn send(
     Ok(())
 }
 
-/// Types the answer once, while the pane still asks this question.
+/// Types the answer once, while the agent in the pane still asks this question.
 fn answer(host: &HostConnection, entry: &Entry, asked: &Asked, text: String) -> Sent {
     let open = {
         let m = host.model.lock().expect("host");
-        m.activity.get(&entry.id).and_then(questions::question)
+        questions::question(&m, &entry.id)
     };
     let Some(question) = open.filter(|open| asked.is(open)) else {
         return Sent::No(Refused::Closed);
