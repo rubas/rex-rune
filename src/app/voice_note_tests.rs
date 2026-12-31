@@ -650,6 +650,8 @@ fn the_bar_covers_the_prompt_and_stays_there() {
     }
     let (mut rt, _rx) = agent((1024., 700.), "ffmpeg");
     let commands = rt.state.hosts[0].connection.commands.clone();
+    // Three rows of this size are taller than the bar.
+    rt.state.settings.font_size = 15. / crate::app::platform::fonts::PT_TO_PX;
     super::pane_verb_tests::framed_terminal(&mut rt.state, "block:a", &commands, b"\r\n\r\n\r\n> ");
     rt.frame(0.);
     rt.frame(1.);

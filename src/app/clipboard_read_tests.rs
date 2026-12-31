@@ -588,14 +588,6 @@ fn full_ineligibility_matrix_silently_drops_under_ask_and_allow() {
                 }),
             ),
             (
-                "typing in the sidebar's filter",
-                Box::new(|r| {
-                    let mode = rex_rune::settings::interface::SidebarMode::Focus;
-                    r.rt.state.set_sidebar_mode(mode);
-                    r.rt.state.focus_rail_filter.focused = true;
-                }),
-            ),
-            (
                 "divider drag active",
                 Box::new(|r| {
                     r.rt.state.drag = Some(crate::app::workspace::DividerDrag {
@@ -1250,16 +1242,8 @@ fn a_terminal_above_the_tabs_ends_a_reply_still_on_its_way() {
 
 /// A field that leaves the screen keeps its focus flag, which must not turn reads off for good.
 #[test]
-fn a_filter_or_find_bar_no_longer_on_screen_leaves_reads_alone() {
+fn a_find_bar_no_longer_on_screen_leaves_reads_alone() {
     let mut rig = Rig::new(ClipboardReadAccess::Allow);
-    rig.rt.update(|s, _| {
-        s.set_sidebar_mode(rex_rune::settings::interface::SidebarMode::Focus);
-    });
-    rig.rt.frame(1. / 60.);
-    click(&mut rig.rt, "focus-rail-filter");
-    assert!(rig.rt.state.focus_rail_filter.focused);
-    rig.rt.update(|s, _| s.toggle_sidebar());
-    rig.rt.frame(1. / 60.);
     // A find bar left open in a tab that is no longer in front.
     let mut edit = rune::TextEdit::new("needle");
     edit.focused = true;

@@ -1,4 +1,4 @@
-//! Layout and input contracts shared by all three docked sidebar modes.
+//! Layout and input contracts shared by the docked sidebars.
 use super::activity_list_tests::fixture;
 use super::pane_verb_tests::rect;
 use super::tab_icon_tests::element;
