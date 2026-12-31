@@ -45,29 +45,6 @@ fn space(ev: &KeyEvent, tx: &Tx) -> bool {
         || matches!(&ev.key, Key::Text(t) if t == " ")
 }
 
-/// Rune handles Ctrl+V. This sends the terminal's shortcut to a focused field too.
-pub(super) fn pastes(ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let pastes = terminal_paste(ev, tx);
-    if pastes && !tx.key_repeat() {
-        tx.request_paste();
-    }
-    pastes
-}
-
-fn terminal_paste(ev: &KeyEvent, tx: &Tx) -> bool {
-    ev.is_command('v')
-        && super::platform::keys::control(ev.mods)
-        && ev.mods.shift
-        && !ev.mods.alt
-        && !ev.mods.logo
-        && !unnamed_chord(tx)
-}
-
-/// Every key that pastes into a field, for one that takes more than text.
-pub(super) fn any_paste(ev: &KeyEvent, tx: &Tx) -> bool {
-    ev.edit_command() == Some('v') || terminal_paste(ev, tx)
-}
-
 /// Global actions also reach fields and dialogs. Matching is still data-driven.
 pub fn global_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.recording().is_some() {
@@ -79,11 +56,16 @@ pub fn global_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     dispatch(s, ev, tx, true)
 }
 
+/// [`global_key`] once a popup's own keys passed the key on, so a paste goes to its field.
+fn popup_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    dispatch_over(s, ev, tx, true, true)
+}
+
 fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) -> bool {
     dispatch_over(s, ev, tx, global_only, false)
 }
 
-/// [`dispatch`], for `overlay` also with the actions of a terminal shown above the tabs.
+/// [`dispatch`], for `overlay` also with the actions of what shows above the tabs.
 fn dispatch_over(
     s: &mut Workspace,
     ev: &KeyEvent,
@@ -147,8 +129,9 @@ fn dispatch_over(
     s.bindings.mode_map = in_mode.then(|| super::bindings::mode_map(map, &s.bindings.modes, modes));
     let map = s.bindings.mode_map.as_ref().unwrap_or(map);
     let in_copy = s.overlay.is_none() && s.in_copy_mode();
+    let text_focused = tx.text_focused();
     let overlay_open = s.panel.is_none() && s.overlay.is_some();
-    let offered = Offered::of(s);
+    let offered = Offered::of(s, text_focused);
     let term = s.active_terminal();
     let searching = s.panel.is_none() && !overlay_open && term.is_some_and(|t| t.search.is_some());
     let has_selection = term.is_some_and(super::term::Term::has_selection);
@@ -175,6 +158,7 @@ fn dispatch_over(
             actions::Kind::Local(spec) => {
                 !global_only
                     || offered.in_panel(spec)
+                    || spec.name == "pane.paste" && text_focused
                     || searching && matches!(spec.name, "client.find.next" | "client.find.previous")
                     || overlay
                         && overlay_open
@@ -206,12 +190,19 @@ fn dispatch_over(
                 s.bindings.consumed.insert(identity, true);
                 return true;
             }
+            // The keys of a field and its popup come first. What they pass on comes back through
+            // the window. Held, the key must not go on in a terminal that got the focus meanwhile.
+            if binding.action == "pane.paste" && global_only && !overlay && !sequence {
+                s.bindings.consumed.insert(identity, true);
+                return false;
+            }
             let copy_without_selection = binding.action == "pane.copy"
                 && binding.keys.len() == 1
                 && !in_copy
                 && !has_selection;
             let copy_block_selection = binding.action == "pane.paste"
                 && in_copy
+                && !text_focused
                 && candidate.chords.as_deref() == Some(&[COPY_BLOCK_CHORD]);
             // The winner still shadows lower bindings when the terminal or copy mode
             // handles its chord.
@@ -245,13 +236,22 @@ fn dispatch_over(
             }
             match actions::classify_in(&binding, scope) {
                 actions::Kind::Local(spec) => {
+                    let consumed = suppress_repeat || !spec.repeats();
+                    // A paste shortcut the text editor passed on belongs to the focused field.
+                    if spec.name == "pane.paste" && text_focused {
+                        s.bindings.consumed.insert(identity, consumed);
+                        if s.composes_task() {
+                            s.paste_into_task(tx);
+                        } else {
+                            tx.request_paste();
+                        }
+                        return true;
+                    }
                     if spec.blocked_in_copy_mode() && (s.in_copy_mode() || switching(s)) {
                         s.bindings.consumed.insert(identity, true);
                         return true;
                     }
-                    s.bindings
-                        .consumed
-                        .insert(identity, suppress_repeat || !spec.repeats());
+                    s.bindings.consumed.insert(identity, consumed);
                     actions::run(
                         s,
                         &binding.action,
@@ -774,7 +774,7 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let window_key = window_menu_key(&ev.key, ev.mods);
     if let Some(panel) = &s.panel {
         if matches!(panel.kind, PanelKind::Prompt(_)) {
-            return s.prompt_key(ev, tx);
+            return s.prompt_key(ev, tx) || popup_key(s, ev, tx);
         }
         if matches!(panel.kind, PanelKind::InstallSsh { .. })
             && ev.key == Key::Enter
@@ -792,7 +792,7 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if panel.is_list() && tx.focused().is_none() {
             return list_key(s, ev, tx);
         }
-        if global_key(s, ev, tx) {
+        if popup_key(s, ev, tx) {
             return true;
         }
         if ev.key == Key::Escape && tx.focused().is_none() {

@@ -1206,6 +1206,25 @@ fn zero_pty_leaks_and_remote_performs_refused_while_prompt_is_open() {
 /// A waiting question and a key mode beside every window button layout (#229): at 640 pt
 /// each button the layout names stays in the window, and the chips clear the bar's own.
 #[test]
+fn a_paste_shortcut_answers_the_question_of_a_script() {
+    let (mut ws, _rxs) = connected_ws(1);
+    push_prompt_event(
+        &mut ws,
+        0,
+        PromptEventKind::Requested(input_prompt("release", "Which version?")),
+    );
+    assert!(ws.is_prompt_open());
+    let mut rt = runtime(ws);
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("v2.0.0");
+    rt.use_clipboard(&clipboard);
+    let before = rt.state.prompts.open_prompt().unwrap().edit.text.clone();
+    ctrl_shift(&mut rt, 'v');
+    let after = &rt.state.prompts.open_prompt().unwrap().edit.text;
+    assert!(after.ends_with("v2.0.0"), "{before:?} became {after:?}");
+}
+
+#[test]
 fn waiting_chip_and_a_mode_leave_every_window_button_inside_640() {
     for layout in [
         "appmenu:minimize,maximize,close",

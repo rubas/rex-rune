@@ -295,6 +295,77 @@ fn the_first_letter_drops_a_recording_without_his_voice_and_keeps_one_with_it() 
 }
 
 #[test]
+fn paste_shortcuts_write_in_the_task() {
+    let mut d = Desk::new();
+    let keys = json!([{"keys": "ctrl+shift+j", "action": "pane.paste"}]);
+    crate::app::tests::bindings_integration_tests::overrides(&mut d.rt.state, keys);
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("Fix it. ");
+    d.rt.use_clipboard(&clipboard);
+    d.click(BUTTON);
+    for (key, text) in [('v', "Fix it. "), ('j', "Fix it. Fix it. ")] {
+        d.rt.key(KeyEvent {
+            key: Key::Command(key),
+            mods: Mods {
+                cmd: true,
+                ctrl: true,
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        settle(&mut d.rt);
+        assert_eq!(d.rt.state.panel.as_ref().unwrap().inputs[0].text, text);
+    }
+    for (key, count) in [('v', 1), ('j', 2)] {
+        d.copies(rune::ClipboardContent::new("").with_image(picture(8, 8)));
+        ctrl_shift(&mut d.rt, key);
+        d.until_pictures(count);
+    }
+    assert!(d.drops().is_empty(), "it waits for Enter");
+}
+
+#[test]
+fn a_paste_key_held_as_the_card_closes_reaches_no_terminal() {
+    let mut d = Desk::new();
+    let keys = json!([{"keys": "ctrl+v", "action": "pane.paste"}]);
+    crate::app::tests::bindings_integration_tests::overrides(&mut d.rt.state, keys);
+    let block = d.rt.state.focused_block().unwrap();
+    let (sender, sent) = flume::unbounded();
+    crate::app::tests::pane_verb_tests::framed_terminal(&mut d.rt.state, &block, &sender, b"$ ");
+    d.copies(rune::ClipboardContent::new("Fix it"));
+    d.click(BUTTON);
+    let held = KeyEvent {
+        key: Key::Command('v'),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    };
+    d.rt.key(held.clone());
+    settle(&mut d.rt);
+    d.click("task-send");
+    assert!(!d.has("dialog") && !d.drops().is_empty());
+    let pasted = |c: HostCommand| {
+        matches!(
+            c,
+            HostCommand::Terminal {
+                command: rex_rune::connection::Command::Paste(_),
+                ..
+            }
+        )
+    };
+    d.rt.repeat_key(held.clone());
+    settle(&mut d.rt);
+    assert!(!sent.try_iter().any(pasted));
+    d.rt.key(held);
+    settle(&mut d.rt);
+    assert!(
+        sent.try_iter().any(pasted),
+        "a fresh press is the terminal's"
+    );
+}
+
+#[test]
 fn a_kept_recording_can_go_and_another_one_replaces_it() {
     let mut d = Desk::new();
     d.click(BUTTON);

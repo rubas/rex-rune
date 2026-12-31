@@ -138,9 +138,6 @@ pub(super) fn field_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.project_launch.is_some() {
         return true;
     }
-    if input::pastes(ev, tx) {
-        return true;
-    }
     let pressed = bindings::Input::from_tx(ev, tx);
     let reverse = ev.mods.shift;
     if !pressed.alt_graph && !input::unnamed_chord(tx) && choices::shortcut(s, pressed, reverse) {

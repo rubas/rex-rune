@@ -70,6 +70,7 @@
 
 ### Fixed
 
+- **Pasting into text fields.** Pressing Ctrl Shift V in a terminal's find bar used to paste into the terminal instead, which could upload a copied picture to the server or run a command if the text had a line break, while other fields such as Commands or Rename tab did nothing. Now your Paste shortcut, Ctrl Shift V by default, pastes into whichever field you're typing in across the app and still pastes into the terminal if you click back into it with the find bar open. On macOS, the default Cmd V already pasted into text fields.
 - **Question cards and voice notes.** Only a coding agent running in the pane can now show a question card or take an answer or a voice note. Any other pane that waits shows its terminal. An agent inside an `ssh` connection started in a pane is treated the same way, so connect Rex Rune to that server instead. The iPhone app needs the new version of the `rex-rune-mobile` helper on the server for this.
 - **Snoozed count in the sidebar.** When you fold the Snoozed section in By state, it now shows how many tabs are inside.
 - **Tab order in By state.** The list no longer re-sorts while your pointer moves over it or for two seconds after you press Ctrl (Command on macOS) to see the jump keys, so you don't open the wrong tab. It sorts itself again when your pointer leaves or has rested for two seconds. When you open a tab with a new result in By state, it now stays in Ready until you switch to another tab, instead of moving straight to Watching or Running.
