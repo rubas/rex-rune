@@ -100,6 +100,7 @@ fn host_create_button_keeps_the_whole_accessible_name() {
     let (mut ws, _rx) = tabbed_workspace("single");
     ws.settings.hosts[0].label = "Build · prod".into();
     ws.sidebar.set_open(true);
+    ws.terminal_list.tab = crate::app::list_tabs::ListTab::All;
     let mut rt = runtime_at(ws, (640., 480.));
     for mode in [TabPosition::Top, TabPosition::Sidebar] {
         let key = "host-new-session:0";

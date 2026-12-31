@@ -48,6 +48,8 @@ mod tailnet_relay;
 mod terminal_links;
 pub use notify::notify_restart_failure;
 mod host_key;
+#[path = "by_state/list_tabs.rs"]
+mod list_tabs;
 mod page;
 mod pair_device;
 mod pane_focus;

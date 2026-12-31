@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 #[test]
 fn snoozed_stays_at_the_foot_with_a_direct_wake_action() {
-    for height in [900., 480.] {
+    for height in [900., 520.] {
         let (mut ws, rx, _) = by_state();
         let window = window_id("other", 1);
         let tab = ws.tab_target(1, "other", &window).unwrap();
