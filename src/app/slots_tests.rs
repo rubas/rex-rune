@@ -193,6 +193,7 @@ fn by_state_focuses_an_existing_split_and_follows_the_keyboard_slot() {
     rt.update(|s, tx| {
         s.split_workspace(SplitAxis::Horizontal, tx);
         s.set_tab_position(rex_rune::settings::TabPosition::ByState);
+        s.terminal_list.tab = crate::app::list_tabs::ListTab::All;
     });
     frames(&mut rt);
     // Every terminal a slot shows is lit; the one on screen is the keyboard slot's.

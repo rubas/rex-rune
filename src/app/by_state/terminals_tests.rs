@@ -3,6 +3,8 @@
 use super::*;
 #[path = "../own_tests/block_panes.rs"]
 mod block_pane_tests;
+#[path = "list_tabs_tests.rs"]
+mod list_tabs_tests;
 #[path = "../project_tests.rs"]
 mod project_tests;
 #[path = "../server_usage_tests.rs"]
@@ -20,6 +22,7 @@ mod topics_tests;
 mod voice_task_tests;
 #[path = "../own_tests/watching.rs"]
 mod watching;
+use crate::app::list_tabs::ListTab;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
 use crate::app::terminal_list::{Group, Row};
@@ -73,6 +76,8 @@ fn fixture() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     ws.settings.notifications.system_notifications = false;
     // Most shells here do nothing, and their rows are what the tests look at.
     ws.settings.idle_open = true;
+    // And every section with its heading, which a short window has under All.
+    ws.terminal_list.tab = ListTab::All;
     let receivers = (0..2).map(|h| capture_host(&mut ws, h)).collect();
     for (h, machine) in ws.hosts.iter_mut().enumerate() {
         let m = &mut machine.model;
@@ -1998,6 +2003,7 @@ fn a_workspace_lights_its_slots_tabs_while_a_navigation_is_on_its_way() {
     use rex_rune::slots::SplitAxis;
     let (mut ws, _rx) = super::workspaces_tests::two_hosts((1024., 700.));
     ws.set_tab_position(TabPosition::ByState);
+    ws.terminal_list.tab = ListTab::All;
     ws.hosts[1].model.views.insert(
         "s1".into(),
         super::workspaces_tests::view_of(&["w", "second"], 1),
