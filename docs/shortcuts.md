@@ -45,7 +45,7 @@ program so it can handle its own selection.
 | Ctrl Alt arrows | Focus an adjacent pane (Alt arrows reach terminal programs) | `pane.focus`, `{"direction":"left"}` (or `right`, `up`, `down`) |
 | Ctrl Shift Enter | Zoom / restore the focused pane | `pane.zoom` |
 | Ctrl Shift Space | Focused-pane actions | `pane.actions` |
-| Ctrl Shift W | Close the focused pane, or the tab when it has one pane (asks first) | `client.close` |
+| Ctrl Shift W | Close the focused pane, or the tab when it has one pane (asks first only if "Ask before closing" is on; a new install doesn't ask) | `client.close` |
 | Ctrl , | Settings | `client.settings` |
 | Ctrl Shift B | Collapse / restore the sidebar | `client.sidebar.toggle` |
 | Ctrl Alt Shift T | Reveal / put away the toolbar when it has no row | `client.toolbar.toggle` |

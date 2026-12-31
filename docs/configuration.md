@@ -41,12 +41,12 @@ When Rex Rune starts for the first time without a `workspace.json`, it opens lik
 
 - The sidebar is open and lists tabs by state ("By state").
 - The toolbar only shows when the pointer rests at the top edge ("On hover").
-- Tabs fill the toolbar.
+- With the sidebar open, tabs are in the sidebar rather than the toolbar. When the toolbar shows them, for example with the sidebar closed, they share its whole width.
 - Panes are Compact with 14 pt of padding, capping each terminal at 88 columns.
 - The terminal font is 9 pt (12 pt on macOS).
 - Header names fade on inactive panes and on every pane in an inactive window.
 - Program icons in the active pane are in colour.
-- Closing a tab, pane or session never asks first; Undo close brings it back.
+- Closing a tab, pane or session never asks first. Undo close can usually bring it back within a minute, though not for a tab in a session you haven't opened in this window or anything on a server too old to support it.
 - Notices show at the bottom right.
 - Desktop notifications and the automatic update check are off.
 

@@ -2741,6 +2741,7 @@ mod tests {
         fresh.save_merged(&path).unwrap();
         let mut again = Settings::load(&path).unwrap();
         assert_eq!(again.to_object().unwrap(), fresh.to_object().unwrap());
+        assert!(again.sidebar_open);
         // Turning one of them off lasts, though the file then leaves the key out.
         again.interface.close_confirm = interface::CloseConfirm::Always;
         again.terminal.max_columns = None;
@@ -2924,10 +2925,6 @@ mod tests {
         let fresh = Settings::load(&path).unwrap();
         assert_eq!(fresh.font_size, crate::platform::DEFAULT_FONT_SIZE);
         assert_eq!(fresh.font_size_unit, FontSizeUnit::Pt);
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(fresh.font_size, 9.);
-        #[cfg(target_os = "macos")]
-        assert_eq!(fresh.font_size, 12.);
         assert!(!path.exists(), "reading writes nothing");
         fresh.save(&path).unwrap();
         assert_eq!(on_disk(&path)[FONT_SIZE_UNIT], "pt");

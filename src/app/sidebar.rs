@@ -1040,7 +1040,6 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     if s.multi_server_enabled() {
         list = list.child(workspaces_group(s));
     }
-    let by_state = s.by_state();
     let activity = s.activity_sidebar();
     let [inner, viewport] = cx.layout_size("sidebar-list").unwrap_or_default();
     let (mut list, hidden, total) = if activity {
@@ -1081,11 +1080,10 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     "Earlier activity above".into()
                 };
             }
-            match (by_state, offset < max - 1.) {
-                (true, true) => "More terminals below".into(),
-                (true, false) => "Earlier terminals above".into(),
-                (false, true) => "More sessions and hosts below".into(),
-                (false, false) => "Earlier sessions and hosts above".into(),
+            if offset < max - 1. {
+                "More sessions and hosts below".into()
+            } else {
+                "Earlier sessions and hosts above".into()
             }
         }));
     }
@@ -1132,7 +1130,7 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                         .color(rgb(ink()))
                         .grow(1.),
                 )
-                .children(by_state.then(|| activity_eye(s)))
+                .children(activity.then(|| activity_eye(s)))
                 .child(chrome_button(
                     "new-session",
                     &PLUS,
@@ -1142,7 +1140,7 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 )),
         )
         .child(find);
-    if by_state
+    if activity
         && !s.first_run()
         && let coverage = s.activity_coverage()
         && !coverage.is_empty()
@@ -1190,13 +1188,7 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .child(
                 text(count_words(
                     total,
-                    if activity {
-                        "pane"
-                    } else if by_state {
-                        "terminal"
-                    } else {
-                        "session"
-                    },
+                    if activity { "pane" } else { "session" },
                 ))
                 .key("sidebar-session-count")
                 .font(ui(11.))
