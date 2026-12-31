@@ -277,7 +277,11 @@ def run():
             # keys: keys reach the PTY while a sticky toast shows and after a toolbar click.
             sid, block = session(f"rex-accept-keys-{os.getpid()}")
             owned.append(sid)
-            bad_config = Path("/proc/rex-accept-unwritable/workspace.json")  # saves fail: an error toast
+            # Saves fail in a read-only folder: an error toast.
+            read_only = Path(tmp.name) / "read-only"
+            read_only.mkdir()
+            bad_config = pin_layout(read_only / "workspace.json")
+            read_only.chmod(0o555)
             app, window = desk.launch(sid, bad_config)
             desk.type("cat -vT")
             desk.key("Return")
@@ -319,7 +323,7 @@ def run():
                       + "printf '%*s\\n' $(tput cols) 'right-aligned ❯'; printf 'abcdefghij0123456789\\n'")
             clients = [("grid", BIN)]
             for name, binary in clients:
-                app3, window3 = desk.launch(sid, Path(tmp.name) / f"{name}.json", binary=binary)
+                app3, window3 = desk.launch(sid, pin_layout(Path(tmp.name) / f"{name}.json"), binary=binary)
                 desk.key("Right")  # intentional input takes size ownership
                 time.sleep(0.5)
                 api("block.event", session_id=sid, block_id=block, event={"type": "paste", "payload": {"text": sample}})
@@ -337,7 +341,7 @@ def run():
         log_path = Path(tmp.name) / "perf.log"
         pattern = r"p50=([\d.]+)ms p95=([\d.]+)ms max=([\d.]+)ms"
         with open(log_path, "w") as log:
-            app2, window2 = desk.launch(sid2, Path(tmp.name) / "perf.json", "1917x1147",
+            app2, window2 = desk.launch(sid2, pin_layout(Path(tmp.name) / "perf.json"), "1917x1147",
                                         {"REX_FRAME_STATS": "1", "RUNE_GPU_LOG": "1"}, log)
             desk.x("windowsize", window2, 1917, 1147)
             time.sleep(1)
