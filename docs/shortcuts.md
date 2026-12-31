@@ -10,7 +10,7 @@ first stop can attach before key repeat begins. If you type
 while a jump is pending, Rex skips that input and asks you to type it again
 once the tab opens.
 
-In By state and Focus, press Ctrl K (Cmd K on macOS) and type part of a
+In By state, press Ctrl K (Cmd K on macOS) and type part of a
 terminal name. Enter opens the highlighted result. Exact names win over
 prefixes, even across sections. With the search empty, Enter returns to the
 previous available terminal, including one on another machine. Esc cancels.
@@ -28,7 +28,7 @@ program so it can handle its own selection.
 
 | Shortcut | Behavior | Action (and args where required) |
 | --- | --- | --- |
-| Ctrl K | Find a terminal in By state or Focus, or search sessions in other layouts | `session.switch` |
+| Ctrl K | Find a terminal in By state, or search sessions in other layouts | `session.switch` |
 | Ctrl 1 to 9 | Where the sidebar lists terminals by state, go to the terminal with that number | `client.terminal.goto`, `{"index":1}` to `{"index":9}` |
 | Ctrl Shift O | Start an agent in a project on any connected server | `client.project.open` |
 | Ctrl Shift P | Search commands, sessions and current-session tabs | `client.palette.toggle` |
@@ -106,7 +106,7 @@ The following actions have no default key binding:
 | `session.close` | None | Confirm closing the current session |
 | `client.sidebar.collapse_others` | None | Collapse every host in the sidebar except the current one |
 | `client.theme.choose` | None | Open the terminal theme list |
-| `client.font.increase` / `client.font.decrease` / `client.font.reset` | None | Step the terminal font size one point within 8–48 pt, or return it to the default (11 pt off macOS, 15 pt on macOS). It applies to every terminal and is saved as `font_size`; interface zoom is untouched. `Ctrl Alt =`, `Ctrl Alt -` and `Ctrl Alt 0` are free to bind, but then stop reaching terminal programs |
+| `client.font.increase` / `client.font.decrease` / `client.font.reset` | None | Step the terminal font size one point within 8–48 pt, or return it to the default (9 pt off macOS, 12 pt on macOS). It applies to every terminal and is saved as `font_size`; interface zoom is untouched. `Ctrl Alt =`, `Ctrl Alt -` and `Ctrl Alt 0` are free to bind, but then stop reaching terminal programs |
 | `client.about` | None | Open Settings → About |
 | `client.version.copy` | None | Copy the version info, as Settings → About does |
 | `client.debug.copy` | None | Copy the debug info, as Settings → About does |

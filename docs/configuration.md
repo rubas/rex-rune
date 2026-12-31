@@ -25,7 +25,7 @@ rex-rune 'rex://session?host=ssh://me%40my-host.example.ts.net&session=session:0
 | `--app-id <APP>` | The app id (Wayland) or window class (X11) the window carries, instead of `dev.shuv.rex-rune`. One that is empty, has control characters or is longer than 255 bytes is ignored with a warning on stderr. macOS ignores it. |
 | `--font <FAMILY>` | Override the saved terminal family for this launch. Fonts are resolved through the system's font list (fontconfig on Linux, Core Text on macOS); an unavailable primary family uses the platform's monospaced font (SF Mono, else Menlo, on macOS) or else bundled IBM Plex Mono, and reports it on stderr. |
 | `--font-fallback <FAMILY>` | Override the saved fallback list for this launch. Repeat for an ordered list. System script/symbol fallbacks remain available. |
-| `--font-size <PT>` | Override the saved terminal size (8–48 pt; default 11 pt off macOS, 15 pt on macOS, about 15 logical px either way). |
+| `--font-size <PT>` | Override the saved terminal size (8–48 pt; default 9 pt off macOS, 12 pt on macOS, 12 logical px either way). |
 | `--background-opacity <0.0..=1.0>` | Override the saved background opacity for this launch on Linux (0.0 fully transparent, 1.0 opaque; values outside the range are clamped). Changing Background opacity in Settings ends the override. |
 | `--config <PATH>` | Use a separate workspace preferences file. |
 | `--window-size <WxH>` | Override the saved startup size (default: the last non-maximized size, else `1440x900`); tiling compositors may override it. |
@@ -36,6 +36,21 @@ On first run, the default host uses a nonblank `REX_SERVER` if set, otherwise
 `unix://$XDG_RUNTIME_DIR/rex/server.sock` (or `unix:///run/user/<uid>/rex/server.sock`
 when `XDG_RUNTIME_DIR` is unset). On macOS the socket is at
 `unix://$HOME/Library/Application Support/rex/server.sock`.
+
+When Rex Rune starts for the first time without a `workspace.json`, it opens like this:
+
+- The sidebar is open and lists tabs by state ("By state").
+- The toolbar only shows when the pointer rests at the top edge ("On hover").
+- Tabs fill the toolbar.
+- Panes are Compact with 14 pt of padding, capping each terminal at 88 columns.
+- The terminal font is 9 pt (12 pt on macOS).
+- Header names fade on inactive panes and on every pane in an inactive window.
+- Program icons in the active pane are in colour.
+- Closing a tab, pane or session never asks first; Undo close brings it back.
+- Notices show at the bottom right.
+- Desktop notifications and the automatic update check are off.
+
+You can change each part in Settings. The first change you make in Settings saves all of it to `workspace.json`. An existing `workspace.json` keeps what it says, while the defaults named in the rest of this guide apply to any key it leaves out.
 
 `--exec`, `--dir`, `--title`, `--hold` and `--keep-session` conflict with `--session` and `--block`.
 Any of `--new`, `--exec`, `--dir` or `--title` creates exactly one session on
@@ -286,7 +301,7 @@ titles](parity-2026-11/generated-titles.md).
 
 **Ask before closing** in Interface → Closing (`interface.close_confirm`) applies
 to panes, tabs, sessions and floating layers, including Close other panes/tabs.
-**Always** is the default: it keeps the existing confirmations and still closes
+**Always** keeps the existing confirmations and still closes
 a verified-empty session without asking. **Never** (`"never"`) closes the
 captured target without asking. **If a program is running** (`"if_program"`) is
 a best-effort check: a pane, tab or session closes without asking only when the
@@ -645,7 +660,7 @@ open that terminal or Enter for the one you saw last. Ctrl 1 to 9 or Cmd 1 to 9
 opens a numbered row at any time, including during a search when digits go into
 the field.
 
-In **By state** or **Focus**, right-click a ready tab or one with a question and
+In **By state**, right-click a ready tab or one with a question and
 choose **1h**, **2h**, **4h**, **8h** or **Tomorrow 09:00** (local time). For a
 day, a week or **Until new activity**, hover over the tab and click its clock.
 **Commands → Snooze tab…** opens the full list for the current tab. The timer
@@ -659,7 +674,7 @@ ends either snooze early unless you've muted the alert.
 heading shows how many tabs are inside. The second line shows
 when the tab will wake. Click **Wake now** to bring it back without switching
 tabs. If you fold the section, you can still find the tab with **Find a
-terminal** in **By state** or the filter in **Focus**.
+terminal**.
 
 The tab menu and **Commands** also offer **Wake now**.
 Snoozing leaves the tab open and keeps your notification settings.
@@ -899,7 +914,8 @@ live reload above. Omarchy is the only desktop known so far, at
 file's terminal colours like any Ghostty theme, so its accent comes from the theme's
 blue and can differ from the desktop's own accent.
 
-A new install (no settings file yet) on such a desktop starts with the desktop theme
+A new install (no settings file yet) on such a desktop starts with the desktop theme,
+or with a theme of its name in `themes/` such as `omarchy.toml` if there is one,
 in the manual, light and dark slots and with **Follow chrome** for terminals, so its
 colours are declared to servers as they are after choosing a palette in the picker.
 None of that is a choice, so it creates no settings file, and neither does a server
@@ -1191,7 +1207,7 @@ most pressing activity word. See [view ordering](parity-2026-11/M3.2-activity-by
 
 ### Search by topic
 
-Find a terminal (Ctrl K in By state or Focus) searches names and terminal text. With search by topic on, it also shows terminals under Related that fit your search by what they are about. It is off and runs nothing unless `topic-search.json` beside `workspace.json` names a command:
+Find a terminal (Ctrl K in By state) searches names and terminal text. With search by topic on, it also shows terminals under Related that fit your search by what they are about. It is off and runs nothing unless `topic-search.json` beside `workspace.json` names a command:
 
 ```json
 { "command": ["my-topic-search"] }

@@ -425,6 +425,7 @@ fn a_reset_moves_the_one_wake_and_turning_blink_off_cancels_it() {
 #[test]
 fn a_cursor_beyond_this_panes_edge_arms_no_blink() {
     let (mut ws, _host) = tabbed_workspace("split");
+    ws.settings.font_size = 11.;
     ws.settings.terminal.cursor_blink = CursorBlink::Fast;
     let (sender, _pty) = flume::unbounded();
     let mut terminal = framed_terminal(&mut ws, "block:b", &sender, b"$ ");

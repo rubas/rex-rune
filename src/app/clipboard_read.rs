@@ -323,7 +323,6 @@ impl Workspace {
             || self.slot_drag.is_some()
             || self.rearrange.gesture.is_some()
             || self.typing_in_find_bar()
-            || self.typing_in_rail_filter()
             || self.navigation.pending.is_some()
             || self.pending_find.is_some()
         {

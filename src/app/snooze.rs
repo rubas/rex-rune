@@ -294,8 +294,7 @@ impl Waking {
     }
 }
 
-/// Helpers in a snoozed conversation stay with its root even in Focus, which
-/// normally lists every tab independently. An alert on a helper can then wake it.
+/// Helpers in a snoozed conversation, each with its root. An alert on a helper can wake it.
 pub(super) fn snoozed_helpers(host: usize, rows: &[Terminal]) -> Vec<(usize, usize)> {
     if !rows.iter().any(|t| t.wake.is_some()) || !rows.iter().any(|t| t.facts.opener.is_some()) {
         return Vec::new();
@@ -377,8 +376,8 @@ impl Workspace {
     }
 
     pub(super) fn snooze_blocked(&self, target: &TabTarget) -> Option<&'static str> {
-        if !self.lists_by_state() && !self.focus_rail_active() {
-            return Some("Only in By state or Focus");
+        if !self.lists_by_state() {
+            return Some("Only in By state");
         }
         if !self
             .hosts

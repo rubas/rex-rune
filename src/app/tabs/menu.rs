@@ -20,7 +20,7 @@ impl Workspace {
                 TabAction::Unsnooze,
                 true,
             ));
-        } else if self.lists_by_state() || self.focus_rail_active() {
+        } else if self.lists_by_state() {
             if let Some(reason) = self.snooze_blocked(target) {
                 let mut snooze = item("Snooze", TabAction::SnoozeMenu, false);
                 snooze.detail = reason.into();

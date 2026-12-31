@@ -11,11 +11,9 @@ pub const NEXT_WAITING: &str = "client.tab.next_waiting";
 pub const GOTO_TERMINAL: &str = "client.terminal.goto";
 /// Switches the focused pane between Max width and its full width.
 pub const FULL_WIDTH: &str = "pane.full_width";
-pub const SIDEBAR_MODE: &str = "client.sidebar.mode";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
-    SidebarMode,
     SlotSwapDirection,
     SlotTuck,
     SlotGridCap,
@@ -44,9 +42,6 @@ impl Action {
             HighlightTab => "Only the person at this computer highlights tabs.",
             FullWidth => "Only the person at this computer can change a pane's reading width.",
             Projects | VoiceTask => "Only the person at this computer can open dialogs and popups.",
-            SidebarMode => {
-                "Only the person at this computer can change saved interface preferences."
-            }
             NextWaiting | GotoTerminal => "Use rex do session.select on the target host instead.",
             AnswerStackToggle | AnswerStackNext | AnswerStackPrev | AnswerStackJump
             | QuickPreviewToggle => {
@@ -56,10 +51,7 @@ impl Action {
     }
 
     pub(super) fn requires_person(self) -> bool {
-        !matches!(
-            self,
-            SidebarMode | NextWaiting | GotoTerminal | HighlightTab
-        )
+        !matches!(self, NextWaiting | GotoTerminal | HighlightTab)
     }
 
     pub(super) fn is_experimental(self) -> bool {
@@ -84,7 +76,6 @@ impl Action {
 
     pub(super) fn title(self) -> &'static str {
         match self {
-            SidebarMode => "Switch sidebar mode",
             NextWaiting => "Next waiting agent",
             AnswerStackToggle => "Answer stack",
             AnswerStackNext => "Next waiting card",
@@ -105,7 +96,7 @@ impl Action {
 
     pub(super) fn category(self) -> &'static str {
         match self {
-            SidebarMode | SlotSwapDirection | SlotTuck | SlotGridCap => "Interface",
+            SlotSwapDirection | SlotTuck | SlotGridCap => "Interface",
             NextWaiting | AnswerStackToggle | AnswerStackNext | AnswerStackPrev
             | AnswerStackJump | QuickPreviewToggle | Projects | GotoTerminal => "Navigate",
             HighlightTab | VoiceTask => "Create and close",
@@ -146,7 +137,6 @@ impl Action {
 
     pub(super) fn run(self, s: &mut Workspace, args: &Value, tx: &mut Tx) {
         match self {
-            SidebarMode => s.toggle_sidebar_mode(),
             SlotSwapDirection => s.swap_slot_direction(args, tx),
             SlotTuck => s.tuck_focused_slot(tx),
             SlotGridCap => {

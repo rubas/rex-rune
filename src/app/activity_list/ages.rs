@@ -18,7 +18,7 @@ impl Workspace {
     /// rows show no ages; the find field's do, and redraw with the Activity list's. Returns a
     /// redraw and the delay to the next one.
     pub(in crate::app) fn poll_terminal_list(&mut self, now: Instant) -> (bool, Option<Duration>) {
-        if !self.by_state() && !self.focus_rail_active() {
+        if !self.by_state() {
             self.terminal_list.running_hold_ends = None;
             self.terminal_list.still = None;
             return (false, None);
@@ -68,13 +68,12 @@ impl Workspace {
         // Wake labels follow local time zone changes and count down in minutes
         // when the system can't identify its zone.
         let rail_tick = if crate::app::project_context::enabled(self)
-            || self.focus_rail_active()
             || self.activity_sidebar()
             || (self.by_state() && self.settings.snoozed_tabs.iter().any(|s| s.until.is_some()))
         {
-            Some(tick(&mut self.focus_rail_refresh))
+            Some(tick(&mut self.rail_ages_refresh))
         } else {
-            self.focus_rail_refresh = None;
+            self.rail_ages_refresh = None;
             None
         };
         let overlay_tick = if self.panel.is_none()
