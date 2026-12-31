@@ -71,6 +71,7 @@
 
 ### Fixed
 
+- **Settings and window state survive a computer crash.** Rex Rune now writes each save to disk right away, so a computer crash within about half a minute can no longer leave the settings or window state file empty. When that happened, the app could start as if new, with the sidebar closed at its default width and pins or saved hosts missing.
 - **Pasting into text fields.** Pressing Ctrl Shift V in a terminal's find bar used to paste into the terminal instead, which could upload a copied picture to the server or run a command if the text had a line break, while other fields such as Commands or Rename tab did nothing. Now your Paste shortcut, Ctrl Shift V by default, pastes into whichever field you're typing in across the app and still pastes into the terminal if you click back into it with the find bar open. On macOS, the default Cmd V already pasted into text fields.
 - **Question cards and voice notes.** Only a coding agent running in the pane can now show a question card or take an answer or a voice note. Any other pane that waits shows its terminal. An agent inside an `ssh` connection started in a pane is treated the same way, so connect Rex Rune to that server instead. The iPhone app needs the new version of the `rex-rune-mobile` helper on the server for this.
 - **Snoozed count in the sidebar.** When you fold the Snoozed section in By state, it now shows how many tabs are inside.
