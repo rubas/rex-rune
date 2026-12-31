@@ -227,18 +227,20 @@ pub fn scroll(host: &HostConnection, id: &str, frame: &Frame, lines: i32) -> Res
     Ok(())
 }
 
-/// A page gets only the files of its folder, also through a symbolic link.
+/// A page gets only the files of its folder and none through a symbolic link, because a script
+/// tag would run what is behind it.
 pub fn read(path: &str, folder: Option<&str>) -> Option<String> {
     let read = || -> Result<Vec<u8>> {
-        let path = std::fs::canonicalize(path)?;
+        let real = std::fs::canonicalize(path)?;
         if let Some(folder) = folder {
-            let inside = path.starts_with(std::fs::canonicalize(folder)?);
-            anyhow::ensure!(inside, "not in its folder");
+            let below = std::path::Path::new(path).strip_prefix(folder)?;
+            let same = real == std::fs::canonicalize(folder)?.join(below);
+            anyhow::ensure!(same, "not in its folder");
         }
         // A pipe would never end.
-        anyhow::ensure!(std::fs::metadata(&path)?.is_file(), "not a file");
+        anyhow::ensure!(std::fs::metadata(&real)?.is_file(), "not a file");
         let mut bytes = vec![];
-        let file = std::fs::File::open(path).context("can't open")?;
+        let file = std::fs::File::open(real).context("can't open")?;
         file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
         anyhow::ensure!(bytes.len() as u64 <= MAX_FILE, "too large");
         Ok(bytes)

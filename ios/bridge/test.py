@@ -217,7 +217,9 @@ def test_agent(binary, sync):
             send(op="read", path="/no/such.txt", file="two")
             assert receive(lambda m: m.get("file") == "two")["bytes"] is None
             (home / "a/out.txt").symlink_to(home / "notes.txt")
-            for path, inside in [("a/long-name.txt", True), ("a/out.txt", False)]:
+            (home / "a/link.txt").symlink_to(home / "a/long-name.txt")
+            for path, inside in [("a/long-name.txt", True), ("a/out.txt", False), ("a/link.txt", False),
+                                 ("a/../notes.txt", False)]:
                 send(op="read", path=str(home / path), folder=str(home / "a"), file=path)
                 assert (receive(lambda m: m.get("file") == path)["bytes"] is not None) == inside, path
 

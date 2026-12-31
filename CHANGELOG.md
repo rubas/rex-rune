@@ -70,7 +70,7 @@
 
 ### Fixed
 
-- **Web pages on iPhone and iPad.** A web or mail link on a page opened in the app now opens only when you tap it. Before, a script on the page could open one by itself. The page also no longer loads hidden files such as `.env` from its folder and can't connect to the internet or look up a host at all.
+- **Web pages on iPhone and iPad.** A web or mail link on a page opened in the app now opens only when you tap it. Before, a script on the page could open one by itself. Holding a finger on a link now selects the text instead of showing the iOS preview and menu, because the preview loads the linked page. The page also no longer loads symbolic links or hidden files such as `.env` from its folder and can't connect to the internet or look up a host at all.
 - **Snoozed count in the sidebar.** When you fold the Snoozed section in By state, it now shows how many tabs are inside.
 - **Tab order in By state.** The list no longer re-sorts while your pointer moves over it or for two seconds after you press Ctrl (Command on macOS) to see the jump keys, so you don't open the wrong tab. It sorts itself again when your pointer leaves or has rested for two seconds. When you open a tab with a new result in By state, it now stays in Ready until you switch to another tab, instead of moving straight to Watching or Running.
 - **Faster launch on Linux.** Rex Rune now looks up only the fonts it needs before opening its window and reads the rest for the font pickers in the background. Before, it read every installed font first unless your terminal font was the bundled IBM Plex Mono. Without the default JetBrainsMono Nerd Font installed, time from start to window dropped from 0.28 s to 0.12 s with 739 font faces and from 6.7 s to 0.14 s with 3,738.

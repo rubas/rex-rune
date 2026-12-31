@@ -33,13 +33,26 @@ struct FileViewTests {
         await #expect(throws: URLError.self) { _ = try await reply("/home/me/.cache/page/" + name) }
     }
 
+    private func open(_ html: String, links: FilePage.Links = .init()) async throws -> WebPage {
+        let page = WebPage(configuration: FilePage.offline, navigationDecider: links)
+        for try await event in page.load(html: html, baseURL: URL(string: "about:blank")!) where event == .finished { break }
+        return page
+    }
+
     @Test func aScriptOpensNoLink() async throws {
         var opened: [URL] = []
-        let page = WebPage(configuration: .init(), navigationDecider: FilePage.Links { opened.append($0) })
-        for try await event in page.load(html: "<a href='https://example.com/'>Link</a>", baseURL: URL(string: "about:blank")!)
-        where event == .finished { break }
+        let page = try await open("<a href='https://example.com/'>Link</a>", links: .init { opened.append($0) })
         _ = try await page.callJavaScript("document.querySelector('a').click()")
         try await Task.sleep(for: .seconds(1))
         #expect(opened.isEmpty)
+    }
+
+    @Test func aPageCallsNobodyAlsoFromAFrame() async throws {
+        let page = try await open("<p>Page</p>")
+        let calls = try await page.callJavaScript("""
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            return [typeof RTCPeerConnection, typeof frame.contentWindow.RTCPeerConnection].join();
+            """) as? String
+        #expect(calls == "undefined,undefined")
     }
 }

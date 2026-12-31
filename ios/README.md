@@ -245,9 +245,11 @@ directions.
 Pinch to change the text size. Drag to scroll, including inside programs that
 scroll themselves. Web links open in Safari. Paths to files on the server open
 in the app if the file exists and is at most 5 MB. A web page opened in the
-app doesn't load hidden files in its folder, such as `.env`. It can't connect
-to the internet or look up a host at all. A web or mail link on the page opens
-only when you tap it.
+app doesn't load symbolic links or hidden files in its folder, such as `.env`.
+It can't connect to the internet or look up a host at all. A web or mail link
+on the page opens only when you tap it. Holding a finger on a link selects the
+text instead of showing the iOS preview and menu, because the preview would
+load the linked page.
 
 The server owns the colors. The phone shows text, bold and cursor color.
 Images, mouse reporting and a raw keystroke mode are outside this version.

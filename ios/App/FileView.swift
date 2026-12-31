@@ -43,7 +43,8 @@ struct FilePage: View {
                 ContentUnavailableView("We couldn’t open this file", systemImage: "doc.questionmark",
                                        description: Text(file.path))
             } else if let page {
-                WebView(page)
+                // A preview would load the link's page as soon as he holds the link.
+                WebView(page).webViewLinkPreviews(.disabled)
             } else {
                 ProgressView()
             }
@@ -51,11 +52,7 @@ struct FilePage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: file) {
             missing = false
-            var configuration = WebPage.Configuration()
-            configuration.websiteDataStore = .nonPersistent()
-            // WebKit looks up and connects to a host that the page names, even if it may not go there.
-            configuration.websiteDataStore.proxyConfigurations =
-                [ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: 9))]
+            var configuration = Self.offline
             configuration.urlSchemeHandlers[URLScheme("rex-file")!] = Files(workspace: workspace, file: file) {
                 missing = true
             }
@@ -67,6 +64,19 @@ struct FilePage: View {
             address.path = file.path
             page.load(address.url)
         }
+    }
+
+    /// A page reaches no host.
+    static var offline: WebPage.Configuration {
+        var configuration = WebPage.Configuration()
+        configuration.websiteDataStore = .nonPersistent()
+        // WebKit looks up and connects to a host that the page names, even if it may not go there.
+        configuration.websiteDataStore.proxyConfigurations =
+            [ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: 9))]
+        // A call asks the server that the page names past the proxy.
+        configuration.userContentController.addUserScript(
+            WKUserScript(source: "delete window.RTCPeerConnection", injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        return configuration
     }
 
     /// A page stays in its folder. A tap on a web link opens it in Safari.
