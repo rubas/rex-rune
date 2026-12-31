@@ -57,7 +57,7 @@ struct TaskPlan: Codable, Equatable {
     var recents: [Recent] = []
     var host: UUID?
     var project: String?
-    var harness = Harness.codex
+    var harness = Harness.claude
     var effort = Effort.high
     var task = ""
     var unconfirmed = false
@@ -170,7 +170,13 @@ final class TaskDraft {
 
     func compose(from item: Terminal?) {
         guard !isBusy else { return }
-        if let item, let server = item.server, plan.task.isEmpty, attached.isEmpty, !plan.unconfirmed {
+        let empty = plan.task.isEmpty && attached.isEmpty && !plan.unconfirmed
+        // What he chose counted for the last task only.
+        if empty {
+            let preset = TaskPlan()
+            (plan.harness, plan.effort) = (preset.harness, preset.effort)
+        }
+        if empty, let item, let server = item.server {
             plan.host = server
             plan.project = item.repository
             context = item.repository == nil ? item : nil

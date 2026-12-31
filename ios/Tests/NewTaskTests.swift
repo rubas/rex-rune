@@ -122,8 +122,22 @@ struct NewTaskTests {
         #expect(draft.start(on: host) == nil)
     }
 
+    @Test func aHarnessCountsForOneTask() throws {
+        let draft = composer()
+        #expect(draft.plan.harness == .claude)
+        draft.plan.harness = .codex
+        draft.compose(from: nil)
+        #expect(draft.plan.harness == .codex, "the unsent task keeps it")
+        let launch = try #require(draft.start(on: host)?.launch)
+        #expect(draft.finish(.init(start: launch.id, result: .opened, session: "s", window: "w"), from: host))
+        draft.compose(from: nil)
+        #expect(draft.plan.harness == .claude)
+        #expect(draft.plan.effort == .high)
+    }
+
     @Test func aVoiceNoteIsATaskWhereTheHarnessTakesIt() throws {
         let draft = composer()
+        draft.plan.harness = .codex
         draft.plan.task = ""
         #expect(!draft.ready)
         draft.attached.voice = .init(audio: Data([1]), length: 2)

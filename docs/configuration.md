@@ -695,7 +695,7 @@ turns red when offline. Hover for its name. In any layout, **Open project**
 (Ctrl Shift O or Cmd Shift O on macOS) searches projects only, by name or
 owner, on connected servers offering `project_agent`. Open running agents
 from the sidebar or **Find a terminal**. Enter starts a new agent in the
-selected project with its remembered choices, even if one is already there.
+selected project, even if one is already there.
 Tab moves to the task. Enter starts there too, Shift Enter adds a line and
 Ctrl Enter (Cmd Enter) starts in the background and leaves the field ready.
 
@@ -727,10 +727,15 @@ or branch.
 
 Set `project_host` in `workspace.json` to a saved host label to choose the
 default for new projects. When unset, it follows the active host. Each
-project remembers its server, agent, model and effort. Picking **Default**
-follows the server's default from then on, even when it changes. Opening
-the chooser from a server icon keeps that server selected. If a server is
-unavailable, the task waits for you to choose another one.
+project remembers the server you last used, while every new task starts on
+Claude Code with the server's default model and effort. If that server
+doesn't have Claude Code, the chooser falls back to Codex and then
+Antigravity. Picking another agent, model or effort counts only for that
+task, though an unfinished draft keeps its choices after a restart. If you
+pick a model before typing anything, it carries over when you switch to
+another project. Opening the chooser from a server icon keeps that server
+selected. If a server is unavailable, the task waits for you to choose
+another one.
 
 Choose a server marked **Will clone** to start your agent on a server
 that doesn't have the project yet. Your project stays selected even if you
