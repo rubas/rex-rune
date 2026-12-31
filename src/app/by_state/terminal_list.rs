@@ -1242,7 +1242,7 @@ impl Workspace {
     /// Where the screen goes when `at` leaves its place in the list: the row below it, else
     /// the row above, else, when the tab doesn't list it, the first one.
     pub(super) fn row_after(&self, at: &Row) -> Option<Row> {
-        let rows = self.rows_to_go();
+        let rows = self.rows_beside(at);
         match rows.iter().position(|r| r == at) {
             Some(i) => rows.get(i + 1).or_else(|| rows.get(i.checked_sub(1)?)),
             None => rows.first(),
@@ -1503,8 +1503,8 @@ impl Workspace {
     /// on from there.
     pub(super) fn aim_screen(&mut self, at: Option<Row>) {
         self.terminal_list.screen_terminal = at.map(|at| ScreenTerminal {
+            rows: self.listed_rows(&at),
             at,
-            rows: self.listed_rows(),
         });
     }
 
@@ -1517,28 +1517,28 @@ impl Workspace {
 
     /// A close passes the screen on along the list's rows as they stand now.
     pub(super) fn keep_rows(&mut self) {
-        let rows = self.listed_rows();
-        if let Some(screen) = &mut self.terminal_list.screen_terminal {
-            screen.rows = rows;
+        if let Some(mut screen) = self.terminal_list.screen_terminal.take() {
+            screen.rows = self.listed_rows(&screen.at);
+            self.terminal_list.screen_terminal = Some(screen);
         }
     }
 
-    /// The list's rows in By state; none otherwise. Under Activity they stay known for the
+    /// The rows beside `at` in By state; none otherwise. Under Activity they stay known for the
     /// list's return.
-    fn listed_rows(&self) -> Vec<Row> {
+    fn listed_rows(&self, at: &Row) -> Vec<Row> {
         if self.by_state() {
-            self.rows_to_go()
+            self.rows_beside(at)
         } else {
             Vec::new()
         }
     }
 
-    /// The rows that a close passes the screen on along: those of the tab, or the whole list
-    /// when the tab has no other to go to.
-    fn rows_to_go(&self) -> Vec<Row> {
+    /// The rows that a close of `at` passes the screen on along: those of the tab, or the whole
+    /// list when the tab has no other.
+    fn rows_beside(&self, at: &Row) -> Vec<Row> {
         let now = Instant::now();
         let shown = self.shown_rows(now);
-        if shown.len() > 1 {
+        if shown.iter().any(|row| row != at) {
             return shown;
         }
         self.rows_in(self.sidebar_sections(now), now)
@@ -1550,7 +1550,6 @@ impl Workspace {
     /// empty session it leaves. Sessions stay as they are: this closes nothing. Top, Sidebar and
     /// Activity only keep track, so switching to By state starts from the terminal on screen.
     pub(super) fn follow_screen(&mut self, tx: &mut Tx) {
-        let rows = self.listed_rows();
         // A navigation under way aimed the screen at its terminal.
         let aim = match &self.navigation.pending {
             Some(p) => Row::aimed(&p.visit),
@@ -1562,7 +1561,7 @@ impl Workspace {
         {
             let next = self
                 .row_closed(&last.at)
-                .then(|| last.next(&rows))
+                .then(|| last.next(&self.listed_rows(&last.at)))
                 .flatten();
             match next {
                 Some(next) if aim.as_ref() != Some(&next) => {
@@ -1589,10 +1588,14 @@ impl Workspace {
         }
         // A terminal that closed on the way there leaves the list before its host refuses the
         // navigation: the rows that last held it still say what is next to it.
-        let rows = match self.terminal_list.screen_terminal.take() {
-            Some(last) if aim.as_ref() == Some(&last.at) && !rows.contains(&last.at) => last.rows,
-            _ => rows,
-        };
-        self.terminal_list.screen_terminal = aim.map(|at| ScreenTerminal { at, rows });
+        let last = self.terminal_list.screen_terminal.take();
+        self.terminal_list.screen_terminal = aim.map(|at| {
+            let rows = self.listed_rows(&at);
+            let rows = match last {
+                Some(last) if last.at == at && !rows.contains(&at) => last.rows,
+                _ => rows,
+            };
+            ScreenTerminal { at, rows }
+        });
     }
 }

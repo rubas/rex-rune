@@ -164,6 +164,25 @@ fn the_number_keys_and_a_close_go_by_the_rows_of_the_tab() {
 }
 
 #[test]
+fn closing_a_task_that_the_tab_leaves_out_goes_to_the_one_it_shows() {
+    let (mut ws, _rx) = morning();
+    let mut tx = rune::Tx::default();
+    ws.show_list_tab(ListTab::Ready, &mut tx);
+    close_window(&mut ws.hosts[0].model, "busy", &busy(9));
+    ws.aim_screen(Some(Row {
+        host: ws.hosts[0].id,
+        session: "busy".into(),
+        window: busy(5),
+    }));
+    let model = &mut ws.hosts[0].model;
+    close_window(model, "busy", &busy(5));
+    model.views.get_mut("busy").unwrap().active_window_id = None;
+    ws.follow_screen(&mut tx);
+    let visit = &ws.navigation.pending.as_ref().unwrap().visit;
+    assert_eq!(visit.window, Some(busy(8)), "not the other pin");
+}
+
+#[test]
 fn closing_the_only_task_of_a_tab_goes_to_its_neighbour_in_the_whole_list() {
     let (mut ws, _rx) = morning();
     let mut tx = rune::Tx::default();
