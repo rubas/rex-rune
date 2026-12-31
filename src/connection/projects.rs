@@ -21,6 +21,9 @@ pub enum Agent {
 }
 
 impl Agent {
+    /// In the order of preference. A new task starts on the first one that its server has.
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Agy];
+
     pub fn program(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -61,7 +64,7 @@ impl Choices {
     }
 }
 
-/// The last choice for an agent in a project. `None` follows the server's default.
+/// What a task runs with. `None` follows the server's default.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Pick {
     #[serde(default)]

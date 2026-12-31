@@ -90,6 +90,7 @@ fn activity_and_the_list_by_state_swap_while_leaving_top_and_pane_geometry_uncha
     let (mut ws, rx) = sample();
     let (sender, sent) = flume::unbounded();
     let _term = framed_terminal(&mut ws, "front", &sender, b"$ cargo test\r\nok");
+    ws.terminal_list.tab = crate::app::list_tabs::ListTab::All;
     let mut rt = runtime_at(ws, (1024., 740.));
     settle(&mut rt);
 
@@ -164,6 +165,7 @@ fn activity_can_hide_idle_tabs_which_stay_searchable_and_listed_by_state() {
     let (mut ws, rx) = sample();
     ws.settings.interface.sidebar_activity = false;
     ws.settings.idle_open = true;
+    ws.terminal_list.tab = crate::app::list_tabs::ListTab::All;
     // A profile from a build whose list by state could hide idle tabs: ours lists every tab.
     ws.settings.interface.hide_idle_tabs = true;
     let tab = |sid: &str, id: &str| format!("terminal:0:{sid}:{id}");

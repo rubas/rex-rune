@@ -1,6 +1,6 @@
 //! A choice's picture, from bytes a host sent: decoded beside the window, within fixed limits,
 //! and never larger than Answer Stack can show.
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, imageops::FilterType};
 use rune::Pixels;
 use std::io::Cursor;
 
@@ -39,6 +39,18 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
     let (width, height) = image.dimensions();
     let pixels = Pixels::from_rgba(width, height, image.into_raw());
     Some(Picture { pixels, size })
+}
+
+/// A small one, `height` pixels high and cropped where it is narrower or wider than `widths`, and
+/// the extension of its format.
+pub fn small(bytes: &[u8], height: u32, widths: [u32; 2]) -> Option<(Pixels, &'static str)> {
+    let extension = image::guess_format(bytes).ok()?.extensions_str().first()?;
+    let image = image(bytes)?;
+    let width = height as f32 * image.width() as f32 / image.height() as f32;
+    let width = (width.round() as u32).clamp(widths[0], widths[1]);
+    let image = image.resize_to_fill(width, height, FilterType::Triangle);
+    let pixels = Pixels::from_rgba(width, height, image.into_rgba8().into_raw());
+    Some((pixels, extension))
 }
 
 /// One of a page, as its size and its pixels.

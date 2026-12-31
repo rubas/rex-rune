@@ -135,8 +135,9 @@ are round buttons to the left and right of the record button. On iPhone, the
 list has no bar at the top. On an unfolded iPhone Duo and on iPad, both buttons
 sit beside the record button too, while Servers stays in the bar at the top. You
 can also touch and hold a task to use its server and project. An unfinished
-draft keeps its original choices. Choose your server, project and harness. Codex
-shows effort when the server supports it.
+draft keeps its original choices. Choose your server, project and harness. Every
+new task starts on Claude Code, so another harness you pick applies only to that
+task. Codex shows effort when the server supports it.
 
 New Task also takes photos and a voice note, with or without text. The
 microphone appears when the chosen harness can take a recording. If a project

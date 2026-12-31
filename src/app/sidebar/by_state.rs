@@ -1,6 +1,7 @@
 //! The sidebar that lists terminals by state.
 use super::*;
 use crate::app::{
+    list_tabs,
     terminal_list::{Group, OPEN_ROW, SECTION_GAP, at_foot},
     terminals::Section,
 };
@@ -144,6 +145,7 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     const SOLID: f32 = 4.;
     const CLEAR: f32 = 10.;
     const FOLD: rune::Spring = rune::Spring::new(0.18, 0.);
+    let tab = s.list_tab();
     let sections = list(s, std::time::Instant::now(), cx);
     let l = list_inks();
     let width = width(s);
@@ -226,6 +228,11 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         }
         content = content.child(slot.child(d.el));
     }
+    if let Some(tab) = tab
+        && heights.is_empty()
+    {
+        content = content.children(list_tabs::nothing(s, tab));
+    }
     if overflow && below == 0. {
         content = content.pb(FADE);
     }
@@ -289,7 +296,9 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .w_full()
         .grow(1.)
         .min_h(0.)
-        .py(10.)
+        .pt(if tab.is_some() { 0. } else { 10. })
+        .pb(10.)
+        .children(tab.map(|tab| list_tabs::view(s, tab)))
         .child(body)
         .child(crate::app::projects::server_buttons(s))
 }

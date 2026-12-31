@@ -394,7 +394,7 @@ fn new_task_prefers_the_configured_host_and_preserves_the_text_on_failure() {
     assert_eq!(effort, "high");
     assert_eq!(project, "team/editor");
     assert_eq!(prompt, task);
-    assert_eq!(agent, Agent::Codex);
+    assert_eq!(agent, Agent::Claude);
     assert!(
         rx.iter()
             .flat_map(|q| q.try_iter())
@@ -813,7 +813,6 @@ fn project_browser_draw() {
                 &rex_rune::settings::project_history::Choice {
                     target: Target::Project(path.into()),
                     endpoint: ws.settings.hosts[1].endpoint.clone(),
-                    agent: Agent::Claude,
                 },
             );
         }
@@ -1078,9 +1077,9 @@ fn project_shortcuts_keep_the_field_and_launch_only_on_enter() {
     cycle(&mut rt, "s", false);
     assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
     cycle(&mut rt, "m", false);
-    assert_eq!(element_text(&rt, "project-model"), ["GPT-6.2 Astra"]);
+    assert_eq!(element_text(&rt, "project-model"), ["Fable"]);
     cycle(&mut rt, if mac { "G" } else { "A" }, true);
-    assert_eq!(element_text(&rt, "project-model"), ["Gemini Neon"]);
+    assert_eq!(element_text(&rt, "project-model"), ["GPT-6.3 Astra"]);
     press(&mut rt, Key::Tab);
     rt.ime(rune::Ime::Commit("Check ".into()));
     cycle(&mut rt, if mac { "g" } else { "a" }, false);
@@ -1098,7 +1097,7 @@ fn project_shortcuts_keep_the_field_and_launch_only_on_enter() {
         panic!()
     };
     assert_eq!(target, Target::Project("team/search".into()));
-    assert_eq!(agent, Agent::Claude);
+    assert_eq!(agent, Agent::Agy);
     assert_eq!(task, "Check index");
     assert!(
         rx.iter()
@@ -1108,15 +1107,18 @@ fn project_shortcuts_keep_the_field_and_launch_only_on_enter() {
 }
 
 #[test]
-fn each_project_keeps_its_model_and_effort() {
+fn a_choice_counts_for_one_task() {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (900., 640.));
     ready(&mut rt, &rx);
     let shown = |rt: &Runtime<Workspace>| {
         ["project-model", "project-effort"].map(|key| element_text(rt, key).join(" "))
     };
+    let default = ["Opus", "High"];
+    assert_eq!(shown(&rt), default);
     press(&mut rt, Key::Tab);
     rt.ime(rune::Ime::Commit("Check the sidebar".into()));
+    choose_model(&mut rt, "6.3 astra");
     // Server, model, then effort.
     for _ in 0..3 {
         press(&mut rt, Key::Tab);
@@ -1138,20 +1140,20 @@ fn each_project_keeps_its_model_and_effort() {
     choose_model(&mut rt, "6.2 astra");
     assert_eq!(shown(&rt), ["GPT-6.2 Astra", "Ultra"]);
 
+    // The choice waits with its unsent task, also over a restart.
     click(&mut rt, "project:team/search");
-    assert_eq!(shown(&rt), ["GPT-6.3 Astra", "High"]);
+    assert_eq!(shown(&rt), default);
     click(&mut rt, "project:team/editor");
     assert_eq!(shown(&rt), ["GPT-6.2 Astra", "Ultra"]);
     press(&mut rt, Key::Escape);
     rt.state.save();
-    let restored = relaunch(&rt.state);
-    let pick = restored
-        .project_history
-        .pick(&Target::Project("team/editor".into()), Agent::Codex);
+    let restored = relaunch(&rt.state).project_history.drafts.pop().unwrap();
+    let (agent, pick) = restored.chosen.expect("the choice of the unsent task");
+    assert_eq!(agent, Agent::Codex);
     assert_eq!(pick.model.as_deref(), Some("gpt-6.2-astra"));
     assert_eq!(pick.effort.as_deref(), Some("ultra"));
     ready(&mut rt, &rx);
-    press(&mut rt, Key::Enter);
+    start_another(&mut rt);
     let Request::Start {
         agent: Agent::Codex,
         model: Some(model),
@@ -1166,6 +1168,23 @@ fn each_project_keeps_its_model_and_effort() {
         [model, effort, task],
         ["gpt-6.2-astra", "ultra", "Check the sidebar"]
     );
+    settle(&mut rt);
+    assert_eq!(shown(&rt), default, "the next task in the same project");
+}
+
+#[test]
+fn a_choice_without_a_task_goes_along_until_the_browser_closes() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (900., 640.));
+    ready(&mut rt, &rx);
+    choose_model(&mut rt, "sonnet");
+    click(&mut rt, "project:team/search");
+    assert_eq!(element_text(&rt, "project-model"), ["Sonnet"]);
+    press(&mut rt, Key::Escape);
+    rt.update(|s, _| s.open_projects());
+    settle(&mut rt);
+    click(&mut rt, "project:team/search");
+    assert_eq!(element_text(&rt, "project-model"), ["Opus"]);
 }
 
 #[test]
@@ -1191,7 +1210,7 @@ fn the_model_list_finds_every_agent_from_the_keyboard() {
     assert_eq!(keys(&rt, "project-group:"), groups);
     press(&mut rt, Key::Escape);
     assert!(focused(&rt).unwrap().ends_with("project-model"));
-    assert_eq!(element_text(&rt, "project-model"), ["GPT-6.3 Astra"]);
+    assert_eq!(element_text(&rt, "project-model"), ["Opus"]);
 
     press(&mut rt, Key::Enter);
     rt.ime(rune::Ime::Commit("claude".into()));
@@ -1201,7 +1220,7 @@ fn the_model_list_finds_every_agent_from_the_keyboard() {
     assert_eq!(element_text(&rt, "project-model"), ["Fable"]);
     assert!(focused(&rt).unwrap().contains("project-task"));
 
-    // Left and Right go to the model last used with another agent.
+    // Left and Right go to the default model of another agent.
     press(&mut rt, Key::Tab);
     press(&mut rt, Key::Tab);
     press(&mut rt, Key::Enter);
@@ -1213,7 +1232,7 @@ fn the_model_list_finds_every_agent_from_the_keyboard() {
     press(&mut rt, Key::Enter);
     press(&mut rt, Key::Right);
     press(&mut rt, Key::Enter);
-    assert_eq!(element_text(&rt, "project-model"), ["Fable"]);
+    assert_eq!(element_text(&rt, "project-model"), ["Opus"]);
 
     // An orchestrator takes no effort, so the control goes.
     choose_model(&mut rt, "orchestrator");
@@ -1274,12 +1293,11 @@ fn a_server_without_models_offers_its_agents() {
         s.poll_projects(tx);
     });
     settle(&mut rt);
-    assert_eq!(element_text(&rt, "project-model"), ["Codex"]);
-    assert_eq!(element_text(&rt, "project-effort"), ["High"]);
-    choose_model(&mut rt, "claude");
     assert_eq!(element_text(&rt, "project-model"), ["Claude Code"]);
     assert!(!has(&rt, "project-effort"));
     choose_model(&mut rt, "codex");
+    assert_eq!(element_text(&rt, "project-model"), ["Codex"]);
+    assert_eq!(element_text(&rt, "project-effort"), ["High"]);
     press(&mut rt, Key::Enter);
     let Request::Start {
         agent: Agent::Codex,
@@ -1342,7 +1360,6 @@ fn unavailable_projects_do_not_count_towards_recent_rows() {
             &rex_rune::settings::project_history::Choice {
                 target: Target::Project(path.into()),
                 endpoint: ws.settings.hosts[1].endpoint.clone(),
-                agent: Agent::Codex,
             },
         );
     }
@@ -1493,7 +1510,7 @@ fn project_drafts_survive_switches_and_restart_without_crossing_servers() {
 }
 
 #[test]
-fn successful_launch_remembers_the_exact_project_server_and_agent() {
+fn a_successful_launch_remembers_the_server_of_a_project_but_not_the_agent() {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (900., 640.));
     ready(&mut rt, &rx);
@@ -1501,7 +1518,7 @@ fn successful_launch_remembers_the_exact_project_server_and_agent() {
     click(&mut rt, "project-host");
     let host = rt.state.hosts[0].id.0;
     click(&mut rt, &format!("project-server:{}", host));
-    choose_model(&mut rt, "opus");
+    choose_model(&mut rt, "6.3 astra");
     start_another(&mut rt);
     let Request::Start { reply, .. } = request(&rx[0]) else {
         panic!()
@@ -1525,7 +1542,7 @@ fn successful_launch_remembers_the_exact_project_server_and_agent() {
     assert_eq!(element_text(&rt, "project-model"), ["Opus"]);
     click(&mut rt, "project:studio/tools");
     assert_eq!(element_text(&rt, "project-host"), ["build-server"]);
-    assert_eq!(element_text(&rt, "project-model"), ["GPT-6.3 Astra"]);
+    assert_eq!(element_text(&rt, "project-model"), ["Opus"]);
 }
 
 #[test]
@@ -1581,7 +1598,6 @@ fn a_slow_reply_cannot_undo_a_later_choice() {
         click(&mut rt, "project-host");
         let host = rt.state.hosts[0].id.0;
         click(&mut rt, &format!("project-server:{host}"));
-        choose_model(&mut rt, "opus");
         start_another(&mut rt);
         for i in [first, 1 - first] {
             let Request::Start { reply, .. } = request(&rx[i]) else {
@@ -1602,6 +1618,5 @@ fn a_slow_reply_cannot_undo_a_later_choice() {
         rt.update(|s, _| s.open_projects());
         settle(&mut rt);
         assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
-        assert_eq!(element_text(&rt, "project-model"), ["Opus"]);
     }
 }

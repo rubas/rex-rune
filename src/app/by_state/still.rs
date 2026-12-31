@@ -20,6 +20,8 @@ pub const STILL: Duration = Duration::from_secs(2);
 /// The rows as they stood when the person began to aim.
 pub struct Still {
     places: HashMap<(HostId, String), Place>,
+    /// The pinned tabs stood among the others ([`Workspace::lists_pins_together`]).
+    pub together: bool,
     pub until: Instant,
 }
 
@@ -123,7 +125,8 @@ impl Workspace {
             still.until = until;
         } else if self.lists_by_state() {
             let drawn = self.shown_rows(now);
-            let places = each(self.sidebar_sections(now))
+            let together = self.lists_pins_together();
+            let places = each(self.sections(now, together))
                 .enumerate()
                 .map(|(at, (group, l))| {
                     let (host, window) = (self.hosts[l.host].id, l.terminal.window);
@@ -131,7 +134,11 @@ impl Workspace {
                     ((host, window), Place { group, at, drawn })
                 })
                 .collect();
-            self.terminal_list.still = Some(Still { places, until });
+            self.terminal_list.still = Some(Still {
+                places,
+                together,
+                until,
+            });
             tx.wake_after(STILL);
         }
     }

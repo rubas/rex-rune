@@ -695,7 +695,7 @@ turns red when offline. Hover for its name. In any layout, **Open project**
 (Ctrl Shift O or Cmd Shift O on macOS) searches projects only, by name or
 owner, on connected servers offering `project_agent`. Open running agents
 from the sidebar or **Find a terminal**. Enter starts a new agent in the
-selected project with its remembered choices, even if one is already there.
+selected project, even if one is already there.
 Tab moves to the task. Enter starts there too, Shift Enter adds a line and
 Ctrl Enter (Cmd Enter) starts in the background and leaves the field ready.
 
@@ -727,10 +727,15 @@ or branch.
 
 Set `project_host` in `workspace.json` to a saved host label to choose the
 default for new projects. When unset, it follows the active host. Each
-project remembers its server, agent, model and effort. Picking **Default**
-follows the server's default from then on, even when it changes. Opening
-the chooser from a server icon keeps that server selected. If a server is
-unavailable, the task waits for you to choose another one.
+project remembers the server you last used, while every new task starts on
+Claude Code with the server's default model and effort. If that server
+doesn't have Claude Code, the chooser falls back to Codex and then
+Antigravity. Picking another agent, model or effort counts only for that
+task, though an unfinished draft keeps its choices after a restart. If you
+pick a model before typing anything, it carries over when you switch to
+another project. Opening the chooser from a server icon keeps that server
+selected. If a server is unavailable, the task waits for you to choose
+another one.
 
 Choose a server marked **Will clone** to start your agent on a server
 that doesn't have the project yet. Your project stays selected even if you
@@ -1327,6 +1332,8 @@ On Linux, press Ctrl Alt M or click the round microphone in the bottom right cor
 
 The first letter you type ends the recording. If you had already said something, the recording stays and goes along with your text, shown with its length and a × to remove it. Click the microphone button there to record again and replace it.
 
+You can also add PNG, JPEG or WebP pictures by pasting with Ctrl V (or Ctrl Shift V) in the field or dropping files onto the card. Each picture appears as a small thumbnail below the text with a × to remove it. Pasting a picture keeps the recording going, so you can talk about a screenshot. Copied text still pastes as text and ends the recording just like typing. Pictures go along with your text and recording, though you can send a picture on its own too.
+
 You don't choose a project. Your own command gets the task, works out where it belongs and starts the agents. If you want, you can choose the server and the agent along with its model and effort, picking from Claude Code, Codex or Antigravity. It starts on "Auto server", which leaves the server to your command. For the agent, it starts on Claude Code at the server's default model and effort. Any change counts for that one task. Press Tab to open the list of servers and Tab again for the agents. Use the arrow keys to move in them and Enter to pick a row. The lists come from the connected servers that offer projects, the same ones as in Open project. Without one of those servers, the lists don't show.
 
 When the sidebar is in By state, the task shows up under Needs you, Ready, Running, Watching or Idle like any other task. In the other views it appears as a normal terminal.
@@ -1337,7 +1344,7 @@ New task is on only if `drop.json` beside `workspace.json` names your command. R
 { "command": ["/usr/bin/my-task"] }
 ```
 
-We start the command directly without a shell and pass one more argument, a folder. The folder always holds `task.json`. If you spoke, it holds `note.mp3` too. Your command should return quickly with exit code 0 once it has the task and do the slow work afterwards. If it fails, we keep the task and clicking the microphone sends it again. After you send a task, we show the notice "Got your note. Sorting it out…". It goes away after 90 seconds or as soon as a program in a new tab's terminal reports the `rex-rune/voice` status record with any value.
+We start the command directly without a shell and pass one more argument, a folder. The folder always holds `task.json`. If you spoke, it holds `note.mp3` too. Any pictures go in an `images` folder inside it, named `1.png`, `2.jpg` and so on in the order you added them. Your command should return quickly with exit code 0 once it has the task and do the slow work afterwards. If it fails, we keep the task and clicking the microphone sends it again. After you send a task, we show the notice "Got your note. Sorting it out…". It goes away after 90 seconds or as soon as a program in a new tab's terminal reports the `rex-rune/voice` status record with any value.
 
 ```json
 {
