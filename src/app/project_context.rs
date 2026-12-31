@@ -19,7 +19,7 @@ use rune::{El, Icon, Tx, col, el, row, text};
 use std::time::Instant;
 
 pub(super) fn enabled(s: &Workspace) -> bool {
-    (s.by_state() || s.focus_rail_active())
+    s.by_state()
         && !s.slots.in_workspace()
         && !s.unified_title
         && s.settings.interface.toolbar != ToolbarBehavior::Hidden

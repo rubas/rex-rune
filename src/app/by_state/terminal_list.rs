@@ -942,13 +942,8 @@ fn said(machine: &str, t: &Terminal, message: Option<&str>) -> String {
 }
 
 impl Workspace {
-    /// Both sidebars that list terminals use the same Ctrl K finder.
-    pub(super) fn searches_terminals(&self) -> bool {
-        self.by_state() || self.focus_rail_active()
-    }
-
     pub fn switch_or_find(&mut self) {
-        if self.searches_terminals() {
+        if self.by_state() {
             self.find_terminals();
         } else {
             self.picker(true);
@@ -956,7 +951,7 @@ impl Workspace {
     }
 
     pub fn switch_session_help(&self) -> String {
-        if self.searches_terminals() {
+        if self.by_state() {
             "Switch session".into()
         } else {
             self.shortcut_help("Switch session", "session.switch")

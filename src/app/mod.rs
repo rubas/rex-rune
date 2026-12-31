@@ -107,7 +107,6 @@ mod window_controls;
 mod workspace;
 
 mod block_panes;
-mod focus_rail;
 mod machine_icons;
 mod overlay;
 mod project_context;
@@ -679,7 +678,11 @@ pub fn run(
         settings.match_system_appearance = false;
         settings.rebase(&["match_system_appearance"])?;
     }
-    appearance::start_with_desktop_theme(&mut settings, &ThemeDirs::from_env());
+    appearance::start_with_desktop_theme(
+        &mut settings,
+        &rex_rune::platform::dirs::themes_dir_for(&path),
+        &ThemeDirs::from_env(),
+    );
     let size = options.startup_size(&settings);
     let transparent = workspace::transparent_window(&settings, options.background_opacity);
     let (family, fallbacks) = options.fonts(&settings);
