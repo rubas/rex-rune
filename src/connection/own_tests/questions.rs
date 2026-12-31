@@ -161,6 +161,8 @@ struct Rex {
     listener: TcpListener,
     host: HostConnection,
     ws: WebSocketStream<TcpStream>,
+    /// Whether the pane takes a line at a time.
+    lines: bool,
 }
 
 /// A connected host whose pane asks [`asked`].
@@ -172,7 +174,12 @@ async fn rex(revision: u32) -> (Rex, Question) {
     connected(&host).await;
     let records = asked("Both work.", &[("Left", ""), ("Right", "")]);
     let q = read(&records).unwrap();
-    let rex = Rex { listener, host, ws };
+    let rex = Rex {
+        listener,
+        host,
+        ws,
+        lines: false,
+    };
     rex.records(&records);
     (rex, q)
 }
@@ -217,6 +224,10 @@ impl Rex {
             loop {
                 let request = recv(&mut self.ws).await;
                 let kind = request["payload"]["event"]["type"].as_str();
+                if request["method"] == "com.superlogical.terminal.input_mode" {
+                    let mode = json!({"echo":self.lines,"canonical":self.lines,"signals":true});
+                    reply(&mut self.ws, &request, 2, mode).await;
+                }
                 if request["method"] == "com.superlogical.terminal.input"
                     || matches!(kind, Some("paste" | "key"))
                 {
@@ -293,12 +304,23 @@ async fn an_answer_goes_only_to_the_agent_that_asked() {
 }
 
 #[tokio::test]
+async fn an_agent_without_a_prompt_gets_no_answer() {
+    let (mut rex, q) = rex(35).await;
+    rex.lines = true;
+    let refused = rex.answer(&q, "1. Left");
+    tokio::select! {
+        typed = rex.typed() => panic!("{typed}"),
+        refused = sent(refused) => assert_eq!(refused, Sent::No(Refused::Closed)),
+    }
+}
+
+#[tokio::test]
 async fn an_answer_too_long_for_the_server_costs_nothing_and_a_shorter_one_goes_out() {
     let (mut rex, q) = rex(35).await;
-    let refused = sent(rex.answer(&q, &"x".repeat(70_000))).await;
-    assert_eq!(refused, Sent::No(Refused::TooLong));
+    let long = rex.answer(&q, &"x".repeat(70_000));
     let outcome = rex.answer(&q, "short");
     let request = rex.typed().await;
+    assert_eq!(sent(long).await, Sent::No(Refused::TooLong));
     assert_eq!(request["payload"]["args"]["parts"][0]["paste"], "short");
     reply(&mut rex.ws, &request, 2, json!({})).await;
     assert_eq!(sent(outcome).await, Sent::Yes);

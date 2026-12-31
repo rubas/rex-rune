@@ -33,6 +33,7 @@ use std::{collections::BTreeMap, time::Duration};
 /// The API revision with `terminal.input`, which types a paste and its Enter in one write.
 const INPUT_MIN_API_REVISION: u32 = 35;
 const INPUT: &str = "com.superlogical.terminal.input";
+const INPUT_MODE: &str = "com.superlogical.terminal.input_mode";
 
 pub const MAX_CHOICES: usize = 4;
 /// The most of a program's text a card takes, in characters.
@@ -217,7 +218,7 @@ impl Answer {
             let model = shared.model.lock().expect("host model");
             question(&model, &self.block).as_ref() == Some(&self.question)
         };
-        let (sent, result) = if open {
+        let (sent, result) = if open && self.has_a_prompt(control).await {
             self.type_in(control).await
         } else {
             (Sent::No(Refused::Closed), Ok(()))
@@ -225,6 +226,16 @@ impl Answer {
         let _ = self.reply.send(sent);
         shared.wake.notify();
         result
+    }
+
+    /// An agent that only runs a task, such as `codex exec`, prints what its commands say as it
+    /// came and reads no keys: the shell behind it would run the answer.
+    async fn has_a_prompt(&self, control: &mut Client) -> bool {
+        let pane = json!({"session_id": self.session, "block_id": self.block, "args": {}});
+        // Windows can't tell.
+        !request(control, INPUT_MODE, pane)
+            .await
+            .is_ok_and(|mode| mode["canonical"] == true)
     }
 
     async fn type_in(&self, control: &mut Client) -> (Sent, Result<()>) {

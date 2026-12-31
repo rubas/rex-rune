@@ -141,8 +141,11 @@ report "state=idle:id=rex-rune/phone:title=$(text 1)"
 ask 'Ship now?'
 """
 
-# It asks, takes a line at a time and says what it got.
-AGENT = ASKS + r"""
+# It asks, takes a line at a time and says what it got. The terminal passes on each key, as to an
+# agent with a prompt.
+AGENT = r"""
+stty -icanon
+""" + ASKS + r"""
 while read -r line; do
     case $line in
         size) stty size ;;
