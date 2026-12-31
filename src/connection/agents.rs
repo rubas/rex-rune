@@ -15,21 +15,11 @@ pub const AGENTS: [(&str, &str); 6] = [
     ("omp", "OMP"),
 ];
 
-/// The agent that runs in a pane, by its process. A launcher that waits for `agy` is a shell there,
-/// so then by the name that `agy` reports its status under.
+/// The agent that runs in front of a pane, by its process. What a status record says of its program
+/// never counts: any text that a shell prints can hold one.
 pub fn agent_in(model: &HostModel, block: &str) -> Option<&'static str> {
     let program = model.programs.get(block)?;
-    let process = model.foreground.get(block).and_then(|chain| chain.first());
-    let reports = |name: &str| {
-        let records = model.activity.get(block).into_iter().flatten();
-        records
-            .filter(|(_, r)| r.owner.as_ref() == process)
-            .any(|(_, r)| r.app.as_deref() == Some(name))
-    };
-    AGENTS
-        .iter()
-        .map(|(id, _)| *id)
-        .find(|id| id == program || (*id == "agy" && reports("antigravity")))
+    AGENTS.iter().map(|(id, _)| *id).find(|id| id == program)
 }
 
 /// How an agent opens a sound file.

@@ -1348,20 +1348,30 @@ The iPhone app's bridge uses the same `drop.json` on a server. There the folder 
 
 ### Questions
 
-When a program asks a question, the tab's row under Needs you shows it. So does the pane's row
-in Activity, and the session's row while the toolbar has the tabs. Press the row to go to its
+When an agent asks a question, the tab's row under Needs you shows it. So does the pane's row
+in Activity and the session's row while the toolbar has the tabs. Press the row to go to its
 terminal. The speech bubble that shows while the pointer is on a row under Needs you opens the
-question in [Answer Stack](#answer-stack), and so does Ctrl Shift J once the tab is on screen.
+question in [Answer Stack](#answer-stack). So does Ctrl Shift J once the tab is on screen.
 After an answer the next waiting pane shows. A question never opens by itself.
 
-Right before it sends an answer, Rex Rune checks that the pane still asks the same question. If the connection
-drops on the way, a notice says that the answer may not have arrived. Rex Rune never
-sends it again by itself, so check the terminal. It says the same when the program still
-asks ten seconds after your answer. A program that is working can take longer, so Rex Rune
-waits until it stops.
+Only a coding agent running in the foreground of its pane can ask with a question card: Claude
+Code, Codex, OpenCode, Pi, Antigravity (`agy`) and OMP. A shell runs whatever is typed into it
+and can show text someone else wrote, so an answer sent there could run as a command. If
+anything else reports a question, such as a shell or a script, Rex Rune shows the pane under
+Needs you with its terminal alone so you answer there. The same goes for an agent inside an
+`ssh` connection started in a pane, because `ssh` is the program in the foreground. Add that
+machine as a [host](hosts.md) in Rex Rune to get question cards for agents on it. The iPhone
+app and [voice notes](#voice-notes) follow the same rule and go only to an agent.
 
-A program asks with OSC 7501 status records of its pane. Choose any `<id>` that isn't
-empty.
+Right before it sends an answer, Rex Rune checks that the agent in the pane still asks the
+same question. If the connection drops on the way, a notice says that the answer may not have
+arrived. Rex Rune never sends it again by itself, so check the terminal. It says the same when
+the agent still asks ten seconds after your answer. An agent that is working can take longer,
+so Rex Rune waits until it stops.
+
+An agent asks from one of its hooks with OSC 7501 status records of its pane. Because an agent
+reads its hook's normal output, the hook has to write the records directly to `/dev/tty`.
+Choose any `<id>` that isn't empty.
 
 | Record | State | Holds |
 | --- | --- | --- |
@@ -1370,20 +1380,20 @@ empty.
 | `<id>/1` to `<id>/4` | `idle` | A choice's label in `title` and, if it has one, the absolute path of its picture in `msg` |
 | `<id>/page` | `idle` | The absolute path of a [web page](#pages) in `msg` |
 
-Report the question last, so its choices are there when it shows. The answer arrives in
-the pane as one paste with Enter, such as `1. Staging`. This asks which way to go.
+Report the question last, so its choices are there when it shows. The answer arrives in the
+pane as one paste with Enter, such as `1. Staging`. Run in an agent's hook, this asks which
+way to go.
 
 ```sh
 b64() { printf %s "$1" | base64 | tr -d '\n'; }
-printf '\033]7501;state=idle:id=deploy/1:title=%s\033\\' "$(b64 Staging)"
-printf '\033]7501;state=idle:id=deploy/2:title=%s\033\\' "$(b64 Production)"
-printf '\033]7501;state=blocked:kind=question:id=deploy:msg=%s\033\\' "$(b64 'Deploy where?')"
+printf '\033]7501;state=idle:id=deploy/1:title=%s\033\\' "$(b64 Staging)" >/dev/tty
+printf '\033]7501;state=idle:id=deploy/2:title=%s\033\\' "$(b64 Production)" >/dev/tty
+printf '\033]7501;state=blocked:kind=question:id=deploy:msg=%s\033\\' "$(b64 'Deploy where?')" >/dev/tty
 ```
 
-Pictures can be PNG, JPEG or WebP files of up to 8 MiB on the program's host. A choice
-whose picture can't be read shows its label alone. All text shows as plain text. A pane
-with a second blocked record shows only its terminal, because its dialog could take the
-typed answer.
+Pictures can be PNG, JPEG or WebP files of up to 8 MiB on the agent's host. A choice whose
+picture can't be read shows its label alone. All text shows as plain text. A pane with a
+second blocked record shows only its terminal, because its dialog could take the typed answer.
 
 ### Pages
 

@@ -10,6 +10,8 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::WebSocketStream;
 
 const BLOCK: &str = "block:1";
+/// The process of the agent in the pane.
+const AGENT: u64 = 7;
 const WAIT: Duration = Duration::from_secs(5);
 
 fn asked(why: &str, choices: &[(&str, &str)]) -> Value {
@@ -21,20 +23,31 @@ fn asked(why: &str, choices: &[(&str, &str)]) -> Value {
     records.extend(choices.iter().enumerate().map(|(i, (label, picture))| {
         json!({"id":format!("mark/{}", i + 1),"state":"idle","title":label,"msg":picture})
     }));
+    for record in &mut records {
+        record["owner"] = json!({"pid":AGENT,"name":"claude"});
+    }
     Value::Array(records)
 }
 
+fn parsed(records: &Value) -> BTreeMap<String, StatusRecord> {
+    let records = records.as_array().unwrap().iter().map(|r| {
+        let id = r["id"].as_str().unwrap_or_default().to_owned();
+        (id, StatusRecord::parse(r))
+    });
+    records.collect()
+}
+
+/// `program` runs in front of the pane, with these records.
+fn runs(model: &mut HostModel, program: &str, pid: u64, records: &Value) {
+    model.programs.insert(BLOCK.into(), program.into());
+    model.foreground.insert(BLOCK.into(), vec![pid, 1]);
+    model.activity.insert(BLOCK.into(), parsed(records));
+}
+
 fn read(records: &Value) -> Option<Question> {
-    let records: BTreeMap<String, StatusRecord> = records
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| {
-            let id = r["id"].as_str().unwrap_or_default().to_owned();
-            (id, StatusRecord::parse(r))
-        })
-        .collect();
-    question(&records)
+    let mut model = HostModel::default();
+    runs(&mut model, "claude", AGENT, records);
+    question(&model, BLOCK)
 }
 
 #[test]
@@ -75,6 +88,39 @@ fn only_a_question_that_waits_alone_under_an_id_of_its_own_is_one() {
         with(&|r| r[0]["msg"] = json!(" \u{200b}\n")).is_none(),
         "no words"
     );
+}
+
+#[test]
+fn only_the_agent_in_front_of_the_pane_asks() {
+    let records = asked("", &[("Left", ""), ("Right", "")]);
+    let mut named = records.clone();
+    named[2]["app"] = json!("antigravity");
+    let mut model = HostModel::default();
+    let mut asks = |program: &str, pid: u64, records: &Value| {
+        runs(&mut model, program, pid, records);
+        question(&model, BLOCK)
+    };
+    for agent in ["claude", "codex", "agy"] {
+        assert!(asks(agent, AGENT, &records).is_some(), "{agent}");
+    }
+    // A shell would run the answer, also the one behind `ssh`.
+    for program in ["bash", "zsh", "ssh", "python3"] {
+        for records in [&records, &named] {
+            assert!(asks(program, AGENT, records).is_none(), "{program}");
+        }
+    }
+    let later = AGENT + 1;
+    assert!(
+        asks("claude", later, &records).is_none(),
+        "a shell printed it before the agent started"
+    );
+    let mut mixed = records.clone();
+    mixed[4]["owner"]["pid"] = json!(later);
+    let labels = asks("claude", AGENT, &mixed).unwrap().choices;
+    assert_eq!(labels.len(), 1, "a choice of the agent's own: {labels:?}");
+    let mut unknown = records;
+    unknown[0].as_object_mut().unwrap().remove("owner");
+    assert!(asks("claude", AGENT, &unknown).is_none());
 }
 
 #[test]
@@ -149,12 +195,12 @@ async fn boot_on(listener: &TcpListener, revision: u32) -> WebSocketStream<TcpSt
 
 impl Rex {
     fn records(&self, records: &Value) {
-        let records = records.as_array().unwrap().iter().map(|r| {
-            let id = r["id"].as_str().unwrap_or_default().to_owned();
-            (id, StatusRecord::parse(r))
-        });
+        self.runs("claude", AGENT, records);
+    }
+
+    fn runs(&self, program: &str, pid: u64, records: &Value) {
         let mut model = self.host.model.lock().unwrap();
-        model.activity.insert(BLOCK.into(), records.collect());
+        runs(&mut model, program, pid, records);
     }
 
     fn answer(&self, question: &Question, text: &str) -> flume::Receiver<Sent> {
@@ -233,6 +279,24 @@ async fn an_answer_to_a_question_that_changed_types_nothing() {
     rex.refuse(&request).await;
     let refused = sent(outcome).await;
     assert_eq!(refused, Sent::No(Refused::Server("no such pane".into())));
+}
+
+#[tokio::test]
+async fn an_answer_goes_only_to_the_agent_that_asked() {
+    let (mut rex, q) = rex(35).await;
+    let records = asked("Both work.", &[("Left", ""), ("Right", "")]);
+    // The agent ended and left the shell that started it, or another program came.
+    for (program, pid) in [("bash", AGENT), ("bash", 1), ("claude", AGENT + 1)] {
+        rex.runs(program, pid, &records);
+        let refused = sent(rex.answer(&q, "1. Left")).await;
+        assert_eq!(refused, Sent::No(Refused::Closed), "{program} {pid}");
+    }
+    rex.records(&records);
+    let outcome = rex.answer(&q, "2. Right");
+    let request = rex.typed().await;
+    assert_eq!(request["payload"]["args"]["parts"][0]["paste"], "2. Right");
+    reply(&mut rex.ws, &request, 2, json!({})).await;
+    assert_eq!(sent(outcome).await, Sent::Yes);
 }
 
 #[tokio::test]

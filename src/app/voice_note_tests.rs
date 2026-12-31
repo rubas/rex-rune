@@ -622,28 +622,25 @@ fn voice_note_handoff() {
     }
 }
 
-/// The launcher of `agy` waits for it, so Rex names the shell that runs the launcher.
+/// Any text that a shell prints can report a status under the name of an agent.
 #[test]
-fn an_agent_behind_its_launcher_takes_a_voice_note() {
+fn a_shell_that_reports_an_agents_name_takes_no_voice_note() {
     if !crate::app::platform::voice::SUPPORTED {
         return;
     }
-    let (mut rt, rx) = agent((1024., 700.), "ffmpeg");
+    let (mut rt, _rx) = agent((1024., 700.), "ffmpeg");
     let programs = &mut rt.state.hosts[0].model.programs;
     programs.insert("block:a".into(), "bash".into());
-    let record = |owner| StatusRecord {
-        app: Some("antigravity".into()),
-        owner: Some(owner),
-        ..Default::default()
-    };
-    // What an agent that ended left behind says nothing about the shell.
-    for (owner, takes) in [(131, false), (132, true)] {
-        set_activity(&mut rt.state, "block:a", &[("", record(owner))]);
+    for app in ["antigravity", "agy", "codex"] {
+        let record = StatusRecord {
+            app: Some(app.into()),
+            owner: Some(132),
+            ..Default::default()
+        };
+        set_activity(&mut rt.state, "block:a", &[("", record)]);
         ctrl_shift(&mut rt, 'm');
-        assert_eq!(rt.state.voice.recording(), takes);
+        assert!(!rt.state.voice.recording(), "{app}");
     }
-    ctrl_shift(&mut rt, 'm');
-    assert_eq!(uploads(&rx), 1);
 }
 
 #[test]

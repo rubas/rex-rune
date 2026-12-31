@@ -1,4 +1,4 @@
-//! A question a program waits on at its prompt, the answer typed into its pane, and the
+//! A question an agent waits on at its prompt, the answer typed into its pane, and the
 //! pictures its choices name.
 //!
 //! The question is a status record of the pane (OSC 7501): blocked on a question, under an id
@@ -7,9 +7,13 @@
 //! the choice has a picture, its absolute path on that host as the message. The root record is
 //! never such a question: a program reports its own dialogs there, and typed text could land in
 //! one. Every text is a program's, so it is shown and sent as plain text.
+//!
+//! Text that a shell prints can hold such records too, and a shell would run the answer. So only
+//! the agent in front of the pane asks, with records that Rex took from its process.
 use super::{
-    Client, Command, Shared,
+    Client, Command, HostModel, Shared,
     activity::{BlockedKind, ProgramState, StatusRecord, is_fact},
+    agents::agent_in,
     input, request,
 };
 use crate::download::{
@@ -81,21 +85,29 @@ fn picture(path: &str) -> Option<String> {
         .then(|| path.to_owned())
 }
 
-/// The question a pane's records ask, when an answer typed at its prompt settles it. With a
-/// second blocked record the pane waits on something else too, such as a permission dialog
-/// that would take the text, so its terminal has to be seen.
-pub fn question(records: &BTreeMap<String, StatusRecord>) -> Option<Question> {
+/// The question that the agent in front of a pane asks, when an answer typed at its prompt settles
+/// it. With a second blocked record the pane waits on something else too, such as a permission
+/// dialog that would take the text, so its terminal has to be seen.
+pub fn question(model: &HostModel, block: &str) -> Option<Question> {
+    agent_in(model, block)?;
+    let agent = model.foreground.get(block)?.first()?;
+    let records = model.activity.get(block)?;
+    let its = |r: &StatusRecord| r.owner.as_ref() == Some(agent);
     let mut blocked = records
         .iter()
         .filter(|(id, r)| !is_fact(id) && r.state == ProgramState::Blocked);
     let (id, asks) = blocked.next()?;
-    if blocked.next().is_some() || id.is_empty() || asks.kind != Some(BlockedKind::Question) {
+    if blocked.next().is_some()
+        || id.is_empty()
+        || asks.kind != Some(BlockedKind::Question)
+        || !its(asks)
+    {
         return None;
     }
     let beneath = |name: &str| {
         records
             .get(&format!("{id}/{name}"))
-            .filter(|r| r.state == ProgramState::Idle)
+            .filter(|r| r.state == ProgramState::Idle && its(r))
     };
     let choices = (1..=MAX_CHOICES)
         .map_while(|n| {
@@ -144,7 +156,7 @@ pub enum Sent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// The pane no longer asks this question.
+    /// No agent in the pane asks this question anymore.
     Closed,
     Disconnected,
     /// The server takes no message of this size.
@@ -162,7 +174,7 @@ pub enum Request {
     Picture(Picture),
 }
 
-/// Type `text` and Enter into the pane that asked, once, while it still asks `question`.
+/// Type `text` and Enter into the pane that asked, once, while its agent still asks `question`.
 pub struct Answer {
     pub session: String,
     pub block: String,
@@ -203,7 +215,7 @@ impl Answer {
         // The worker owns this model: no report can come between the look and the write.
         let open = {
             let model = shared.model.lock().expect("host model");
-            model.activity.get(&self.block).and_then(question).as_ref() == Some(&self.question)
+            question(&model, &self.block).as_ref() == Some(&self.question)
         };
         let (sent, result) = if open {
             self.type_in(control).await

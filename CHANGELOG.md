@@ -65,6 +65,7 @@
 
 ### Fixed
 
+- **Question cards and voice notes.** Only a coding agent running in the pane can now show a question card or take an answer or a voice note. Any other pane that waits shows its terminal. An agent inside an `ssh` connection started in a pane is treated the same way, so connect Rex Rune to that server instead. The iPhone app needs the new version of the `rex-rune-mobile` helper on the server for this.
 - **Snoozed count in the sidebar.** When you fold the Snoozed section in By state or Focus, it now shows how many tabs are inside.
 - **Tab order in By state.** The list no longer re-sorts while your pointer moves over it or for two seconds after you press Ctrl (Command on macOS) to see the jump keys, so you don't open the wrong tab. It sorts itself again when your pointer leaves or has rested for two seconds. When you open a tab with a new result in By state or Focus, it now stays in Ready until you switch to another tab, instead of moving straight to Watching or Running.
 - **Faster launch on Linux.** Rex Rune now looks up only the fonts it needs before opening its window and reads the rest for the font pickers in the background. Before, it read every installed font first unless your terminal font was the bundled IBM Plex Mono. Without the default JetBrainsMono Nerd Font installed, time from start to window dropped from 0.28 s to 0.12 s with 739 font faces and from 6.7 s to 0.14 s with 3,738.

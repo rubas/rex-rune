@@ -68,7 +68,7 @@ pub struct World {
     pub working: Vec<Place>,
     /// Hosts that are not connected.
     pub offline: Vec<HostId>,
-    /// Hosts that connected again and still read what their programs last reported.
+    /// Hosts that connected again and still read which programs run and what they last reported.
     pub reading: Vec<HostId>,
 }
 
@@ -328,8 +328,7 @@ impl Flow {
         Some(send)
     }
 
-    /// Answers with choice `n`, counted from 1. Its number goes first, so a label can never be
-    /// read as a command at the prompt.
+    /// Answers with choice `n`, counted from 1, by its number and its label.
     pub fn choose(&mut self, n: usize, now: Instant) -> Option<Send> {
         let choice = self
             .card
