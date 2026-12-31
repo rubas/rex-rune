@@ -148,19 +148,16 @@ pub enum Section {
     /// Agents that only wait for something outside, such as a message ([`Left::Watching`]), and
     /// the running tabs that the person set aside ([`Workspace::tab_watched`]).
     Watching,
-    /// Results that were read, and shells where nothing runs.
-    Idle,
     Snoozed,
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::NeedsYou,
         Self::Ready,
         Self::Tools,
         Self::Running,
         Self::Watching,
-        Self::Idle,
         Self::Snoozed,
     ];
 
@@ -171,7 +168,6 @@ impl Section {
             Self::Running => "Running",
             Self::Tools => "Tools",
             Self::Watching => "Watching",
-            Self::Idle => "Idle",
             Self::Snoozed => "Snoozed",
         }
     }
@@ -242,6 +238,8 @@ pub struct Terminal {
     /// When this tab will leave Snoozed. Children can follow a snoozed parent
     /// without having a snooze of their own.
     pub wake: Option<Cow<'static, str>>,
+    /// Nothing is new here: its result was read, or it had none.
+    pub read: bool,
     /// Where the list by state puts it now.
     pub section: Section,
 }
@@ -303,8 +301,8 @@ fn asked(rows: &[Listed], roots: &[usize], now: Instant) -> Vec<Option<Duration>
 /// the person. One whose root is done runs as long as a child does. Under Needs you the oldest
 /// question comes first, so an agent that asks again after an answer goes to the end, and
 /// trouble follows the questions. The other families sort newest first by their root, with equal
-/// ages and unknown ones in the server's order. A child that asks comes right after the root,
-/// then the others, newest first.
+/// ages and unknown ones in the server's order. In Ready those that were read follow the rest.
+/// A child that asks comes right after the root, then the others, newest first.
 pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
     let age = |t: &Terminal| age(t, now);
     // Resolve families before splitting the list. Only a question brings up the parent. An
@@ -317,11 +315,12 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
     }
     let families: Vec<_> = (terminals.iter().zip(&asked).zip(child_runs))
         .map(|((l, &asked), child_runs)| {
+            let read = l.terminal.section == Section::Ready && l.terminal.read;
             let section = if asked.is_some() {
                 Section::NeedsYou
             } else if l.terminal.helper() {
                 Section::Ready
-            } else if child_runs && l.terminal.section == Section::Idle {
+            } else if child_runs && read {
                 Section::Running
             } else {
                 l.terminal.section
@@ -330,6 +329,7 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
             let place = (
                 l.terminal.helper(),
                 asked.is_none(),
+                section == Section::Ready && read,
                 asked.map_or(age(&l.terminal), |asked| Duration::MAX - asked),
             );
             (section, place)
@@ -450,6 +450,7 @@ impl Workspace {
                     tools: super::block_panes::only_tools(window),
                     background: session.label == BACKGROUND,
                     wake: None,
+                    read: false,
                     section: Section::Ready,
                 };
                 terminal.section = Section::of(&terminal, self.running_held(index, id, now));
@@ -463,8 +464,8 @@ impl Workspace {
                 {
                     terminal.name.drain(..terminal.name.len() - rest.len());
                 }
-                // A result stays in Ready until it was seen and another terminal is on screen,
-                // then what goes on decides.
+                // A result is new until it was seen and another terminal is on screen, then what
+                // goes on decides.
                 let read_here = self
                     .terminal_list
                     .read_here
@@ -475,7 +476,7 @@ impl Workspace {
                         Some(Left::Watching) => terminal.section = Section::Watching,
                         Some(Left::Working) => terminal.section = Section::Running,
                         None if !matches!(terminal.progress, Some(TerminalProgress::Paused(_))) => {
-                            terminal.section = Section::Idle;
+                            terminal.read = true;
                         }
                         None => {}
                     }

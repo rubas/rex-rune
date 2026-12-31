@@ -50,7 +50,7 @@ fn many_snoozes_scroll_instead_of_covering_ready_or_unpinning_questions() {
     settle(&mut rt);
     let waiting = rect(&rt, "terminal-section:needs-you");
     let top = rect(&rt, "terminal-section:snoozed")[1];
-    assert!(top > rect(&rt, "terminal-section:idle")[1]);
+    assert!(top > rect(&rt, "terminal-section:ready")[1]);
     scroll_list(&mut rt, -10000.);
     assert_eq!(waiting, rect(&rt, "terminal-section:needs-you"));
     let [_, y, _, h] = rect(&rt, "terminal-section:snoozed");
@@ -326,7 +326,7 @@ fn expiring_a_snooze_in_the_finder_keeps_the_same_selected_tab() {
     let after = ws.panel.as_ref().unwrap().selected;
     assert_ne!(after, pick);
     assert_eq!(ws.entries()[after].id, id);
-    assert_eq!(ws.entries()[after].group, "Idle");
+    assert_eq!(ws.entries()[after].group, "Ready");
 }
 
 #[test]

@@ -45,7 +45,6 @@ enum Group: String, CaseIterable {
     case ready = "Ready"
     case running = "Running"
     case watching = "Watching"
-    case idle = "Idle"
     case snoozed = "Snoozed"
 }
 
@@ -104,7 +103,7 @@ final class Workspace {
     /// When the last question came that he snoozed with a task. Only a newer one wakes it.
     private var putOff: [Terminal.ID: Date] = [:] { didSet { if !isSample { defaults.set(putOff, forKey: "putOff") } } }
     // The desktop keeps what needs nothing from him to one line each.
-    var folded: Set<Group> = [.running, .watching, .idle, .snoozed] {
+    var folded: Set<Group> = [.running, .watching, .snoozed] {
         didSet { if !isSample { defaults.set(folded.map(\.rawValue), forKey: "foldedGroups") } }
     }
     /// The size of the open terminal while it takes the phone's width.
@@ -193,11 +192,9 @@ final class Workspace {
         self.defaults = defaults
         self.pins = Set(defaults.stringArray(forKey: "pins") ?? [])
         followed = defaults.stringArray(forKey: "followed") ?? []
-        if let saved = defaults.stringArray(forKey: "foldedGroups") {
+        // TODO(revert: 2027-03-01): "folded" is the key of builds before 30 December 2026.
+        if let saved = defaults.stringArray(forKey: "foldedGroups") ?? defaults.stringArray(forKey: "folded") {
             folded = Set(saved.compactMap(Group.init))
-        } else if let saved = defaults.stringArray(forKey: "folded") {
-            // TODO(revert: 2027-03-01): Saved before there was the group Idle.
-            folded = Set(saved.compactMap(Group.init)).union([.idle])
         }
         fits = !defaults.bool(forKey: "desktopWidth")
         self.snoozes = defaults.dictionary(forKey: "snoozes") as? [String: Date] ?? [:]
@@ -891,7 +888,8 @@ final class Workspace {
 
     /// The tasks one tap away from an open terminal.
     var switcher: [Terminal] {
-        let near = [Group.pinned, .waiting, .ready].flatMap { families(in: $0) }.flatMap { family in
+        let ready = families(in: .ready).filter { isNew($0.root) }
+        let near = (families(in: .pinned) + families(in: .waiting) + ready).flatMap { family in
             [family.root] + family.children.filter(asks)
         }
         return near + terminals.filter { item in item.id == selection && !near.contains { $0.id == item.id } }
@@ -1014,7 +1012,8 @@ final class Workspace {
     private func activity(of family: Family) -> Group {
         let own = group(of: family.root)
         // It runs as long as a subtask does.
-        let runs = own == .idle && family.children.contains { snoozes[$0.id] == nil && group(of: $0) == .running }
+        guard own == .ready, !isNew(family.root) else { return own }
+        let runs = family.children.contains { snoozes[$0.id] == nil && group(of: $0) == .running }
         return runs ? .running : own
     }
 
@@ -1030,14 +1029,28 @@ final class Workspace {
         case .waiting: .running
         case .running where !item.watching: .running
         case .running: isUnread(item) ? .ready : .watching
-        case .ready where item.paused || isUnread(item): .ready
+        case .ready where isNew(item): .ready
         case .ready:
             switch item.left {
             case "working": .running
             case "watching": .watching
-            default: .idle
+            default: .ready
             }
         }
+    }
+
+    /// Whether it has a result that he hasn't opened yet.
+    func hasNews(_ item: Terminal) -> Bool { isUnread(item) && reading != item.id }
+
+    /// Whether a task under Ready has something for him: a result he hasn't read, or paused work.
+    private func isNew(_ item: Terminal) -> Bool { item.paused || isUnread(item) }
+
+    private func newest(_ families: [Family]) -> [Family] {
+        families.sorted { ($0.root.since ?? .distantPast) > ($1.root.since ?? .distantPast) }
+    }
+
+    private func newFirst(_ families: [Family]) -> [Family] {
+        families.filter { isNew($0.root) } + families.filter { !isNew($0.root) }
     }
 
     /// Each task with the one whose agent opened it, and so on up to the root.
@@ -1065,15 +1078,18 @@ final class Workspace {
         }
     }
 
-    /// The oldest question comes first. Under Pinned, new results follow, then what still runs.
+    /// The oldest question comes first, and under Ready what is new. Under Pinned, Ready follows the questions, then
+    /// what still runs.
     private var groups: [Group: [Family]] {
         var groups = Dictionary(grouping: families, by: group)
         groups[.waiting] = groups[.waiting].map(byQuestion)
+        groups[.ready] = groups[.ready].map { newFirst(newest($0)) }
         groups[.pinned] = groups[.pinned].map { pinned in
             // What he just answered keeps its place.
             let states = Dictionary(grouping: pinned) { $0.all.contains(where: asks) ? .waiting : activity(of: $0) }
-            return byQuestion(states[.waiting] ?? []) + [Group.ready, .running, .watching, .idle].flatMap { group in
-                (states[group] ?? []).sorted { ($0.root.since ?? .distantPast) > ($1.root.since ?? .distantPast) }
+            return byQuestion(states[.waiting] ?? []) + [Group.ready, .running, .watching].flatMap { group in
+                let families = newest(states[group] ?? [])
+                return group == .ready ? newFirst(families) : families
             }
         }
         return groups

@@ -19,12 +19,12 @@ that has waited longest is first.
 
 A pinned task with an open question stays under Pinned instead of moving to
 "Needs you". In place of the project name, each pinned row shows "Needs you",
-Ready, Running, Watching or Idle. The icon still shows the project. Open
-questions come first in Pinned, with the one that has waited longest at the top.
-After those come new results, then running tasks, then tasks that only watch for
-something like a chat message and finally idle ones, each with the newest first.
-If you fold Pinned while a task in it waits for an answer, the heading turns
-yellow.
+Ready, Running or Watching. The icon still shows the project. Open questions
+come first in Pinned, with the one that has waited longest at the top. After
+those come new results, then the other tasks under Ready, then running tasks
+and finally tasks that only watch for something like a chat message, each with
+the newest first. If you fold Pinned while a task in it waits for an answer,
+the heading turns yellow.
 
 A task you start from the phone or the watch, typed or as a voice note, gets
 pinned on its own. It stays pinned until you unpin or close it. If you unpin it,
@@ -35,17 +35,19 @@ record `rex-rune/phone` and each task's agent has to report it. An updated
 on a server](#take-voice-notes-on-a-server) shows what to do for a setup of your
 own.
 
-Ready only has paused work and any result you haven't opened on this phone yet.
-The phone tracks that on its own, so a result you've read on the desktop stays
-under Ready until you open it on the phone. Once you've opened a task and gone
-back, it moves to Idle. If something still runs there, it goes to Running or
-Watching instead. Idle also has shells where nothing runs. When the phone
-connects to a server for the first time, results already there count as read
-and start under Idle.
+In Ready, paused work and any result you haven't opened on this phone yet come
+first. Results you've read and shells where nothing runs follow. Each part has
+the newest first. A small green dot after the name marks an unread result in
+Ready and in Pinned. Opening the task removes the dot. The phone tracks what
+you've read on its own, so a result you read on the desktop stays among the new
+ones until you open it on the phone. Once you've opened a task and gone back,
+it moves below them. If something still runs there, it goes to Running or
+Watching instead. When the phone connects to a server for the first time,
+results already there count as read and stand in Ready after the new ones.
 
-Running, Watching, Idle and Snoozed sit at the bottom as counters that open
-with a tap. Snooze lasts an hour. If the agent asks a new question in that
-time, the task wakes up. The question you snoozed doesn't wake it.
+Running, Watching and Snoozed sit at the bottom as counters that open with a
+tap. Snooze lasts an hour. If the agent asks a new question in that time, the
+task wakes up. The question you snoozed doesn't wake it.
 
 Swipe a task left or pick Close in its menu to end it immediately without
 asking, even while the agent is working. Its subtasks close too. Closing one

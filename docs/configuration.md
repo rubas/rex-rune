@@ -85,7 +85,7 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   [Pause automatic retries](hosts.md#pause-automatic-retries);
 - tab position (`vertical_tabs`, with `tabs_by_state` for By state; a client that predates
   By state reads that as Sidebar), the sections By state folds (`needs_you_folded`,
-  `ready_folded`) or opens (`running_open`, `watching_open`, `idle_open`), pane density (`pane_density`: `"compact"` or
+  `ready_folded`) or opens (`running_open`, `watching_open`), pane density (`pane_density`: `"compact"` or
   `"comfortable"`, the default), pane headers (`pane_header`: `"auto"`, the
   default, `"always"`, `"on_hover"` or `"hidden"`; an unknown value is Auto),
   horizontal pane padding (`pane_padding`: 0–32 pt, default 8 pt) and optional
@@ -607,10 +607,9 @@ seconds. **Top** keeps tabs in the toolbar.
 
 **Tab position → By state** opens the sidebar and lists every terminal of every
 connected machine under **Pinned**, **Needs you**, **Ready**, **Running**,
-**Watching**, **Idle** or **Snoozed**. Background tabs follow the same rules.
-Empty sections disappear. **Running**, **Watching** and **Idle** start folded to
-one line each with a count. Rex remembers if you open them. The current tab
-stays visible.
+**Watching** or **Snoozed**. Background tabs follow the same rules. Empty
+sections disappear. **Running** and **Watching** start folded to one line each
+with a count. Rex remembers if you open them. The current tab stays visible.
 
 **Needs you** holds agents with an open question, even if they or their
 subagents are still working. The oldest question comes first. An agent that
@@ -626,17 +625,18 @@ and finished tasks, even once read, count as stopped. Each of the three keeps
 its pinned order. A yellow dot after the name marks the first two. Hover it to
 see "Needs you", "New result" or "Not running". Muted tabs get no dot.
 
-**Ready** holds only results you haven't read yet, paused work and tabs whose
-activity is muted. A dot marks a new result until you open that tab. A result
-you just opened stays in **Ready** until another tab is on screen. Rex Rune
-remembers which results you read across restarts, so one that arrived while it
-was closed shows as new. **Idle** holds results you've read and shells where
-nothing runs.
+**Ready** puts results you haven't read yet, paused work and tabs whose activity
+is muted first, then results you've read and shells where nothing runs. Each
+part has the newest first. A dot marks a new result until you open that tab. A
+result you just opened stays among the new ones until another tab is on screen.
+If something still runs beside a result you've read, the tab goes to **Running**
+or **Watching** instead. Rex Rune remembers which results you read across
+restarts, so one that arrived while it was closed shows as new.
 
-**Tools** sits right after **Ready**, with **Running**, **Watching**, **Idle**
-and **Snoozed** at the bottom. When the list is too long for the window, those
-bottom sections stay in sight if they fit. Running, Watching and Idle stay put
-only while the bottom sections are no taller than half the list. Otherwise they
+**Tools** sits right after **Ready**, with **Running**, **Watching** and
+**Snoozed** at the bottom. When the list is too long for the window, those
+bottom sections stay in sight if they fit. Running and Watching stay put only
+while the bottom sections are no taller than half the list. Otherwise they
 scroll with the rest. A tab's helpers always stay under it. A tab whose agent is
 done counts as running while one of its helpers still works. When a helper waits
 for you, the tab and all its helpers move to **Needs you**. The waiting helper
@@ -1336,7 +1336,7 @@ You can also add PNG, JPEG or WebP pictures by pasting with Ctrl V (or Ctrl Shif
 
 You don't choose a project. Your own command gets the task, works out where it belongs and starts the agents. If you want, you can choose the server and the agent along with its model and effort, picking from Claude Code, Codex or Antigravity. It starts on "Auto server", which leaves the server to your command. For the agent, it starts on Claude Code at the server's default model and effort. Any change counts for that one task. Press Tab to open the list of servers and Tab again for the agents. Use the arrow keys to move in them and Enter to pick a row. The lists come from the connected servers that offer projects, the same ones as in Open project. Without one of those servers, the lists don't show.
 
-When the sidebar is in By state, the task shows up under Needs you, Ready, Running, Watching or Idle like any other task. In the other views it appears as a normal terminal.
+When the sidebar is in By state, the task shows up under Needs you, Ready, Running or Watching like any other task. In the other views it appears as a normal terminal.
 
 New task is on only if `drop.json` beside `workspace.json` names your command. Rex Rune reads the file when it starts. Without it, there is no microphone in the corner and the shortcut opens Open project.
 

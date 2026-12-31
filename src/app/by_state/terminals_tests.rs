@@ -75,7 +75,6 @@ fn fixture() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     ws.window_focused = true;
     ws.settings.notifications.system_notifications = false;
     // Most shells here do nothing, and their rows are what the tests look at.
-    ws.settings.idle_open = true;
     // And every section with its heading, which a short window has under All.
     ws.terminal_list.tab = ListTab::All;
     let receivers = (0..2).map(|h| capture_host(&mut ws, h)).collect();
@@ -618,8 +617,9 @@ fn check(ws: &Workspace, run: usize) {
             "run {run}: the oldest question first"
         );
         assert!(
-            others.iter().is_sorted_by_key(|l| age(l)),
-            "run {run}: newest first in {section:?}"
+            (others.iter())
+                .is_sorted_by_key(|l| (*section == Section::Ready && l.terminal.read, age(l))),
+            "run {run}: newest first in {section:?}, after what is new"
         );
         assert!(
             rows.iter().map(|l| !l.terminal.waiting()).is_sorted(),
@@ -708,9 +708,9 @@ fn check(ws: &Workspace, run: usize) {
                     !matches!(t.state, State::NeedsYou(_) | State::Error)
                         && (t.state == State::Working || t.running || held)
                 }
-                Section::Ready => t.state == State::Done { unseen: true } && !held,
-                Section::Idle => {
-                    matches!(t.state, State::Done { unseen: false } | State::Idle) && !held
+                Section::Ready => {
+                    let unread = t.state == State::Done { unseen: true };
+                    matches!(t.state, State::Done { .. } | State::Idle) && t.read != unread && !held
                 }
                 Section::Tools | Section::Watching | Section::Snoozed => false, // None is in this run.
             };
@@ -811,11 +811,11 @@ fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change
         shape,
         [
             (Section::NeedsYou, vec![w(0, "third", 0), w(0, "other", 0)]),
-            (Section::Ready, vec![w(1, "third", 1)]),
-            (Section::Running, vec![w(0, "third", 1)]),
             (
-                Section::Idle,
+                Section::Ready,
                 vec![
+                    // Paused, so it comes before what was read.
+                    w(1, "third", 1),
                     w(1, "other", 1),
                     w(1, "s", 1),
                     w(1, "third", 0),
@@ -826,6 +826,7 @@ fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change
                     w(0, "other", 1),
                 ]
             ),
+            (Section::Running, vec![w(0, "third", 1)]),
         ]
     );
     assert_eq!(
@@ -843,7 +844,7 @@ fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change
     assert_eq!((paused.section, paused.running), (Section::Ready, false));
     ws.hosts[0].model.progress.remove("third-1-0");
     ws.track_activity(0);
-    // A terminal that shows no activity, muted or with activity in tabs off, waits in Idle.
+    // A terminal that shows no activity, muted or with activity in tabs off, waits in Ready.
     ws.settings.notifications.show_in_tabs = false;
     let quiet = ws.terminals_by_state(base);
     assert_eq!(quiet.len(), 1);
@@ -1232,7 +1233,6 @@ fn a_question_of_a_child_keeps_its_place_and_its_room() {
 fn a_child_on_screen_stays_under_its_parent_in_a_folded_section() {
     let (mut ws, _rx) = drawn_terminals();
     ws.settings.running_open = false;
-    ws.settings.idle_open = false;
     report(&mut ws, 1, "other-1-0", status(ProgramState::Working, None));
     for block in ["s-1-0", "s-0-0"] {
         report(&mut ws, 1, block, fact("opener", "other-1-0", 7));
@@ -1266,7 +1266,6 @@ fn running_opens_at_the_foot_without_scrolling_the_rest() {
     for (height, fits) in [(600., true), (420., false)] {
         let (mut ws, _rx) = drawn_terminals();
         ws.settings.running_open = false;
-        ws.settings.idle_open = false;
         unread(&mut ws, 1);
         let mut rt = runtime_at(ws, (1024., height));
         settle(&mut rt);
@@ -1935,7 +1934,6 @@ fn going_to_another_host_never_shows_the_tab_it_showed_last() {
         ws.hosts[0].model.progress.insert("s-0-0".into(), paused);
         *ws.hosts[0].connection.model.lock().unwrap() = ws.hosts[0].model.clone();
         ws.settings.running_open = false;
-        ws.settings.idle_open = false;
         unread(&mut ws, 1);
         let mut rt = runtime_at(ws, (1024., 640.));
         settle(&mut rt);
@@ -1944,11 +1942,7 @@ fn going_to_another_host_never_shows_the_tab_it_showed_last() {
             rect(&rt, "sidebar-content")[1] < rect(&rt, "sidebar-list")[1],
             "scrolled"
         );
-        assert_eq!(
-            keys(&rt, "cover").len(),
-            3,
-            "Needs you, Running and Idle pinned"
-        );
+        assert_eq!(keys(&rt, "cover").len(), 2, "Needs you and Running pinned");
         let before = boxes(&rt);
         assert!(!has(&rt, &stale));
         assert_eq!(lit(&rt), [origin.as_str()]);
@@ -2105,7 +2099,7 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
     };
     let jumps = numbers(&rt);
     let w = |h: usize, s: &str, i: usize| format!("{h}:{}", window_id(s, i));
-    // Needs you's two, one in Ready, one in Running, then the first five in Idle.
+    // Needs you's two, then the first seven in Ready.
     assert_eq!(
         jumps
             .iter()
@@ -2115,12 +2109,12 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
             ("1", w(0, "third", 0)),
             ("2", w(0, "other", 0)),
             ("3", w(1, "third", 1)),
-            ("4", w(0, "third", 1)),
-            ("5", w(1, "other", 1)),
-            ("6", w(1, "s", 1)),
-            ("7", w(1, "third", 0)),
-            ("8", w(1, "s", 0)),
-            ("9", w(1, "other", 0)),
+            ("4", w(1, "other", 1)),
+            ("5", w(1, "s", 1)),
+            ("6", w(1, "third", 0)),
+            ("7", w(1, "s", 0)),
+            ("8", w(1, "other", 0)),
+            ("9", w(0, "s", 0)),
         ]
     );
     for (rect, _, id) in &jumps {
@@ -2213,7 +2207,7 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
 #[test]
 fn the_list_hides_its_empty_sections() {
     let (mut ws, _rx, _base) = by_state();
-    // A terminal that shows no activity waits in Idle, so Idle is all there is.
+    // A terminal that shows no activity waits in Ready, so Ready is all there is.
     ws.settings.notifications.show_in_tabs = false;
     let mut rt = runtime_at(ws, (1024., 1200.));
     settle(&mut rt);
@@ -2311,7 +2305,7 @@ fn ctrl_k_finds_the_terminals_of_the_list_by_state() {
     assert_eq!(entries.len(), 12);
     let mut groups: Vec<&str> = entries.iter().map(|e| e.group.as_str()).collect();
     groups.dedup();
-    assert_eq!(groups, ["Needs you", "Ready", "Running", "Idle"]);
+    assert_eq!(groups, ["Needs you", "Ready", "Running"]);
     assert!(
         entries
             .iter()
@@ -2638,25 +2632,16 @@ fn terminal_jump_never_retargets_a_held_key_or_types_during_the_jump() {
 #[test]
 fn the_find_field_keeps_the_keyboards_terminal_when_a_hold_ends() {
     let (mut ws, _rx, _base) = by_state();
-    record(
-        &mut ws,
-        1,
-        "s-1-0",
-        (ProgramState::Working, "Indexing"),
-        Instant::now(),
-        700,
-    );
     ws.activity_times.clear();
     ws.track_activity(0);
     ws.track_activity(1);
     ws.find_terminals();
-    // The keyboard picks the second terminal in Running.
     let row = (ws.entries().iter())
-        .rposition(|e| e.group == "Running")
+        .rposition(|e| e.group == "Ready")
         .unwrap();
     ws.select_row(row);
     let picked = ws.entries()[row].id.clone();
-    // The run above it stopped 2 s ago, so it leaves Running with no host event to say so.
+    // The run below it stopped 2 s ago, so it goes to Ready with no host event to say so.
     let stop = Instant::now() - RUNNING_HOLD;
     ws.hosts[0].model.apply_block_event(
         "third",
@@ -2697,7 +2682,7 @@ fn background_tabs_follow_their_activity_and_fold_with_the_other_tabs() {
     ws.hosts[1].model.sessions[2].label = BACKGROUND.into();
     for (host, expected) in [
         (0, [Section::NeedsYou, Section::Running]),
-        (1, [Section::Idle, Section::Ready]),
+        (1, [Section::Ready, Section::Ready]),
     ] {
         let tasks = ws.terminals(host, base);
         for (i, section) in expected.into_iter().enumerate() {

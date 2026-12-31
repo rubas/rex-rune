@@ -142,6 +142,7 @@ mod tests {
                 background: false,
                 word: None,
                 wake: None,
+                read: false,
                 section: Section::Ready,
             },
         }

@@ -5,7 +5,7 @@ struct Sidebar: View {
     let split: Bool
     @State private var searching = false
     @FocusState private var focusSearch: Bool
-    private static let quiet: [Group] = [.running, .watching, .idle, .snoozed]
+    private static let quiet: [Group] = [.running, .watching, .snoozed]
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -265,6 +265,7 @@ private struct TaskRow: View {
         let question = workspace.question(of: item)
         let selected = workspace.selection == item.id
         let answered = workspace.isAnswered(item)
+        let news = !nested && workspace.hasNews(item)
         HStack(spacing: 10) {
             if nested {
                 Color.clear.frame(width: 26, height: 1)
@@ -280,6 +281,10 @@ private struct TaskRow: View {
                     if nested, workspace.waits(item) {
                         Circle().fill(Color.attention).frame(width: 7, height: 7)
                             .accessibilityLabel("Needs you")
+                    }
+                    if news {
+                        Circle().fill(Color.done).frame(width: 7, height: 7)
+                            .accessibilityLabel("New result")
                     }
                     Spacer(minLength: 4)
                     if let since = item.since {
