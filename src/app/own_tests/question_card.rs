@@ -12,15 +12,19 @@ use rex_rune::connection::{
 
 const BAR: &str = "question-bar:build";
 
+/// The process of the agent that asks.
+const AGENT: u64 = 132;
+
 pub(super) fn record(state: ProgramState) -> StatusRecord {
     StatusRecord {
         state,
         live: true,
+        owner: Some(AGENT),
         ..Default::default()
     }
 }
 
-/// The pane `block` asks `text`, with these choices.
+/// The agent in the pane `block` asks `text`, with these choices.
 pub(super) fn asks(ws: &mut Workspace, host: usize, block: &str, text: &str, choices: &[&str]) {
     let choices = choices.iter().enumerate().map(|(i, label)| {
         let record = StatusRecord {
@@ -36,7 +40,10 @@ pub(super) fn asks(ws: &mut Workspace, host: usize, block: &str, text: &str, cho
         ..record(ProgramState::Blocked)
     };
     let records = choices.chain([("mark".into(), question)]).collect();
-    ws.hosts[host].model.activity.insert(block.into(), records);
+    let model = &mut ws.hosts[host].model;
+    model.activity.insert(block.into(), records);
+    model.programs.insert(block.into(), "claude".into());
+    model.foreground.insert(block.into(), vec![AGENT]);
 }
 
 pub(super) fn settle(rt: &mut Runtime<Workspace>) {
@@ -141,6 +148,44 @@ fn a_question_only_marks_its_row_until_he_opens_it_and_one_key_answers_the_pane_
     sent[0].reply.send(Sent::Yes).unwrap();
     settle(&mut rt);
     assert!(rt.state.last_terminal_input.is_some(), "it was typing");
+}
+
+#[test]
+fn a_shell_that_shows_a_question_gets_no_answer() {
+    let (mut rt, hosts) = asking((1280., 800.));
+    wake(&mut rt, |s| {
+        let model = &mut s.hosts[1].model;
+        model.programs.insert("build".into(), "bash".into());
+    });
+    let waits = rt.state.waiting_panes(std::time::Instant::now());
+    assert_eq!(waits.len(), 1, "its row still says that it waits");
+    assert!(!waits[0].asks, "only its terminal can answer");
+    rt.update(|s, tx| s.open_round(&waits, 0, tx));
+    settle(&mut rt);
+    assert!(!has(&rt, BAR));
+    std::thread::sleep(Duration::from_millis(400));
+    press(&mut rt, Key::Text("1".into()));
+    assert!(answers(&hosts[1]).is_empty());
+}
+
+#[test]
+fn a_question_stays_while_a_connection_that_came_back_reads_who_asks_it() {
+    let (mut rt, hosts) = asking((1280., 800.));
+    open(&mut rt);
+    write(&mut rt, "Go lef");
+    let known = rt.state.hosts[1].model.programs.clone();
+    wake(&mut rt, |s| {
+        s.hosts[1].model.programs.clear();
+        s.hosts[1].model.names_reading = true;
+    });
+    assert!(has(&rt, BAR));
+    wake(&mut rt, |s| {
+        s.hosts[1].model.programs = known;
+        s.hosts[1].model.names_reading = false;
+    });
+    write(&mut rt, "t");
+    press(&mut rt, Key::Enter);
+    assert_eq!(answers(&hosts[1])[0].text, "Go left");
 }
 
 #[test]
