@@ -843,7 +843,10 @@ fn a_middle_click_on_the_find_bar_reaches_no_program_behind_it() {
         assert!(!sent.iter().any(|c| c.contains("paste")), "{at}: {sent:?}");
         assert!(focused(&pane.rt).is_some_and(|p| p.contains("search-field:block:a")));
     }
-    std::fs::remove_file(&pane.rt.state.settings_path).ok();
+    // On the terminal itself it pastes there, as a middle click does where it lands.
+    pane.middle_click(20.);
+    let sent = other_commands(&pane.sent);
+    assert_eq!(sent, ["block:a paste primary sentinel"]);
 }
 
 #[test]

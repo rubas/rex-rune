@@ -56,7 +56,7 @@ pub fn global_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     dispatch(s, ev, tx, true)
 }
 
-/// [`global_key`] once a popup's own keys passed the key on, so a paste is its field's.
+/// [`global_key`] once a popup's own keys passed the key on, so a paste goes to its field.
 fn popup_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     dispatch_over(s, ev, tx, true, true)
 }
@@ -190,8 +190,9 @@ fn dispatch_over(
                 s.bindings.consumed.insert(identity, true);
                 return true;
             }
-            // A popup's own keys come first. What they pass on comes back through the window.
-            if binding.action == "pane.paste" && s.panel.is_some() && !overlay && !sequence {
+            // The keys of a field and its popup come first. What they pass on comes back through
+            // the window.
+            if binding.action == "pane.paste" && global_only && !overlay && !sequence {
                 return false;
             }
             let copy_without_selection = binding.action == "pane.copy"

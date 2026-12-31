@@ -347,8 +347,7 @@ fn paste_shortcuts_stay_in_every_field_over_a_terminal() {
                 rt.frame(1. / 60.);
             }
         }),
-        #[cfg(not(target_os = "macos"))]
-        ("Shift+Insert", |rt| {
+        ("Shift+Insert, off macOS", |rt| {
             rt.key(KeyEvent {
                 key: Key::Insert,
                 mods: Mods {
@@ -366,6 +365,7 @@ fn paste_shortcuts_stay_in_every_field_over_a_terminal() {
         let (sender, sent) = flume::unbounded();
         super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"$ ");
         let mut rt = runtime(ws);
+        rt.set_key_platform(rune::KeyPlatform::Linux);
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
         open(&mut rt);
@@ -399,8 +399,41 @@ fn paste_shortcuts_stay_in_every_field_over_a_terminal() {
             assert!(pty_input(&sent).is_empty(), "{name}, {way}: the program");
         }
         assert!(rt.state.last_terminal_input.is_none(), "{name}");
-        std::fs::remove_file(&rt.state.settings_path).ok();
     }
+}
+
+#[test]
+fn a_paste_shortcut_leaves_the_find_bar_its_own_keys() {
+    let (mut ws, _host) = tabbed_workspace("single");
+    overrides(
+        &mut ws,
+        json!([{"keys":"shift+enter","action":"pane.paste"}]),
+    );
+    let (sender, sent) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"ssh");
+    let mut rt = runtime(ws);
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("ssh");
+    rt.use_clipboard(&clipboard);
+    ctrl_shift(&mut rt, 'f');
+    sent.try_iter().for_each(drop);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    rt.frame(1. / 60.);
+    assert!(sent.try_iter().any(|c| matches!(
+        c,
+        HostCommand::Terminal {
+            command: Command::SearchStep(false),
+            ..
+        }
+    )));
+    let find = rt.state.active_terminal().unwrap().search.as_ref().unwrap();
+    assert_eq!(find.text, "");
 }
 
 #[test]
