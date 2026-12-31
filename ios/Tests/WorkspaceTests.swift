@@ -282,6 +282,7 @@ struct WorkspaceTests {
         workspace.selection = nil
         #expect(workspace.families(in: .ready).map(\.root.title) == ["untimed", "timed"])
         #expect(workspace.switcher.map(\.title) == ["untimed"])
+        #expect(!workspace.terminals.contains(where: workspace.hasNews), "it could be an empty shell")
     }
 
     @Test func aFamilyRunsAsLongAsASubtaskDoes() {

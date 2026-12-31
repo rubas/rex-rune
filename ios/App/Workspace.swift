@@ -888,8 +888,9 @@ final class Workspace {
 
     /// The tasks one tap away from an open terminal.
     var switcher: [Terminal] {
-        let ready = families(in: .ready).filter { isNew($0.root) }
-        let near = (families(in: .pinned) + families(in: .waiting) + ready).flatMap { family in
+        let groups = groups
+        let ready = (groups[.ready] ?? []).prefix { isNew($0.root) }
+        let near = ((groups[.pinned] ?? []) + (groups[.waiting] ?? []) + ready).flatMap { family in
             [family.root] + family.children.filter(asks)
         }
         return near + terminals.filter { item in item.id == selection && !near.contains { $0.id == item.id } }
@@ -1039,8 +1040,8 @@ final class Workspace {
         }
     }
 
-    /// Whether it has a result that he hasn't opened yet.
-    func hasNews(_ item: Terminal) -> Bool { isUnread(item) && reading != item.id }
+    /// Whether it has a result that he hasn't opened yet. An older bridge can't tell one from an empty shell.
+    func hasNews(_ item: Terminal) -> Bool { isUnread(item) && reading != item.id && item.result != "" }
 
     /// Whether a task under Ready has something for him: a result he hasn't read, or paused work.
     private func isNew(_ item: Terminal) -> Bool { item.paused || isUnread(item) }

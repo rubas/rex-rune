@@ -120,6 +120,8 @@ impl Workspace {
                 .iter()
                 .filter(|(section, _)| *section == preferred)
                 .flat_map(|(_, rows)| rows)
+                // What was read, or never ran, is no reason to look.
+                .filter(|l| preferred != Section::Ready || !l.terminal.read)
                 .find(|l| !self.tab_in_front(l.host, &l.terminal.session, &l.terminal.window))
                 .map(|l| Target {
                     host: self.hosts[l.host].id,

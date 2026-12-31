@@ -265,7 +265,6 @@ private struct TaskRow: View {
         let question = workspace.question(of: item)
         let selected = workspace.selection == item.id
         let answered = workspace.isAnswered(item)
-        let news = !nested && workspace.hasNews(item)
         HStack(spacing: 10) {
             if nested {
                 Color.clear.frame(width: 26, height: 1)
@@ -282,7 +281,7 @@ private struct TaskRow: View {
                         Circle().fill(Color.attention).frame(width: 7, height: 7)
                             .accessibilityLabel("Needs you")
                     }
-                    if news {
+                    if workspace.hasNews(item) {
                         Circle().fill(Color.done).frame(width: 7, height: 7)
                             .accessibilityLabel("New result")
                     }
