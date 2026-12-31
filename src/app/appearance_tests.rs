@@ -712,20 +712,21 @@ fn a_new_install_starts_with_the_desktops_theme_and_existing_settings_keep_their
         )
     };
     let defaults = themes(&Settings::default());
+    let own = themes_dir_for(&path);
 
     // A new install on a desktop without a theme file, or with one that is no theme, starts
     // as it always did.
     let mut fresh = Settings::load(&path).unwrap();
     assert!(fresh.fresh_install);
-    start_with_desktop_theme(&mut fresh, &dirs);
+    start_with_desktop_theme(&mut fresh, &own, &dirs);
     assert_eq!(themes(&fresh), defaults);
     fs::write(&file, "font-size = 13\n").unwrap();
-    start_with_desktop_theme(&mut fresh, &dirs);
+    start_with_desktop_theme(&mut fresh, &own, &dirs);
     assert_eq!(themes(&fresh), defaults);
 
     // With one, every slot takes it and the terminals follow the chrome.
     fs::write(&file, DESKTOP_DARK).unwrap();
-    start_with_desktop_theme(&mut fresh, &dirs);
+    start_with_desktop_theme(&mut fresh, &own, &dirs);
     let desktop = "desktop:Omarchy".to_owned();
     assert_eq!(
         themes(&fresh),
@@ -738,6 +739,18 @@ fn a_new_install_starts_with_the_desktops_theme_and_existing_settings_keep_their
     );
     assert!(fresh.match_system_appearance && !fresh.terminal_theme_chosen);
     assert!(!path.exists(), "a launch writes no settings file");
+
+    // A file of the desktop's name in our own themes folder comes first.
+    fs::create_dir_all(&own).unwrap();
+    fs::write(
+        own.join("omarchy.toml"),
+        "name = \"Omarchy\"\nground = \"#0c1119\"\nink = \"#e6ebf2\"\naccent = \"#60a5fa\"\n",
+    )
+    .unwrap();
+    let mut ours = Settings::load(&path).unwrap();
+    start_with_desktop_theme(&mut ours, &own, &dirs);
+    assert_eq!(ours.chrome_theme.id(), "custom:omarchy");
+    assert_eq!(ours.terminal_theme, TerminalThemeChoice::FollowChrome);
 
     // The first save writes it like any other choice, and the next launch reads it back.
     fresh.save_merged(&path).unwrap();
@@ -757,10 +770,10 @@ fn a_new_install_starts_with_the_desktops_theme_and_existing_settings_keep_their
     again.light_chrome_theme = ChromeTheme::light_default();
     again.terminal_theme = TerminalThemeChoice::FollowServer;
     let before = themes(&again);
-    start_with_desktop_theme(&mut again, &dirs);
+    start_with_desktop_theme(&mut again, &own, &dirs);
     assert_eq!(themes(&again), before);
     let mut existing: Settings = serde_json::from_value(json!({})).unwrap();
-    start_with_desktop_theme(&mut existing, &dirs);
+    start_with_desktop_theme(&mut existing, &own, &dirs);
     assert_eq!(themes(&existing), defaults);
 }
 
@@ -778,7 +791,11 @@ fn new_install_on_a_desktop() -> (Workspace, usize, flume::Receiver<HostCommand>
     };
     let mut settings = Settings::load(&path).unwrap();
     assert!(settings.fresh_install);
-    crate::app::appearance::start_with_desktop_theme(&mut settings, &dirs());
+    crate::app::appearance::start_with_desktop_theme(
+        &mut settings,
+        &themes_dir_for(&path),
+        &dirs(),
+    );
     let endpoint = "unix:///nonexistent/rex-test.sock";
     let options = Options::parse_from(["rex-rune", "--endpoint", endpoint]);
     let handle = rune::App::new(AppSpec::new("Rex", (1024., 700.), placeholder, view)).handle();

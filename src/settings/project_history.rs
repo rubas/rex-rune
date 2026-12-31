@@ -10,22 +10,19 @@ use std::{path::Path, time::SystemTime};
 pub struct Choice {
     pub target: Target,
     pub endpoint: String,
-    pub agent: Agent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub choice: Choice,
+    /// None starts it on the default agent, model and effort.
+    #[serde(default)]
+    pub chosen: Option<(Agent, Pick)>,
     pub task: String,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct History {
-    /// TODO(revert: 2027-03-01): Codex's efforts from before `picks`, only read.
-    #[serde(default, skip_serializing)]
-    efforts: Vec<(Target, String)>,
-    #[serde(default)]
-    picks: Vec<(Target, Agent, Pick)>,
     pub drafts: Vec<Draft>,
     pub recent: Vec<(SystemTime, Choice)>,
 }
@@ -42,20 +39,7 @@ impl History {
 
     fn read(folder: &Path) -> Result<Self> {
         match std::fs::read(folder.join("history.json")) {
-            Ok(bytes) => {
-                let mut history: Self = serde_json::from_slice(&bytes)?;
-                let efforts = std::mem::take(&mut history.efforts);
-                history
-                    .picks
-                    .extend(efforts.into_iter().map(|(target, effort)| {
-                        let pick = Pick {
-                            model: None,
-                            effort: Some(effort),
-                        };
-                        (target, Agent::Codex, pick)
-                    }));
-                Ok(history)
-            }
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
@@ -72,21 +56,6 @@ impl History {
             edit(&mut disk);
             Ok(serde_json::to_vec(&disk)?)
         })
-    }
-
-    pub fn pick(&self, target: &Target, agent: Agent) -> Pick {
-        self.picks
-            .iter()
-            .find(|(t, a, _)| t == target && *a == agent)
-            .map(|(_, _, pick)| pick.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn set_pick(&mut self, target: &Target, agent: Agent, pick: &Pick) {
-        self.picks.retain(|(t, a, _)| t != target || *a != agent);
-        if *pick != Pick::default() {
-            self.picks.push((target.clone(), agent, pick.clone()));
-        }
     }
 
     pub fn replace(&mut self, old: Option<&Draft>, next: Option<&Draft>) {

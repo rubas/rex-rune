@@ -18,7 +18,7 @@ use super::{
 };
 use rex_rune::{
     connection::{HostCommand, perform::sanitize_text},
-    settings::{HostFilter, interface::SidebarMode},
+    settings::HostFilter,
 };
 use rune::{Cursor, Cx, Edge, El, PointerButton, ScrollSpec, Transition, Tx, col, el, row, text};
 
@@ -1034,23 +1034,16 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     frame(s, panel)
 }
 
-/// The panel of Focus, of Minimal and, in By state, of Activity.
+/// The panel of the sessions by host and, in By state, of Activity.
 fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    let focus = !s.by_state() && s.settings.interface.sidebar_mode == SidebarMode::Focus;
-    let mut snoozed = None;
     let mut list = col().key("sidebar-content").px(8.);
-    if !focus && s.multi_server_enabled() {
+    if s.multi_server_enabled() {
         list = list.child(workspaces_group(s));
     }
-    let by_state = s.by_state();
     let activity = s.activity_sidebar();
     let [inner, viewport] = cx.layout_size("sidebar-list").unwrap_or_default();
     let (mut list, hidden, total) = if activity {
         super::activity_sidebar::list(s, list, cx.layout("sidebar-list").unwrap_or_default())
-    } else if focus {
-        let (list, group) = super::focus_rail::docked(s, cx);
-        snoozed = group;
-        (list, 0, 0)
     } else {
         let (list, hidden) = sessions(s, list);
         let total = s.hosts.iter().map(|h| h.model.sessions.len()).sum();
@@ -1075,11 +1068,9 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         })
         .scroll_edge_fade(12.)
         .child(list);
-    if !focus {
-        scroller = s
-            .rearrange
-            .measure_rail(scroller, super::drag::Rail::Sidebar);
-    }
+    scroller = s
+        .rearrange
+        .measure_rail(scroller, super::drag::Rail::Sidebar);
     if overflow {
         scroller = scroller.on_scroll_offset(fx.watch(inner, viewport, move |offset, max| {
             if activity {
@@ -1089,11 +1080,10 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     "Earlier activity above".into()
                 };
             }
-            match (by_state, offset < max - 1.) {
-                (true, true) => "More terminals below".into(),
-                (true, false) => "Earlier terminals above".into(),
-                (false, true) => "More sessions and hosts below".into(),
-                (false, false) => "Earlier sessions and hosts above".into(),
+            if offset < max - 1. {
+                "More sessions and hosts below".into()
+            } else {
+                "Earlier sessions and hosts above".into()
             }
         }));
     }
@@ -1103,20 +1093,9 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .child(fx.thumb_el().key("sidebar-thumb").inert())
             .child(fx.hint_with_ink(muted_on_rail()).mt(8.));
     }
-    if focus {
-        area = col()
-            .key("focus-body")
-            .grow(1.)
-            .min_h(0.)
-            .gap(8.)
-            .child(area)
-            .children(snoozed.map(|group| group.mx(4.).wheel_scrolls("sidebar-list")));
-    }
     // One host in the session sidebar keeps the quiet single-host default: no filter button,
     // no filter. By state and multi-host sidebars share the header with the filter button.
-    let find = if focus {
-        super::focus_rail::filter_field(s)
-    } else if s.has_sidebar_filters() {
+    let find = if s.has_sidebar_filters() {
         let room = (width - 16.).max(0.);
         row()
             .mx(8.)
@@ -1145,15 +1124,13 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 .px(8.)
                 .gap(6.)
                 .center_y()
-                .child(if activity {
-                    text("Activity")
+                .child(
+                    text(if activity { "Activity" } else { "Sessions" })
                         .font(strong(13.))
                         .color(rgb(ink()))
-                        .grow(1.)
-                } else {
-                    super::focus_rail::mode_toggle(s, (width - 16. - 6. - 28.).max(80.))
-                })
-                .children(by_state.then(|| activity_eye(s)))
+                        .grow(1.),
+                )
+                .children(activity.then(|| activity_eye(s)))
                 .child(chrome_button(
                     "new-session",
                     &PLUS,
@@ -1163,7 +1140,7 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 )),
         )
         .child(find);
-    if by_state
+    if activity
         && !s.first_run()
         && let coverage = s.activity_coverage()
         && !coverage.is_empty()
@@ -1208,22 +1185,16 @@ fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .child(glyph(&PLUS, 14., rgb(muted_on_rail())))
                     .child(text("Add host").font(ui(12.)).color(rgb(muted_on_rail()))),
             )
-            .children((!focus).then(|| {
+            .child(
                 text(count_words(
                     total,
-                    if activity {
-                        "pane"
-                    } else if by_state {
-                        "terminal"
-                    } else {
-                        "session"
-                    },
+                    if activity { "pane" } else { "session" },
                 ))
                 .key("sidebar-session-count")
                 .font(ui(11.))
                 .color(rgb(muted_on_rail()))
-                .pr(6.)
-            })),
+                .pr(6.),
+            ),
     );
     panel
 }

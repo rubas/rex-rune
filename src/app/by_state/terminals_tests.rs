@@ -2387,21 +2387,11 @@ fn ctrl_k_finds_the_terminals_of_the_list_by_state() {
     settle(&mut rt);
     assert_eq!(element_text(&rt, "session-search")[0], "Find a session");
     assert!(has(&rt, "sidebar-host-filter") && !has(&rt, "terminal-search"));
-    rt.key(ctrl_k.clone());
+    rt.key(ctrl_k);
     settle(&mut rt);
     assert!(open(&rt, false));
     assert_eq!(switch_row(&rt.state), "Switch session…");
     assert_eq!(rt.state.switch_session_help(), "Switch session · Ctrl K");
-
-    rt.update(|s, tx| {
-        s.close_panel(tx);
-        s.settings.interface.sidebar_mode = rex_rune::settings::interface::SidebarMode::Focus;
-    });
-    settle(&mut rt);
-    rt.key(ctrl_k);
-    settle(&mut rt);
-    assert!(open(&rt, true));
-    assert_eq!(switch_row(&rt.state), "Find a terminal…");
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

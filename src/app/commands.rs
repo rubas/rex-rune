@@ -607,7 +607,7 @@ impl Workspace {
             Command::action(
                 "session.switch",
                 G,
-                if self.searches_terminals() {
+                if self.by_state() {
                     "Find a terminal…"
                 } else {
                     "Switch session…"
@@ -719,7 +719,7 @@ impl Workspace {
                 .keywords("kill end")
                 .destructive(),
         ];
-        if self.searches_terminals() {
+        if self.by_state() {
             rows.insert(
                 1,
                 Command::new("session.switcher", G, "Switch session…", Intent::Switcher)
@@ -1292,7 +1292,6 @@ impl Workspace {
                 "client.sidebar.toggle",
             )
             .keywords("toggle sessions"),
-            self.sidebar_mode_command(),
             Command::action(
                 "view.sidebar_activity",
                 G,

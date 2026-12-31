@@ -1,7 +1,7 @@
 //! The rows of the actions in `actions/ours.rs`.
 use super::*;
 use crate::app::{block_panes, overlay, panel::PaneTarget, slots, tabs};
-use rex_rune::{settings::interface::SidebarMode, slots::AutoGridCap};
+use rex_rune::slots::AutoGridCap;
 
 impl Workspace {
     /// Rows that act on the tab on screen: its mark, where it is listed and when it returns.
@@ -147,21 +147,6 @@ impl Workspace {
             row
         };
         kinds.map(row).collect()
-    }
-
-    pub(super) fn sidebar_mode_command(&self) -> Command {
-        use Group::View as G;
-        Command::action(
-            "view.sidebar_mode",
-            G,
-            if !self.by_state() && self.settings.interface.sidebar_mode == SidebarMode::Focus {
-                "Use minimal sidebar"
-            } else {
-                "Use focus sidebar"
-            },
-            actions::SIDEBAR_MODE,
-        )
-        .keywords("focus minimal rail mode sessions")
     }
 
     /// Rows for the slots of a workspace: Auto-grid, swapping and tucking away.

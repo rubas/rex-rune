@@ -583,21 +583,3 @@ fn slot_header_zoom_button_and_chip_expand_and_restore_auto_grid() {
     assert_eq!(rt.state.slot_rects().len(), 4);
     assert!(!has(&rt, "pane-zoomed:block:z0"));
 }
-
-/// The filter of a rail shown for a moment takes the keyboard though the sidebar is closed.
-#[test]
-fn typing_in_a_peeked_rail_filter_is_not_typing_in_a_pane() {
-    let (mut rt, _rx) = auto_grid_fixture(2, (1280., 900.));
-    rt.update(|s, _| {
-        s.set_sidebar_mode(rex_rune::settings::interface::SidebarMode::Focus);
-        s.sidebar.set_open(false);
-    });
-    frames(&mut rt);
-    click(&mut rt, "ready-rail-pill");
-    frames(&mut rt);
-    click(&mut rt, "focus-rail-filter");
-    assert!(rt.state.typing_in_rail_filter());
-    click(&mut rt, "ready-rail-pill");
-    frames(&mut rt);
-    assert!(!rt.state.typing_in_rail_filter());
-}

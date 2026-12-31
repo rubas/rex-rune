@@ -488,19 +488,6 @@ fn helpers_follow_the_snoozed_parent_and_have_no_timer_of_their_own() {
     assert_eq!(rows[0].terminal.window, parent.window);
     assert_eq!(rows[1].terminal.window, child.window);
     assert!(rows[1].terminal.wake.is_none());
-    ws.set_sidebar_mode(rex_rune::settings::interface::SidebarMode::Focus);
-    let mut rt = runtime_at(ws, (1024., 1200.));
-    settle(&mut rt);
-    let row = format!("focus-row:live:1:s:{}", child.window);
-    assert!(has(&rt, &row));
-    assert!(!has(&rt, &format!("wake:1:{}", child.window)));
-    click(&mut rt, "focus-section-heading:snoozed");
-    settle(&mut rt);
-    assert!(!has(&rt, &row), "Focus kept the helper in Ready");
-    click(&mut rt, "focus-section-heading:snoozed");
-    settle(&mut rt);
-    assert!(rt.state.terminal_list.snoozed_open);
-    assert!(has(&rt, &row));
 }
 
 #[test]
