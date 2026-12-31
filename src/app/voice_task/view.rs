@@ -51,6 +51,7 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // The field's own keys. The shortcut for Paste gets there through the window.
     if ev.edit_command() == Some('v') {
+        input::consume_key(s, ev, tx);
         if !tx.key_repeat() {
             s.paste_into_task(tx);
         }
