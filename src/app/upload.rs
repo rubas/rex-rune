@@ -229,7 +229,7 @@ const PASTED_IMAGES: &[(&[&str], &str)] = &[
 /// string itself (to read it back exactly) and the file name to upload it under. Types match
 /// without regard to case or `;` parameters, except literal `"image/png"` which Rune already
 /// checked in `ClipboardContent::image()`.
-fn preferred_image_mime(offered: &[String]) -> Option<(&str, &'static str)> {
+pub(super) fn preferred_image_mime(offered: &[String]) -> Option<(&str, &'static str)> {
     let essence = |mime: &str| {
         mime.split(';')
             .next()

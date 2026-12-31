@@ -180,6 +180,64 @@ impl Desk {
     }
 }
 
+/// As a screenshot tool copies it.
+fn picture(width: u32, height: u32) -> rune::clipboard::ClipboardImage {
+    let pixel = |i: u32| {
+        let (x, y) = (i % width * 200 / width, i / width * 200 / height);
+        [40 + x as u8, 90, 240 - y as u8, 255]
+    };
+    let rgba: Vec<u8> = (0..width * height).flat_map(pixel).collect();
+    rune::clipboard::ClipboardImage::from_rgba(width, height, &rgba).unwrap()
+}
+
+impl Desk {
+    fn copies(&mut self, content: rune::ClipboardContent) {
+        let clipboard = rune::clipboard::memory();
+        clipboard.set_content(content);
+        self.rt.use_clipboard(&clipboard);
+    }
+
+    fn pastes(&mut self) {
+        self.rt.key(KeyEvent {
+            key: Key::Text("v".into()),
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+        });
+        settle(&mut self.rt);
+    }
+
+    fn pictures(&self) -> Vec<String> {
+        keys(&self.rt, "task-image:")
+    }
+
+    /// Reading and shrinking happens beside the window.
+    fn until_pictures(&mut self, count: usize) {
+        let start = Instant::now();
+        while self.pictures().len() != count {
+            assert!(start.elapsed() < Duration::from_secs(10), "it never came");
+            std::thread::sleep(Duration::from_millis(5));
+            settle(&mut self.rt);
+        }
+    }
+
+    /// The names and contents of what went along with the only task.
+    fn sent_pictures(&mut self) -> Vec<(String, Vec<u8>)> {
+        self.sent();
+        let folder = self.drops()[0].join(drops::IMAGES);
+        let files = std::fs::read_dir(folder).unwrap().map(|file| file.unwrap());
+        let mut files: Vec<_> = files
+            .map(|file| {
+                let name = file.file_name().into_string().unwrap();
+                (name, std::fs::read(file.path()).unwrap())
+            })
+            .collect();
+        files.sort();
+        files
+    }
+}
+
 fn speak(s: &mut Workspace, levels: usize) {
     let level = s.voice_task.level().unwrap();
     (0..levels).for_each(|_| level.push(-20.));
@@ -473,7 +531,11 @@ fn a_task_that_was_not_taken_goes_again_with_a_click() {
         let asked = std::fs::read_to_string(&file).unwrap_or_default();
         asked.lines().map(String::from).collect::<Vec<_>>()
     };
-    let first = drops::save(&d.rt.state.drops, &drops::Task::default(), Some(b"ID3")).unwrap();
+    let spoken = drops::Files {
+        sound: Some(b"ID3"),
+        ..Default::default()
+    };
+    let first = drops::save(&d.rt.state.drops, &drops::Task::default(), &spoken).unwrap();
     d.click(BUTTON);
     // The first one comes back while he speaks the second.
     d.rt.update(|s, _| s.keep_tasks(vec![first.clone()]));
@@ -621,6 +683,11 @@ fn voice_task_draw() {
             snap(&mut rt, "2-listens");
             rt.update(|s, _| wave(s, 700));
             snap(&mut rt, "3-full");
+            // A window, a phone, a square and a strip, which are cropped to fit.
+            let shots = [(1600, 900), (500, 1400), (900, 900), (3000, 400)];
+            let shots = shots.map(|(w, h)| picture(w, h).png().to_vec());
+            rt.update(|s, _| s.show_task_images(shots.to_vec()));
+            snap(&mut rt, "3-pictures");
             rt.ime(rune::Ime::Commit("Please fix the ".into()));
             snap(&mut rt, "4-kept");
             click(&mut rt, "task-server");
@@ -653,4 +720,118 @@ fn voice_task_draw() {
             snap(&mut rt, "13-lost");
         }
     }
+}
+
+#[test]
+fn a_pasted_picture_goes_along_and_the_recording_runs_on() {
+    let mut d = Desk::new();
+    let image = picture(800, 400);
+    d.copies(rune::ClipboardContent::new("").with_image(image.clone()));
+    d.shortcut();
+    d.speaks();
+    d.pastes();
+    d.until_pictures(1);
+    assert!(d.has("task-time"), "he can talk about it");
+    d.pastes();
+    d.until_pictures(2);
+    let first = d.pictures()[0].replace("task-image:", "task-image-remove:");
+    d.click(&first);
+    d.until_pictures(1);
+    d.key(Key::Enter);
+    assert!(d.sent().1);
+    let sent = d.sent_pictures();
+    assert_eq!(sent, [("1.png".to_owned(), image.png().to_vec())]);
+}
+
+#[test]
+fn enter_right_after_a_paste_waits_for_the_picture_which_needs_no_words() {
+    let mut d = Desk::new();
+    d.copies(rune::ClipboardContent::new("").with_image(picture(3000, 2000)));
+    d.shortcut();
+    d.rt.key(KeyEvent {
+        key: Key::Text("v".into()),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    });
+    d.key(Key::Enter);
+    assert_eq!(d.sent_pictures().len(), 1);
+    assert!(!d.sent().1, "nobody spoke");
+    assert!(!d.has("dialog"));
+}
+
+#[test]
+fn enter_sends_nothing_when_the_picture_that_it_waits_for_fails() {
+    let mut d = Desk::new();
+    d.copies(rune::ClipboardContent::new("").with_type("image/png", b"no picture"));
+    d.shortcut();
+    d.types("Fix it");
+    d.rt.update(|s, tx| {
+        s.paste_into_task(tx);
+        s.new_task(tx);
+    });
+    d.until(|s| s.panel.as_ref().is_some_and(|p| p.error.is_some()));
+    assert!(d.has("dialog") && d.drops().is_empty());
+    d.key(Key::Enter);
+    assert_eq!(d.sent().0["text"], "Fix it");
+}
+
+#[test]
+fn enter_ends_the_recording_while_a_picture_is_read() {
+    let mut d = Desk::new();
+    d.copies(rune::ClipboardContent::new("").with_image(picture(3000, 2000)));
+    d.shortcut();
+    d.speaks();
+    d.rt.update(|s, tx| {
+        s.paste_into_task(tx);
+        s.new_task(tx);
+        assert!(s.voice_task.level().is_none(), "he is done");
+    });
+    settle(&mut d.rt);
+    assert!(d.sent().1);
+    assert_eq!(d.sent_pictures().len(), 1);
+}
+
+#[test]
+fn copied_text_still_goes_into_the_field() {
+    let mut d = Desk::new();
+    let both = rune::ClipboardContent::new("Fix it").with_image(picture(8, 8));
+    d.copies(both);
+    d.shortcut();
+    d.pastes();
+    d.until(|s| {
+        s.panel
+            .as_ref()
+            .is_some_and(|p| p.inputs[0].text == "Fix it")
+    });
+    assert!(!d.has("task-time") && d.pictures().is_empty());
+}
+
+#[test]
+fn picture_files_go_along_and_one_that_is_none_says_so() {
+    let mut d = Desk::new();
+    let [good, bad, other] = ["shot.PNG", "bad.png", "notes.txt"].map(|n| d.folder.path().join(n));
+    std::fs::write(&good, picture(40, 400).png()).unwrap();
+    std::fs::write(&bad, "no picture").unwrap();
+    std::fs::write(&other, "no picture").unwrap();
+    d.shortcut();
+    d.types("Fix it");
+    // A file manager also offers the path as text.
+    let copied = rune::ClipboardContent::new("shot.PNG").with_files(vec![good.clone()]);
+    d.copies(copied);
+    d.pastes();
+    d.until_pictures(1);
+    assert_eq!(d.rt.state.panel.as_ref().unwrap().inputs[0].text, "Fix it");
+    let [x, y, w, h] = rect(&d.rt, "task-text");
+    let at = Some((x + w / 2., y + h / 2.));
+    d.rt.drop_files(vec![other], at);
+    d.rt.drop_files(vec![bad, good], at);
+    settle(&mut d.rt);
+    d.until_pictures(2);
+    assert!(d.has("task-error"));
+    d.click("task-record");
+    assert!(!d.has("task-error"));
+    d.key(Key::Enter);
+    assert_eq!(d.sent_pictures().len(), 2);
 }

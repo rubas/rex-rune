@@ -47,16 +47,25 @@ fn space(ev: &KeyEvent, tx: &Tx) -> bool {
 
 /// Rune handles Ctrl+V. This sends the terminal's shortcut to a focused field too.
 pub(super) fn pastes(ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let pastes = ev.is_command('v')
-        && super::platform::keys::control(ev.mods)
-        && ev.mods.shift
-        && !ev.mods.alt
-        && !ev.mods.logo
-        && !unnamed_chord(tx);
+    let pastes = terminal_paste(ev, tx);
     if pastes && !tx.key_repeat() {
         tx.request_paste();
     }
     pastes
+}
+
+fn terminal_paste(ev: &KeyEvent, tx: &Tx) -> bool {
+    ev.is_command('v')
+        && super::platform::keys::control(ev.mods)
+        && ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.logo
+        && !unnamed_chord(tx)
+}
+
+/// Every key that pastes into a field, for one that takes more than text.
+pub(super) fn any_paste(ev: &KeyEvent, tx: &Tx) -> bool {
+    ev.edit_command() == Some('v') || terminal_paste(ev, tx)
 }
 
 /// Global actions also reach fields and dialogs. Matching is still data-driven.
