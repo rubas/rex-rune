@@ -311,7 +311,6 @@ pub fn key(section: Group) -> &'static str {
         Group::Activity(Section::Running) => "running",
         Group::Activity(Section::Tools) => "tools",
         Group::Activity(Section::Watching) => "watching",
-        Group::Activity(Section::Idle) => "idle",
         Group::Activity(Section::Snoozed) => "snoozed",
     }
 }
@@ -489,7 +488,7 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
 pub fn at_foot(section: Group) -> bool {
     matches!(
         section,
-        Group::Activity(Section::Running | Section::Watching | Section::Idle | Section::Snoozed)
+        Group::Activity(Section::Running | Section::Watching | Section::Snoozed)
     )
 }
 
@@ -509,7 +508,6 @@ fn unfolded(s: &Workspace, section: Group) -> bool {
         Group::Activity(Section::Running) => set.running_open,
         Group::Activity(Section::Tools) => !set.tools_folded,
         Group::Activity(Section::Watching) => set.watching_open,
-        Group::Activity(Section::Idle) => set.idle_open,
         Group::Activity(Section::Snoozed) => s.terminal_list.snoozed_open,
     }
 }
@@ -522,11 +520,7 @@ fn group_header(section: Group, open: bool, count: Option<usize>, stays: bool) -
         Group::Activity(Section::NeedsYou) => l.amber,
         Group::Pinned | Group::Activity(Section::Ready) => l.sec,
         Group::Activity(
-            Section::Running
-            | Section::Tools
-            | Section::Watching
-            | Section::Idle
-            | Section::Snoozed,
+            Section::Running | Section::Tools | Section::Watching | Section::Snoozed,
         ) => l.muted,
     };
     let id = format!("terminal-section-header:{}", key(section));
@@ -556,7 +550,6 @@ fn group_header(section: Group, open: bool, count: Option<usize>, stays: bool) -
                 Group::Activity(Section::Running) => &mut s.settings.running_open,
                 Group::Activity(Section::Tools) => &mut s.settings.tools_folded,
                 Group::Activity(Section::Watching) => &mut s.settings.watching_open,
-                Group::Activity(Section::Idle) => &mut s.settings.idle_open,
                 Group::Activity(Section::Snoozed) => &mut s.terminal_list.snoozed_open,
             };
             *flag = !*flag;
@@ -1250,7 +1243,7 @@ impl Workspace {
     fn stopped(&self, l: &Listed) -> bool {
         let model = &self.hosts[l.host].model;
         l.terminal.shown
-            && matches!(l.terminal.section, Section::Ready | Section::Idle)
+            && l.terminal.section == Section::Ready
             && !((model.activity_reading || model.activity_incomplete)
                 && l.terminal
                     .blocks

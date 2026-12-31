@@ -64,7 +64,7 @@ impl ListTab {
         match self {
             Self::NeedsYou => Some("No agents waiting on you"),
             Self::Pinned => Some("Right-click a task to pin it"),
-            Self::Ready => Some("No new results to read"),
+            Self::Ready => Some("Nothing ready right now"),
             Self::All => None,
         }
     }

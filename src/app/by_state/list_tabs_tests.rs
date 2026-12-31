@@ -10,7 +10,6 @@ const LAPTOP: (f32, f32) = (1488., 932.);
 /// Two pinned tabs, one that asks and one whose result was read, over the busy morning.
 fn morning() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     let (mut ws, rx) = busy_morning();
-    ws.settings.idle_open = false;
     ws.settings.needs_you_folded = true;
     ws.settings.ready_folded = true;
     ws.settings.sidebar_width = 360.;
@@ -79,7 +78,7 @@ fn a_tall_window_keeps_its_headings_and_a_short_one_has_tabs() {
     let mut rt = at(ws, (1488., TALL));
     assert_eq!(rt.state.list_tab(), None);
     assert!(!has(&rt, "terminal-tabs"));
-    let headings = ["pinned", "needs-you", "ready", "running", "idle"]
+    let headings = ["pinned", "needs-you", "ready", "running"]
         .map(|section| format!("terminal-section-header:{section}"));
     assert!(headings.iter().all(|key| has(&rt, key)));
     let every = drawn(&rt);
@@ -109,11 +108,12 @@ fn each_tab_lists_its_own_and_needs_you_has_the_pinned_ones_too() {
     let mut rt = at(ws, LAPTOP);
     // The oldest question first, among them the pinned one, and a task's own tabs stay folded.
     assert_eq!(drawn(&rt), [2, 7, 5, 0, 6, 1]);
-    assert_eq!(names(&rt), ["Needs you 6", "Pinned 2", "Ready 2", "All 22"]);
+    assert_eq!(names(&rt), ["Needs you 6", "Pinned 2", "Ready 9", "All 22"]);
     open(&mut rt, ListTab::Pinned);
     assert_eq!(drawn(&rt), [5, 10], "what needs him first");
     open(&mut rt, ListTab::Ready);
-    assert_eq!(drawn(&rt), [8, 9]);
+    let read = [11, 12, 13, 14, 15, 16, 17];
+    assert_eq!(drawn(&rt), [&[8, 9], &read[..]].concat(), "new ones first");
     assert!(!has(&rt, "terminal-section-header:ready"));
 
     // One tab is selected, also for a screen reader.
@@ -188,7 +188,9 @@ fn closing_the_only_task_of_a_tab_goes_to_its_neighbour_in_the_whole_list() {
     let mut tx = rune::Tx::default();
     ws.show_list_tab(ListTab::Ready, &mut tx);
     let model = &mut ws.hosts[0].model;
-    close_window(model, "busy", &busy(9));
+    for i in [9, 11, 12, 13, 14, 15, 16, 17] {
+        close_window(model, "busy", &busy(i));
+    }
     model.views.get_mut("busy").unwrap().active_window_id = None;
     let row = Row {
         host: ws.hosts[0].id,
@@ -238,6 +240,9 @@ fn an_empty_tab_says_so_once_every_machine_has_told_its_tabs() {
     let (mut ws, _rx) = fixture();
     ws.set_tab_position(TabPosition::ByState);
     ws.terminal_list.tab = ListTab::default();
+    for host in &mut ws.hosts {
+        host.model.views.clear();
+    }
     ws.hosts[1].model.activity_reading = true;
     let mut rt = at(ws, LAPTOP);
     assert!(!has(&rt, "terminal-tab-empty"));

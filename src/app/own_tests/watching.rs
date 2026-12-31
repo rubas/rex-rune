@@ -64,10 +64,9 @@ fn section_now(ws: &Workspace, session: &str, i: usize) -> Section {
 fn nothing_that_needs_the_person_hides_in_a_folded_section() {
     let tabs: Vec<_> = SESSIONS.iter().flat_map(|s| [(*s, 0), (*s, 1)]).collect();
     let mut rng = Rng(0x7a3c_19d5_e204_6b8f);
-    let mut met = [0usize; 7];
+    let mut met = [0usize; Section::ALL.len()];
     for run in 0..200 {
         let (mut ws, _rx) = fixture();
-        ws.settings.idle_open = false;
         ws.set_tab_position(TabPosition::ByState);
         // What each agent does: works or asks, or what it left after its last turn.
         #[derive(Clone, Copy, PartialEq)]
@@ -139,8 +138,8 @@ fn nothing_that_needs_the_person_hides_in_a_folded_section() {
                 let expected = match does[n] {
                     Does::Asks => Section::NeedsYou,
                     Does::Works => Section::Running,
+                    Does::Left(None) => Section::Ready,
                     Does::Left(_) if unread[n] || n == front && read_here => Section::Ready,
-                    Does::Left(None) => Section::Idle,
                     Does::Left(Some(activity::Left::Working)) => Section::Running,
                     Does::Left(Some(activity::Left::Watching)) => Section::Watching,
                 };
@@ -156,7 +155,7 @@ fn nothing_that_needs_the_person_hides_in_a_folded_section() {
             }
         }
     }
-    assert!(met.iter().filter(|n| **n > 0).count() == 5, "{met:?}");
+    assert!(met.iter().filter(|n| **n > 0).count() == 4, "{met:?}");
 }
 
 #[test]
@@ -416,11 +415,26 @@ fn a_task_runs_as_long_as_one_of_its_agents_does() {
         };
         listed.iter().find(|(_, rows)| holds(rows)).unwrap().0
     };
-    assert_eq!(section(&ws), Section::Idle);
+    assert_eq!(section(&ws), Section::Ready);
     report(&mut ws, 0, "s-1-0", status(ProgramState::Working, None));
     assert_eq!(section(&ws), Section::Running);
     report(&mut ws, 0, "s-1-0", status(ProgramState::Idle, None));
-    assert_eq!(section(&ws), Section::Idle);
+    assert_eq!(section(&ws), Section::Ready);
+}
+
+/// A shell or an old result in Ready doesn't stand in the way of what runs.
+#[test]
+fn quick_preview_opens_what_runs_before_what_was_read() {
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    look_at(&mut ws, "other", 0);
+    agent(&mut ws, 0, "s-1-0", ProgramState::Working, None);
+    ws.toggle_quick_preview(&mut rune::Tx::default());
+    let shown = ws.overlay_target().unwrap();
+    assert_eq!(
+        (shown.host, shown.window),
+        (ws.hosts[0].id, window_id("s", 1))
+    );
 }
 
 /// What was read stays read after a restart, and what came meanwhile is new.
@@ -453,16 +467,16 @@ fn a_restart_keeps_what_was_read() {
     done(&mut ws, "s-1-0", "10:00", false);
     done(&mut ws, "third-0-0", "10:00", false);
     done(&mut ws, "third-1-0", "11:00", false);
-    assert_eq!(section_now(&ws, "s", 1), Section::Idle, "read");
-    assert_eq!(section_now(&ws, "third", 0), Section::Ready, "unread");
-    assert_eq!(
-        section_now(&ws, "third", 1),
-        Section::Ready,
-        "came meanwhile"
-    );
+    let new = |ws: &Workspace, session: &str, i: usize| {
+        assert_eq!(section_now(ws, session, i), Section::Ready);
+        ws.unseen_on(0, &window_id(session, i))
+    };
+    assert!(!new(&ws, "s", 1), "read");
+    assert!(new(&ws, "third", 0), "unread");
+    assert!(new(&ws, "third", 1), "came meanwhile");
     // A whole turn between two looks leaves the state as it was.
     done(&mut ws, "s-1-0", "12:00", true);
-    assert_eq!(section_now(&ws, "s", 1), Section::Ready, "a newer one");
+    assert!(new(&ws, "s", 1), "a newer one");
     // Each message that wakes an agent that watches ends in a turn without a result.
     look_at(&mut ws, "s", 1);
     look_at(&mut ws, "other", 0);
@@ -479,7 +493,6 @@ fn busy_morning_draw() {
         return;
     };
     let (mut ws, _rx) = busy_morning();
-    ws.settings.idle_open = false;
     let size = (1024., 1100.);
     ws.viewport = [size.0, size.1];
     ws.settings.sidebar_width = 271.;

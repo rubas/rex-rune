@@ -9,21 +9,21 @@ to see the first nine jump keys there. Press a digit while holding the key to sw
 
 | Section | What goes here |
 | --- | --- |
-| Pinned | Tabs you pinned, whatever they do. Those that need you come first, then the stopped ones (Ready or Idle without the pin), then those that run or watch, each in pin order. An amber dot marks the first two. A muted tab, or one whose status its host hasn't told yet, gets none and stands with what runs. |
+| Pinned | Tabs you pinned, whatever they do. Those that need you come first, then the stopped ones (Ready without the pin), then those that run or watch, each in pin order. An amber dot marks the first two. A muted tab, or one whose status its host hasn't told yet, gets none and stands with what runs. |
 | Needs you | Agents with an open question, also while their subagents still work, errors, failed progress reports and unseen bells. The oldest question comes first and trouble after the questions. |
-| Ready | Results you haven't read, marked with a small dot, and paused work. |
+| Ready | Results you haven't read (marked with a small dot), paused work and muted tabs come first. Results you've read and shells where nothing runs follow. |
 | Running | Active work in a quieter colour, without a program title's leading dot spinner. A short pause between updates keeps the tab in place for two seconds. Starts folded to a line with its count. |
 | Watching | Agents whose turn is over and that only wait for something outside, such as a chat message, and running tabs moved there by hand. Also starts folded to a line with its count. |
-| Idle | Results you read and shells where nothing runs. Also starts folded to a line with its count. |
 
-The newest change comes first within each of the other sections. Shells without a timestamp stay in server
-order. Muting activity keeps a tab in Ready. An empty section disappears. Select a heading
-to fold it. The tab on screen stays visible. When the list is too long for the window,
-Running, Watching, Idle and Snoozed stay in sight at the bottom if they fit. All but Snoozed
-stay put only while those bottom sections are no taller than half the list. Otherwise they
-scroll with the rest.
+The newest change comes first in both parts of Ready and in the other sections.
+Shells without a timestamp stay in server order. Muting activity keeps a tab in
+Ready. An empty section disappears. Select a heading to fold it. The tab on
+screen stays visible. When the list is too long for the window, Running,
+Watching and Snoozed stay in sight at the bottom if they fit. Running and
+Watching stay put only while those bottom sections are no taller than half the
+list. Otherwise they scroll with the rest.
 
-While the pointer moves over the list, every tab stays in its place so you don't click the wrong tab. The list sorts itself again when the pointer leaves it or has rested for two seconds. It also keeps its order for two seconds after you press Ctrl (Command on macOS) to see the jump keys, so each digit opens the tab that shows it. While the list holds still, a tab that starts to need you gets an amber dot in its place. A new tab that appears meanwhile goes to the end of its section. What you do yourself, such as pinning or snoozing, shows at once. When you open a tab with a new result, it stays in Ready until you switch to another tab, instead of moving to Idle, Watching or Running right away. That also holds in the Focus sidebar, while the rest is only in By state.
+While the pointer moves over the list, every tab stays in its place so you don't click the wrong tab. The list sorts itself again when the pointer leaves it or has rested for two seconds. It also keeps its order for two seconds after you press Ctrl (Command on macOS) to see the jump keys, so each digit opens the tab that shows it. While the list holds still, a tab that starts to need you gets an amber dot in its place. A new tab that appears meanwhile goes to the end of its section. What you do yourself, such as pinning or snoozing, shows at once. When you open a tab with a new result, it keeps its place until you switch to another tab, instead of moving down in Ready or to Watching or Running right away. That also holds in the Focus sidebar, while the rest is only in By state.
 
 A chevron beside a tab opens or folds its helpers. The opener is a pane ID on the same
 machine. Helpers always stay under their parent. The parent's activity sets their place
@@ -49,7 +49,7 @@ result to read, and `working` or `watching` for what still runs. Claude Code rep
 as long as a background shell of it runs, so before this record a finished task with a dev server
 and an agent waiting for a message both looked like work. While the record stands, the working
 records of the same program don't count. A result shows under Ready until the tab was in front
-and another tab is on screen, then the tab goes to Watching or Running by what is left, or to Idle when nothing is.
+and another tab is on screen, then the tab goes to Watching or Running by what is left. When nothing is, it stays in Ready, below what is new.
 `state.json` keeps the time of the last result read in each pane, so one that came while the app
 was closed is new and one read before isn't. On a host without such an entry everything that is
 done counts as read. When a message wakes an agent that only

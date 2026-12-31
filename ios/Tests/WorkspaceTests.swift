@@ -58,10 +58,10 @@ struct WorkspaceTests {
         workspace.handle(.inventory(online: true, tasks: tasks, api: 5), from: host)
         for item in workspace.terminals { workspace.pins.insert(item.id) }
         let pinned = workspace.families(in: .pinned)
-        #expect(pinned.map(\.root.title) == ["asks", "new", "runs", "parent", "watches", "done"])
-        #expect(pinned.map(workspace.standing) == [.waiting, .ready, .running, .running, .watching, .idle])
+        #expect(pinned.map(\.root.title) == ["asks", "new", "done", "runs", "parent", "watches"])
+        #expect(pinned.map(workspace.standing) == [.waiting, .ready, .ready, .running, .running, .watching])
         #expect(workspace.asking.map(\.title) == ["asks"])
-        #expect(workspace.switcher.map(\.title) == ["asks", "new", "runs", "parent", "watches", "done"])
+        #expect(workspace.switcher.map(\.title) == ["asks", "new", "done", "runs", "parent", "watches"])
     }
 
     @Test func whatHeStartedOnTheGoGetsOnePin() {
@@ -221,31 +221,33 @@ struct WorkspaceTests {
         var left = task("left", result: "1")
         left.left = "watching"
         workspace.handle(.inventory(online: true, tasks: [task("a", result: "0")], api: 5), from: host)
-        #expect(titles(.idle, workspace) == ["a"], "what was there before is no news")
+        #expect(titles(.ready, workspace) == ["a"])
+        #expect(workspace.switcher.isEmpty, "what was there before is no news")
         workspace.handle(.inventory(online: true, tasks: [task("a", result: "1"), shell, paused, left], api: 5), from: host)
-        #expect(titles(.ready, workspace) == ["a", "paused", "left"])
-        #expect(titles(.idle, workspace) == ["shell"])
+        #expect(titles(.ready, workspace) == ["a", "paused", "left", "shell"], "what is new comes first")
+        #expect(workspace.switcher.map(\.title) == ["a", "paused", "left"])
+        #expect(workspace.terminals.filter(workspace.hasNews).map(\.title) == ["a", "left"])
         workspace.open(workspace.terminals[0])
         workspace.full = false
-        #expect(titles(.ready, workspace) == ["a", "paused", "left"], "its terminal never came")
+        #expect(titles(.ready, workspace) == ["a", "paused", "left", "shell"], "its terminal never came")
         read(workspace.terminals[0], in: workspace, from: host)
-        #expect(titles(.ready, workspace) == ["a", "paused", "left"], "it stays while he reads it")
+        #expect(titles(.ready, workspace) == ["a", "paused", "left", "shell"], "it stays while he reads it")
         read(workspace.terminals[3], in: workspace, from: host)
         workspace.full = false
-        #expect(titles(.ready, workspace) == ["paused"])
-        #expect(titles(.idle, workspace) == ["a", "shell"])
+        #expect(titles(.ready, workspace) == ["paused", "a", "shell"])
         #expect(titles(.watching, workspace) == ["left"], "what goes on there decides")
         workspace.open(workspace.terminals[0])
-        #expect(titles(.idle, workspace) == ["a", "shell"], "an old result doesn't come back")
+        #expect(titles(.ready, workspace) == ["paused", "a", "shell"], "an old result is no news again")
 
         let next = Workspace(defaults: defaults)
+        func new() -> [String] { next.switcher.map(\.title) }
         next.handle(.inventory(online: true, tasks: [task("a", result: "1")], complete: false, api: 5), from: host)
-        #expect(titles(.idle, next) == ["a"])
+        #expect(titles(.ready, next) == ["a"] && new().isEmpty)
         next.handle(.inventory(online: true, tasks: [task("a", result: "2")], api: 5), from: host)
-        #expect(titles(.ready, next) == ["a"], "a newer result")
+        #expect(new() == ["a"], "a newer result")
         next.handle(.inventory(online: true, tasks: [], api: 5), from: host)
         next.handle(.inventory(online: true, tasks: [task("left", result: "1")], api: 5), from: host)
-        #expect(titles(.idle, next) == ["left"], "a zoom on the desktop hid it for a while")
+        #expect(titles(.ready, next) == ["left"] && new().isEmpty, "a zoom on the desktop hid it for a while")
     }
 
     @Test func aTurnWithoutNewsKeepsAnUnreadResult() {
@@ -278,8 +280,9 @@ struct WorkspaceTests {
         workspace.handle(.inventory(online: true, tasks: [timed, task("untimed")], api: 4), from: host)
         for item in workspace.terminals { read(item, in: workspace, from: host) }
         workspace.selection = nil
-        #expect(workspace.families(in: .ready).map(\.root.title) == ["untimed"])
-        #expect(workspace.families(in: .idle).map(\.root.title) == ["timed"])
+        #expect(workspace.families(in: .ready).map(\.root.title) == ["untimed", "timed"])
+        #expect(workspace.switcher.map(\.title) == ["untimed"])
+        #expect(!workspace.terminals.contains(where: workspace.hasNews), "it could be an empty shell")
     }
 
     @Test func aFamilyRunsAsLongAsASubtaskDoes() {
@@ -288,7 +291,7 @@ struct WorkspaceTests {
         workspace.handle(.inventory(online: true, tasks: [task("a"), task("b", .running, parent: "a")], api: 5), from: host)
         #expect(workspace.families(in: .running).map(\.root.title) == ["a"])
         workspace.handle(.inventory(online: true, tasks: [task("a"), task("b", result: "1", parent: "a")], api: 5), from: host)
-        #expect(workspace.families(in: .idle).map(\.root.title) == ["a"])
+        #expect(workspace.families(in: .ready).map(\.root.title) == ["a"])
     }
 
     @Test func onlyANewerQuestionWakesASnoozedTask() {
@@ -314,13 +317,15 @@ struct WorkspaceTests {
         #expect(workspace.families(in: .waiting).count == 1)
     }
 
-    @Test func idleStartsFolded() {
+    @Test func whatHeFoldedStays() {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         defaults.set(["Running"], forKey: "folded")
         let workspace = Workspace(defaults: defaults)
-        #expect(workspace.folded == [.running, .idle], "also for him who chose the others before")
-        workspace.folded.toggle(.idle)
-        #expect(Workspace(defaults: defaults).folded == [.running])
+        #expect(workspace.folded == [.running], "from an older build")
+        workspace.folded.toggle(.watching)
+        #expect(Workspace(defaults: defaults).folded == [.running, .watching])
+        defaults.set(["Running", "Idle"], forKey: "foldedGroups")
+        #expect(Workspace(defaults: defaults).folded == [.running], "a group that is gone")
     }
 
     @Test func aVoiceNoteHoldsItsPlaceUntilItsTaskIsHere() {
