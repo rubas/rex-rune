@@ -403,6 +403,41 @@ fn paste_shortcuts_stay_in_every_field_over_a_terminal() {
 }
 
 #[test]
+fn a_paste_key_held_in_the_find_bar_pastes_once_and_never_on_in_the_terminal() {
+    let (mut ws, _host) = tabbed_workspace("single");
+    // As Cmd+V is on a Mac, which the field also takes by itself.
+    overrides(&mut ws, json!([{"keys":"ctrl+v","action":"pane.paste"}]));
+    let (sender, sent) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"ssh");
+    let mut rt = runtime(ws);
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("ssh");
+    rt.use_clipboard(&clipboard);
+    ctrl_shift(&mut rt, 'f');
+    let held = KeyEvent {
+        key: Key::Command('v'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    rt.key(held.clone());
+    for on in ["search-field:block:a", "grid:block:a"] {
+        rt.repeat_key(held.clone());
+        for _ in 0..3 {
+            rt.frame(1. / 60.);
+        }
+        let find = rt.state.active_terminal().unwrap().search.as_ref().unwrap();
+        assert_eq!(find.text, "ssh", "before the click on {on}");
+        assert!(pty_input(&sent).is_empty(), "before the click on {on}");
+        click(&mut rt, on);
+    }
+    rt.repeat_key(held);
+    rt.frame(1. / 60.);
+    assert!(pty_input(&sent).is_empty(), "the terminal has the keyboard");
+}
+
+#[test]
 fn a_paste_shortcut_leaves_the_find_bar_its_own_keys() {
     let (mut ws, _host) = tabbed_workspace("single");
     overrides(

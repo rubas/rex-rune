@@ -191,8 +191,9 @@ fn dispatch_over(
                 return true;
             }
             // The keys of a field and its popup come first. What they pass on comes back through
-            // the window.
+            // the window. Held, the key must not go on in a terminal that got the focus meanwhile.
             if binding.action == "pane.paste" && global_only && !overlay && !sequence {
+                s.bindings.consumed.insert(identity, true);
                 return false;
             }
             let copy_without_selection = binding.action == "pane.copy"
