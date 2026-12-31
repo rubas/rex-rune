@@ -184,7 +184,6 @@ fn a_question_stays_while_a_connection_that_came_back_reads_who_asks_it() {
         s.hosts[1].model.names_reading = false;
     });
     write(&mut rt, "t");
-    std::thread::sleep(Duration::from_millis(400));
     press(&mut rt, Key::Enter);
     assert_eq!(answers(&hosts[1])[0].text, "Go left");
 }

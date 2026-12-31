@@ -1,11 +1,9 @@
 //! What a pane's records ask, and how an answer and a picture travel, against a mock Rex.
 use super::super::reply;
 use super::*;
-use crate::connection::{
-    activity::StatusRecord,
-    questions::{Answer, MAX_PICTURE, Picture, Question, Refused, Request, Sent, question},
+use crate::connection::questions::{
+    Answer, MAX_PICTURE, Picture, Question, Refused, Request, Sent, question,
 };
-use std::collections::BTreeMap;
 use tokio::net::TcpStream;
 use tokio_tungstenite::WebSocketStream;
 
@@ -29,19 +27,14 @@ fn asked(why: &str, choices: &[(&str, &str)]) -> Value {
     Value::Array(records)
 }
 
-fn parsed(records: &Value) -> BTreeMap<String, StatusRecord> {
-    let records = records.as_array().unwrap().iter().map(|r| {
-        let id = r["id"].as_str().unwrap_or_default().to_owned();
-        (id, StatusRecord::parse(r))
-    });
-    records.collect()
-}
-
 /// `program` runs in front of the pane, with these records.
 fn runs(model: &mut HostModel, program: &str, pid: u64, records: &Value) {
     model.programs.insert(BLOCK.into(), program.into());
     model.foreground.insert(BLOCK.into(), vec![pid, 1]);
-    model.activity.insert(BLOCK.into(), parsed(records));
+    let read = activity::parse_status(&json!({"records":records}));
+    model
+        .activity
+        .insert(BLOCK.into(), read.into_iter().collect());
 }
 
 fn read(records: &Value) -> Option<Question> {

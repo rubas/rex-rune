@@ -144,6 +144,11 @@ pub(super) async fn query_activity(
                 Err(rexrs::Error::Api(_)) => None,
                 result => result?,
             };
+            if text.is_none() {
+                // The background pass asks again and waits longer: without its process, an agent
+                // in the pane shows no question.
+                state.names_asked.remove(&(block.clone(), name));
+            }
             if invalidated(state, events, &session, block) {
                 continue;
             }
