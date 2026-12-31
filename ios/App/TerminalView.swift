@@ -17,7 +17,6 @@ struct TerminalView: View {
     @Environment(\.verticalSizeClass) private var height
     @FocusState private var replying: Bool
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 23
-    @State private var replyTop: CGFloat = .infinity
     @State private var recording = false
     @State private var paged = false
     /// The question he can read by now, on the terminal or above its choices.
@@ -99,7 +98,6 @@ struct TerminalView: View {
             .background(Color.dock.ignoresSafeArea())
             // A light terminal theme changes only the terminal.
             .environment(\.colorScheme, .dark)
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { replyTop = $0 }
             // Ignoring the safe area would measure the choices at the narrower width.
             .padding(.trailing, -trailing)
         }
@@ -138,21 +136,17 @@ struct TerminalView: View {
                         }
                     }
                 }
-                // Duo's native toolbar can extend over a full-width reply. Leave room for
-                // the glass around its last button as the keyboard and longer drafts move up.
                 if outer {
-                    if question == nil {
-                        if replyTop >= 554 {
-                            navigationKeys
-                        } else if replyTop >= 344 {
-                            terminalKey(.enter)
-                        }
-                    }
                     Menu("Terminal controls", systemImage: "ellipsis") {
-                        if question != nil || replyTop < 554 {
-                            navigationKeys
-                            Divider()
+                        ControlGroup {
+                            ForEach([TerminalKey.left, .up, .down, .right], id: \.self) { key in
+                                // He often needs an arrow several times in a row.
+                                terminalKey(key).menuActionDismissBehavior(.disabled)
+                            }
                         }
+                        .controlGroupStyle(.compactMenu)
+                        terminalKey(.enter)
+                        Divider()
                         ForEach([TerminalKey.escape, .tab, .interrupt], id: \.self) { terminalKey($0) }
                         Divider()
                         view
@@ -183,12 +177,6 @@ struct TerminalView: View {
     @ViewBuilder private var view: some View {
         paging
         Toggle("Fit to screen", systemImage: "arrow.left.and.right.text.vertical", isOn: $workspace.fits)
-    }
-
-    private var navigationKeys: some View {
-        ForEach(TerminalKey.navigation, id: \.self) { key in
-            terminalKey(key)
-        }
     }
 
     private func terminalKey(_ key: TerminalKey) -> some View {
@@ -353,8 +341,6 @@ nonisolated enum TerminalKey: String, CaseIterable, Encodable {
     case left = "arrow_left", up = "arrow_up", down = "arrow_down", right = "arrow_right", enter
 
     case escape, tab, backspace, interrupt = "ctrl+c"
-
-    static let navigation: [Self] = [.left, .up, .down, .right, .enter]
 
     var label: String {
         switch self {

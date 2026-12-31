@@ -204,13 +204,15 @@ restart, unlock the phone once before this key works.
 ## Using the terminal
 
 Send pastes the reply and presses Enter. On the Duo outer display, the reply
-field spans the screen. Tap an arrow or Enter on the right. When the keyboard
-opens, the arrows move into the menu with Page up, Page down and task actions.
-A longer draft moves Enter there too. While a question is open, the arrows and
-Enter are in the menu. On other displays, the keyboard menu also offers
-Escape, Tab, Backspace and Ctrl+C. To hide the keyboard, tap the button beside
-the reply field or tap the terminal. While the keyboard is up, the app hides
-the top tabs so more lines fit.
+field spans the screen. The back and ... buttons sit on the right, plus Page
+when an agent's question has a web page. The ... menu puts the arrow keys in one
+row at the top with Enter below them, followed by Escape, Tab, Ctrl+C, Page up,
+Page down, Fit to screen and the task actions. The menu stays open while you tap
+arrows so you can press one several times. Tapping Enter closes it. On other
+displays, the keyboard menu holds the terminal keys, including Backspace, while
+the ... menu holds the rest. To hide the keyboard, tap the button beside the
+reply field or tap the terminal. While the keyboard is up, the app hides the top
+tabs so more lines fit.
 
 Tap the plus beside the reply field to add up to four photos from the library
 or the camera. The app shrinks them to 2048 pixels. Hold the microphone to

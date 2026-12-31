@@ -24,7 +24,7 @@ struct WorkspaceTests {
         #expect(files["audio"] as? String == audio.base64EncodedString())
         #expect(object.keys.sorted() == ["files", "op", "target"], "an older bridge refuses what it doesn't know")
         #expect(line.last == 10)
-        #expect(TerminalKey.navigation.map(\.rawValue) == ["arrow_left", "arrow_up", "arrow_down", "arrow_right", "enter"])
+        #expect(TerminalKey.allCases.prefix(5).map(\.rawValue) == ["arrow_left", "arrow_up", "arrow_down", "arrow_right", "enter"])
     }
 
     @Test func pinAndSnooze() {
