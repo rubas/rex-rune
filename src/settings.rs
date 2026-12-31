@@ -1564,14 +1564,21 @@ fn write_locked(path: &Path, contents: impl FnOnce() -> Result<Vec<u8>>) -> Resu
         }
     };
     // Only a file this call created is ever removed.
-    let written = file.write_all(&bytes);
-    drop(file);
-    let written = written.and_then(|()| std::fs::rename(&temporary, path));
+    let written = file
+        .write_all(&bytes)
+        .and_then(|()| std::fs::rename(&temporary, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
     written?;
     drop(lock);
+    // The rename can reach the disk half a minute before the bytes do, and a machine that
+    // crashes in between comes back with an empty file and every setting gone. A busy disk
+    // takes a quarter of a second to flush, so the window doesn't wait for it. If it fails,
+    // the system still writes the file in its own time.
+    let _ = std::thread::Builder::new()
+        .name("flush-settings".into())
+        .spawn(move || file.sync_data());
     Ok(())
 }
 
