@@ -248,6 +248,7 @@ impl Workspace {
             move |s| s.voice_task.hears(id),
         );
         if let Some(c) = &mut self.voice_task.composer {
+            c.sends = false;
             c.listens = recorder.map(|recorder| Listens {
                 id,
                 level: Level::start().fills_from_left(),

@@ -120,7 +120,7 @@ impl Workspace {
         std::thread::spawn(move || {
             let loaded = load().into_iter().enumerate();
             let images: Vec<_> = loaded
-                .map(|(i, bytes)| Image::new(read << 8 | i as u64, bytes?))
+                .map(|(i, bytes)| Image::new(read << 32 | i as u64, bytes?))
                 .collect();
             handle.update(move |s: &mut Workspace, tx| {
                 if !s.task_waits_for(read) {
