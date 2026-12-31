@@ -432,9 +432,16 @@ fn a_paste_key_held_in_the_find_bar_pastes_once_and_never_on_in_the_terminal() {
         assert!(pty_input(&sent).is_empty(), "before the click on {on}");
         click(&mut rt, on);
     }
-    rt.repeat_key(held);
-    rt.frame(1. / 60.);
-    assert!(pty_input(&sent).is_empty(), "the terminal has the keyboard");
+    rt.repeat_key(held.clone());
+    for _ in 0..3 {
+        rt.frame(1. / 60.);
+    }
+    assert!(pty_input(&sent).is_empty(), "a repeat reached the program");
+    rt.key(held);
+    for _ in 0..3 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(pty_input(&sent).len(), 1, "a fresh press pastes there");
 }
 
 #[test]
