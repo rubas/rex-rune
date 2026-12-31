@@ -126,7 +126,7 @@ impl Workspace {
         for host in &self.hosts {
             if !host.model.connected {
                 world.offline.push(host.id);
-            } else if host.model.activity_reading {
+            } else if host.model.activity_reading || host.model.names_reading {
                 world.reading.push(host.id);
             }
         }
@@ -188,7 +188,7 @@ impl Workspace {
             if host.model.activity_reading && !host.model.status_read.contains(block) {
                 continue;
             }
-            if let Some(question) = question(records) {
+            if let Some(question) = question(&host.model, block) {
                 let place = Place {
                     host: host.id,
                     session: session.into(),
