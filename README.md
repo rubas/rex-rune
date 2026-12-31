@@ -43,9 +43,9 @@ client, launcher and icons, never the `rex` server.
   optional tab numbers (each tab's position, the index **Go to tab** takes).
   On API 22+, Commands can move the current tab to the previous or next
   session on this host. You stay in the source session.
-  Close confirmation defaults to **Always**. Choose **Never** under Settings →
-  Interface → Closing to close captured panes, tabs, sessions and floating
-  layers without asking, or **If a program is running** to skip the question
+  A new install closes captured panes, tabs, sessions and floating layers
+  without asking. Choose **Always** under Settings → Interface → Closing to be
+  asked first, or **If a program is running** to skip the question
   only when every pane that would close shows an idle shell (a best-effort
   check on API 33+ servers, backed by up to 10 minutes of **Undo close**). An
   **Undo Close time limit** (Off, 30 seconds, 1 minute by default, 2 or 5

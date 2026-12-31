@@ -284,23 +284,11 @@ fn paste_shortcuts_stay_in_every_field_over_a_terminal() {
     type Open = fn(&mut Runtime<Workspace>);
     type Read = fn(&Workspace) -> &str;
     let typed: Read = |s| &s.panel.as_ref().unwrap().inputs[0].text;
-    let fields: [(&str, Open, Read); 7] = [
+    let fields: [(&str, Open, Read); 6] = [
         (
             "the find bar",
             |rt| rt.update(|s, _| s.open_search()),
             |s| &s.active_terminal().unwrap().search.as_ref().unwrap().text,
-        ),
-        (
-            "Filter sessions",
-            |rt| {
-                rt.update(|s, _| {
-                    s.sidebar.set_open(true);
-                    s.set_sidebar_mode(rex_rune::settings::interface::SidebarMode::Focus);
-                });
-                rt.frame(1.);
-                click(rt, "focus-rail-filter");
-            },
-            |s| &s.focus_rail_filter.text,
         ),
         (
             "Find a terminal",

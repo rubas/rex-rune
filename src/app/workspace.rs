@@ -43,7 +43,6 @@ use std::{
 mod host_updates;
 mod input_target;
 mod list_rows;
-mod sidebar_mode;
 mod sticky_notice;
 use super::appearance::ThemeWatch;
 pub(super) use host_updates::HostUpdates;
@@ -395,12 +394,8 @@ pub struct Workspace {
     pub question_card: super::question_card::QuestionCard,
     pub page: super::page::Pages,
     pub remote_files: super::terminal_links::RemoteFiles,
-    /// Only the Focus row under the pointer shows pin and snooze controls.
-    pub hovered_rail_row: Option<String>,
-    /// Inline filter text in the Focus Rail.
-    pub focus_rail_filter: TextEdit,
-    /// Next minute refresh for Focus ages or By state's local wake times.
-    pub focus_rail_refresh: Option<std::time::Instant>,
+    /// Next minute refresh for the sidebar's ages and By state's local wake times.
+    pub rail_ages_refresh: Option<std::time::Instant>,
     /// Live interactive terminal overlay (Answer Stack / Quick Preview), outside `Panel`.
     pub overlay: Option<super::overlay::TerminalOverlay>,
     /// What each host was last asked to stream for the overlay.
@@ -752,9 +747,7 @@ impl Workspace {
             question_card: Default::default(),
             page: Default::default(),
             remote_files: Default::default(),
-            hovered_rail_row: None,
-            focus_rail_filter: TextEdit::new(""),
-            focus_rail_refresh: None,
+            rail_ages_refresh: None,
             overlay: None,
             overlay_windows: HashMap::new(),
             links: Default::default(),
@@ -2990,6 +2983,11 @@ impl Workspace {
     /// that list's place.
     pub fn by_state(&self) -> bool {
         self.sidebar_tabs() && self.settings.tab_position() == TabPosition::ByState
+    }
+
+    /// The list by state itself is on screen, with its numbers, pins and snoozed tabs.
+    pub fn lists_by_state(&self) -> bool {
+        self.by_state() && !self.settings.interface.sidebar_activity
     }
 
     pub fn activity_sidebar(&self) -> bool {

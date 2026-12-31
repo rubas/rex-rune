@@ -147,7 +147,9 @@ fn type_text(rt: &mut Runtime<Workspace>, text: &str) {
 
 fn shrink_font_picker(park_pointer: bool) -> Runtime<Workspace> {
     let mut rt = settings_on(TERMINAL, |ws| {
-        ws.settings.font_family = "IBM Plex Mono".into()
+        ws.settings.font_family = "IBM Plex Mono".into();
+        // The sample under the list takes its height from the size.
+        ws.settings.font_size = 15. / crate::app::platform::fonts::PT_TO_PX;
     });
     rt.set_viewport((640., 546.), 1.);
     settle(&mut rt);

@@ -109,6 +109,52 @@ fn explicit_clicks_open_the_focused_checkout_and_project_chooser() {
 }
 
 #[test]
+fn project_icon_can_be_cancelled_saved_and_reset() {
+    use rex_rune::settings::{ProjectArt, ProjectMark};
+    let (ws, _rx) = sample();
+    let key = format!("terminal-project:0:{}", window_id("s", 0));
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    click(&mut rt, &key);
+    settle(&mut rt);
+    rt.use_clipboard(&rune::clipboard::memory());
+    click(&mut rt, "logo-paste");
+    settle(&mut rt);
+    let missing = "Copy a PNG image first.".to_owned();
+    assert!(element_text(&rt, "dialog").contains(&missing));
+    click(&mut rt, "shape:layers");
+    settle(&mut rt);
+    assert!(!element_text(&rt, "dialog").contains(&missing));
+    press(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert!(rt.state.panel.is_none());
+    assert!(rt.state.settings.project_marks.is_empty());
+    click(&mut rt, &key);
+    settle(&mut rt);
+    click(&mut rt, "shape:layers");
+    click(&mut rt, "hue:Violet");
+    click(&mut rt, "icon-save");
+    settle(&mut rt);
+    let saved = |rt: &Runtime<Workspace>| {
+        let settings = Settings::load(&rt.state.settings_path).unwrap();
+        settings.project_marks
+    };
+    let mark = ProjectMark {
+        project: "studio".into(),
+        art: ProjectArt::Icon {
+            name: "layers".into(),
+            hue: 6,
+        },
+    };
+    assert_eq!(saved(&rt), [mark]);
+    click(&mut rt, &key);
+    settle(&mut rt);
+    click(&mut rt, "icon-reset");
+    click(&mut rt, "icon-save");
+    assert!(saved(&rt).is_empty());
+}
+
+#[test]
 fn the_x_closes_the_tab_on_screen_through_the_close_setting() {
     use super::super::pane_verb_tests::rect;
     use rex_rune::{connection::HumanClose, settings::interface::CloseConfirm};

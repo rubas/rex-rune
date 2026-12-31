@@ -377,17 +377,18 @@ fn font_size_actions_step_one_point_within_range_and_say_so_once() {
     run(&mut ws, font_size::INCREASE, Value::Null);
     assert_eq!(ws.settings.font_size, default + 1.);
     assert_eq!(notices(&ws), [format!("Terminal font {} pt", default + 1.)]);
+    run(&mut ws, font_size::INCREASE, Value::Null);
+    run(&mut ws, font_size::INCREASE, Value::Null);
     run(&mut ws, font_size::DECREASE, Value::Null);
-    run(&mut ws, font_size::DECREASE, Value::Null);
-    assert_eq!(ws.settings.font_size, default - 1.);
+    assert_eq!(ws.settings.font_size, default + 2.);
     assert_eq!(
         notices(&ws),
-        [format!("Terminal font {} pt", default - 1.)],
+        [format!("Terminal font {} pt", default + 2.)],
         "one notice, replaced"
     );
     assert_eq!(
         Settings::load(&ws.settings_path).unwrap().font_size,
-        default - 1.,
+        default + 2.,
         "saved"
     );
 

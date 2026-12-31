@@ -192,17 +192,27 @@ fn chosen(settings: &Settings) -> [&ChromeTheme; 3] {
 /// not the system's light or dark preference is, and its paired terminal theme comes with it
 /// as it does with a palette chosen in the picker. Nothing is written here: the first save
 /// writes these like any other choice. Settings that already exist are never changed.
-pub fn start_with_desktop_theme(settings: &mut Settings, dirs: &ThemeDirs) {
+/// A file of the desktop's name in `themes`, such as `omarchy.toml`, comes first: a script
+/// of the person's writes it with more colours than the desktop's own file has.
+pub fn start_with_desktop_theme(settings: &mut Settings, themes: &Path, dirs: &ThemeDirs) {
     if !settings.fresh_install {
         return;
     }
-    let mut desktops = dirs.desktop.iter().map(|(name, _)| *name);
-    if let Some(name) = desktops.find(|name| dirs.load_desktop(name).is_some()) {
-        let theme = ChromeTheme::from_id(&format!("desktop:{name}"));
-        // A name `from_id` refuses would come back as Midnight: leave the defaults alone.
-        if theme.builtin_preset().is_some() {
-            return;
-        }
+    let ids = dirs.desktop.iter().flat_map(|(name, _)| {
+        [
+            format!("custom:{}", name.to_lowercase()),
+            format!("desktop:{name}"),
+        ]
+    });
+    // A name `from_id` refuses would come back as Midnight: leave the defaults alone.
+    let theme = ids.map(|id| ChromeTheme::from_id(&id)).find(|theme| {
+        theme.builtin_preset().is_none()
+            && ThemeLibrary::selected(themes, dirs, &[theme])
+                .resolve(theme)
+                .0
+                == theme
+    });
+    if let Some(theme) = theme {
         settings.chrome_theme = theme.clone();
         settings.light_chrome_theme = theme.clone();
         settings.dark_chrome_theme = theme;

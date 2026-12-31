@@ -208,8 +208,6 @@ mod drag_tests;
 mod terminal_appearance_tests;
 
 // Ours.
-#[path = "focus_rail_tests.rs"]
-mod focus_rail_tests;
 #[path = "overlay_tests.rs"]
 mod overlay_tests;
 #[path = "own_tests/reading_width.rs"]

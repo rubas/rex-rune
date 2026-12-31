@@ -1,7 +1,6 @@
 //! What works or waits folds away, and what holds something for the person stays in sight.
 use super::*;
 use crate::app::tests::pane_verb_tests::{Camera, rect, studio};
-use rex_rune::settings::interface::SidebarMode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The agent in `block` reports `state`, and what it says of a turn that is over.
@@ -295,127 +294,91 @@ fn a_running_tab_moves_to_watching_by_hand_until_it_stops() {
     assert_eq!(offered(&ws), None);
 }
 
-/// Running and Watching start as one line each with their count, in By state and in Focus.
+/// Running and Watching start as one line each with their count.
 #[test]
 fn running_and_watching_start_as_a_line_with_a_count() {
-    for (mode, prefix, running, watching) in [
-        (None, "terminal-section-header", "running", "watching"),
-        (
-            Some(SidebarMode::Focus),
-            "focus-section-heading",
-            "working",
-            "watching",
-        ),
-    ] {
-        let (mut ws, _rx) = fixture();
-        match mode {
-            Some(mode) => ws.set_sidebar_mode(mode),
-            None => ws.set_tab_position(TabPosition::ByState),
-        }
-        look_at(&mut ws, "other", 0);
-        agent(&mut ws, 0, "s-0-0", ProgramState::Working, None);
-        agent(&mut ws, 0, "third-0-0", ProgramState::Working, None);
-        agent(&mut ws, 0, "s-1-0", ProgramState::Working, Some("watching"));
-        let mut rt = runtime_at(ws, (1024., 1200.));
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    look_at(&mut ws, "other", 0);
+    agent(&mut ws, 0, "s-0-0", ProgramState::Working, None);
+    agent(&mut ws, 0, "third-0-0", ProgramState::Working, None);
+    agent(&mut ws, 0, "s-1-0", ProgramState::Working, Some("watching"));
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    for (section, count, i) in [("running", "2", 0), ("watching", "1", 1)] {
+        let heading = format!("terminal-section-header:{section}");
+        let row = format!("terminal:0:s:{}", window_id("s", i));
+        assert!(element_text(&rt, &heading).contains(&count.to_owned()));
+        assert!(!has(&rt, &row));
+        click(&mut rt, &heading);
         settle(&mut rt);
-        let row = |i: usize| match mode {
-            Some(_) => format!("focus-row:live:0:s:{}", window_id("s", i)),
-            None => format!("terminal:0:s:{}", window_id("s", i)),
-        };
-        for (section, count, i) in [(running, "2", 0), (watching, "1", 1)] {
-            let heading = format!("{prefix}:{section}");
-            assert!(element_text(&rt, &heading).contains(&count.to_owned()));
-            assert!(!has(&rt, &row(i)));
-            click(&mut rt, &heading);
-            settle(&mut rt);
-            assert!(!element_text(&rt, &heading).contains(&count.to_owned()));
-            assert!(has(&rt, &row(i)));
-        }
+        assert!(!element_text(&rt, &heading).contains(&count.to_owned()));
+        assert!(has(&rt, &row));
     }
 }
 
-/// Agents that only watch a chat, among the work, in By state and in Focus: at rest, once one
-/// of them asks, then with Watching open.
+/// Agents that only watch a chat, among the work: at rest, once one of them asks, then with
+/// Watching open.
 #[test]
 fn watching_draw() {
-    for (mode, name) in [(None, "by-state"), (Some(SidebarMode::Focus), "focus")] {
-        let Some(mut camera) = Camera::new() else {
-            return;
-        };
-        let (mut ws, _rx) = drawn_terminals();
-        ws.settings.running_open = false;
-        if let Some(mode) = mode {
-            ws.set_sidebar_mode(mode);
-        }
-        ws.hosts[1].model.progress.clear();
-        for (block, name) in [
-            ("s-0-0", "Sofa: seller chat"),
-            ("s-1-0", "Oven: delivery date"),
-            ("other-0-1", "Lamp: price offer"),
-            ("other-1-0", "Blinds: measuring visit"),
-            ("third-1-0", "Scale: pickup"),
-        ] {
-            report(&mut ws, 1, block, process("claude", "/home/me/home"));
-            report(&mut ws, 1, block, title(name));
-            agent(&mut ws, 1, block, ProgramState::Working, Some("watching"));
-        }
-        ws.unseen_done.clear();
-        let size = (1024., 1180.);
-        ws.viewport = [size.0, size.1];
-        let mut rt = studio(ws, size, Env::new(true, 2.), true);
-        settle(&mut rt);
-        camera.snap(&mut rt, name);
-        let asks = (
-            ProgramState::Blocked,
-            "They offer Friday or Monday. Which one?",
-        );
-        record(&mut rt.state, 1, "s-1-0", asks, Instant::now(), 20);
-        rt.update(|s, _| s.track_activity(1));
-        settle(&mut rt);
-        camera.snap(&mut rt, &format!("{name}-asks"));
-        rt.update(|s, _| s.settings.watching_open = true);
-        settle(&mut rt);
-        camera.snap(&mut rt, &format!("{name}-open"));
+    let Some(mut camera) = Camera::new() else {
+        return;
+    };
+    let (mut ws, _rx) = drawn_terminals();
+    ws.settings.running_open = false;
+    ws.hosts[1].model.progress.clear();
+    for (block, name) in [
+        ("s-0-0", "Sofa: seller chat"),
+        ("s-1-0", "Oven: delivery date"),
+        ("other-0-1", "Lamp: price offer"),
+        ("other-1-0", "Blinds: measuring visit"),
+        ("third-1-0", "Scale: pickup"),
+    ] {
+        report(&mut ws, 1, block, process("claude", "/home/me/home"));
+        report(&mut ws, 1, block, title(name));
+        agent(&mut ws, 1, block, ProgramState::Working, Some("watching"));
     }
+    ws.unseen_done.clear();
+    let size = (1024., 1180.);
+    ws.viewport = [size.0, size.1];
+    let mut rt = studio(ws, size, Env::new(true, 2.), true);
+    settle(&mut rt);
+    camera.snap(&mut rt, "by-state");
+    let asks = (
+        ProgramState::Blocked,
+        "They offer Friday or Monday. Which one?",
+    );
+    record(&mut rt.state, 1, "s-1-0", asks, Instant::now(), 20);
+    rt.update(|s, _| s.track_activity(1));
+    settle(&mut rt);
+    camera.snap(&mut rt, "by-state-asks");
+    rt.update(|s, _| s.settings.watching_open = true);
+    settle(&mut rt);
+    camera.snap(&mut rt, "by-state-open");
 }
 
 /// An agent that asks needs the person, also while its own subagents work. The folded Running
 /// shows only its count.
 #[test]
 fn a_question_beside_work_needs_the_person() {
-    for (mode, heading, running, row) in [
-        (
-            None,
-            "terminal-section-header:running",
-            "Running",
-            "terminal:0",
-        ),
-        (
-            Some(SidebarMode::Focus),
-            "focus-section-heading:working",
-            "Working",
-            "focus-row:live:0",
-        ),
-    ] {
-        let (mut ws, _rx) = fixture();
-        match mode {
-            Some(mode) => ws.set_sidebar_mode(mode),
-            None => ws.set_tab_position(TabPosition::ByState),
-        }
-        look_at(&mut ws, "other", 0);
-        for block in ["s-0-0", "s-1-0", "third-0-0", "third-1-0"] {
-            agent(&mut ws, 0, block, ProgramState::Working, None);
-        }
-        ask(&mut ws, "s-1-0");
-        let row = |session: &str, i| format!("{row}:{session}:{}", window_id(session, i));
-        let mut rt = runtime_at(ws, (1024., 1200.));
-        settle(&mut rt);
-        assert_eq!(element_text(&rt, heading), [running, "3"]);
-        assert!(!has(&rt, &row("s", 0)));
-        let asks = rect(&rt, &row("s", 1))[1];
-        for quiet in 0..2 {
-            assert!(asks < rect(&rt, &row("other", quiet))[1], "{mode:?}");
-        }
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    look_at(&mut ws, "other", 0);
+    for block in ["s-0-0", "s-1-0", "third-0-0", "third-1-0"] {
+        agent(&mut ws, 0, block, ProgramState::Working, None);
+    }
+    ask(&mut ws, "s-1-0");
+    let row = |session: &str, i| format!("terminal:0:{session}:{}", window_id(session, i));
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    assert_eq!(
+        element_text(&rt, "terminal-section-header:running"),
+        ["Running", "3"]
+    );
+    assert!(!has(&rt, &row("s", 0)));
+    let asks = rect(&rt, &row("s", 1))[1];
+    for quiet in 0..2 {
+        assert!(asks < rect(&rt, &row("other", quiet))[1]);
     }
 }
 
