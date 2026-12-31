@@ -344,6 +344,40 @@ fn a_paste_reaches_the_terminal_only_while_that_takes_his_keys() {
 }
 
 #[test]
+fn a_paste_shortcut_of_his_own_goes_to_the_reply_and_none_that_came_too_early() {
+    let (mut rt, _hosts) = two();
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("yes");
+    rt.use_clipboard(&clipboard);
+    let keys = serde_json::json!([{"keys":"ctrl+shift+y","action":"pane.paste"}]);
+    super::bindings_integration_tests::overrides(&mut rt.state, keys);
+    let (sender, terminal) = flume::unbounded();
+    wake(&mut rt, |s| {
+        dialog(s, 0, "front", &sender);
+        asks(s, 0, "front", "How far?", &["Near", "Far"]);
+        dialog(s, 1, "build", &sender);
+        asks(s, 1, "build", "Which way?", &["Left", "Right"]);
+    });
+    shortcut(&mut rt);
+    look(&mut rt);
+    let reply = |rt: &Runtime<Workspace>| rt.state.question_card.card().unwrap().reply.text.clone();
+    let first = shown(&rt).unwrap().0;
+    for (paste, text) in [('y', "yes"), ('v', "yesyes")] {
+        chord(&mut rt, Key::Command(paste), true);
+        assert_eq!(reply(&rt), text);
+    }
+    let now = Instant::now();
+    press(&mut rt, Key::Tab);
+    assert_ne!(shown(&rt).unwrap().0, first);
+    too_early(&mut rt, now, 300, |rt| {
+        chord(rt, Key::Command('y'), true);
+        chord(rt, Key::Command('v'), true);
+    });
+    assert_eq!(reply(&rt), "");
+    assert_eq!(typed(&terminal), [""; 0]);
+}
+
+#[test]
 fn a_key_for_a_dialog_whose_tab_just_closed_reaches_no_other_terminal() {
     let (mut rt, _hosts) = two();
     let (sender, terminal) = flume::unbounded();

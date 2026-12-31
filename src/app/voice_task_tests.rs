@@ -237,6 +237,31 @@ fn the_first_letter_drops_a_recording_without_his_voice_and_keeps_one_with_it() 
 }
 
 #[test]
+fn paste_shortcuts_write_in_the_task() {
+    let mut d = Desk::new();
+    let keys = json!([{"keys": "ctrl+shift+j", "action": "pane.paste"}]);
+    crate::app::tests::bindings_integration_tests::overrides(&mut d.rt.state, keys);
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("Fix it. ");
+    d.rt.use_clipboard(&clipboard);
+    d.click(BUTTON);
+    for (key, text) in [('v', "Fix it. "), ('j', "Fix it. Fix it. ")] {
+        d.rt.key(KeyEvent {
+            key: Key::Command(key),
+            mods: Mods {
+                cmd: true,
+                ctrl: true,
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        settle(&mut d.rt);
+        assert_eq!(d.rt.state.panel.as_ref().unwrap().inputs[0].text, text);
+    }
+    assert!(d.drops().is_empty(), "it waits for Enter");
+}
+
+#[test]
 fn a_kept_recording_can_go_and_another_one_replaces_it() {
     let mut d = Desk::new();
     d.click(BUTTON);

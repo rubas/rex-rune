@@ -319,16 +319,18 @@ fn enter_opens_an_empty_agent_without_waiting_for_unrelated_servers() {
 
 #[test]
 fn pasting_in_project_search_and_task_waits_for_enter() {
-    for shift in [false, true] {
+    for (key, shift) in [('v', false), ('v', true), ('j', true)] {
         let (ws, rx) = projects();
         let mut rt = runtime_at(ws, (800., 600.));
         ready(&mut rt, &rx);
+        let own = json!([{"keys": "ctrl+shift+j", "action": "pane.paste"}]);
+        crate::app::tests::bindings_integration_tests::overrides(&mut rt.state, own);
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
         let paste = |rt: &mut Runtime<Workspace>, value| {
             clipboard.set_text(value);
             rt.key(KeyEvent {
-                key: Key::Command('v'),
+                key: Key::Command(key),
                 mods: Mods {
                     cmd: true,
                     shift,

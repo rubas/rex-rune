@@ -219,6 +219,30 @@ fn another_picture_closes_the_comment_and_a_shortcut_of_his_own_records() {
 }
 
 #[test]
+fn a_paste_shortcut_of_his_own_goes_to_the_comment() {
+    let (mut rt, _host) = asked();
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("yes");
+    rt.use_clipboard(&clipboard);
+    let keys = serde_json::json!([{"keys":"ctrl+shift+y","action":"pane.paste"}]);
+    super::bindings_integration_tests::overrides(&mut rt.state, keys);
+    point(&mut rt);
+    for (paste, text) in [('y', "yes"), ('v', "yesyes")] {
+        rt.key(KeyEvent {
+            key: Key::Command(paste),
+            mods: Mods {
+                ctrl: true,
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        settle(&mut rt);
+        assert_eq!(rt.state.page.comment.text, text);
+    }
+    assert!(rt.state.question_card.card().unwrap().reply.text.is_empty());
+}
+
+#[test]
 fn a_recording_ends_with_its_comment_and_stays_there() {
     let (mut rt, _host) = asked();
     point(&mut rt);

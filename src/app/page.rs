@@ -909,26 +909,15 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.stop_comment(tx);
             return true;
         }
-        // As in a terminal. The field takes both without Shift itself.
-        if ev.mods.ctrl && ev.mods.shift && tx.focus_within(COMMENT) {
-            match ev.key {
-                Key::Command('c') => {
-                    let selected = s.page.comment.selected();
-                    if !selected.is_empty() {
-                        tx.copy(selected);
-                    }
-                    input::consume_key(s, ev, tx);
-                    return true;
-                }
-                Key::Command('v') => {
-                    input::consume_key(s, ev, tx);
-                    tx.read_clipboard(|s: &mut Workspace, content, _| {
-                        s.page.comment.paste(content.text());
-                    });
-                    return true;
-                }
-                _ => {}
+        // As in a terminal. The field takes it without Shift itself.
+        let copies = ev.key == Key::Command('c') && ev.mods.ctrl && ev.mods.shift;
+        if copies && tx.focus_within(COMMENT) {
+            let selected = s.page.comment.selected();
+            if !selected.is_empty() {
+                tx.copy(selected);
             }
+            input::consume_key(s, ev, tx);
+            return true;
         }
         // Copy and paste are the field's, and never the pane's behind it. Until the field has
         // the keyboard, no digit may answer.

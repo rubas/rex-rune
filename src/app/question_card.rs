@@ -312,17 +312,6 @@ impl Workspace {
         self.press_answer(Press::Reply, tx);
     }
 
-    fn paste_into_reply(&mut self, tx: &mut Tx) {
-        let place = self.question_card.place().cloned();
-        tx.read_clipboard(move |s: &mut Self, content, _| {
-            let flow = &mut s.question_card.flow;
-            let here = flow.card().map(|card| &card.asked.place) == place.as_ref();
-            if here && flow.status() != Some(flow::Status::Sending) {
-                flow.reply_mut().paste(content.text());
-            }
-        });
-    }
-
     /// Sends it and goes on to the next pane without waiting for the program.
     fn send_answer(&mut self, send: Option<Send>, by: &'static str, tx: &mut Tx) {
         if let Some(send) = send {
@@ -655,12 +644,6 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 return true;
             }
-        }
-        // As in a terminal. The field takes Ctrl V itself.
-        Key::Command('v') if ev.mods.ctrl && ev.mods.shift && tx.focus_within(FIELD) => {
-            super::input::consume_key(s, ev, tx);
-            s.paste_into_reply(tx);
-            return true;
         }
         Key::Tab => {
             super::input::consume_key(s, ev, tx);

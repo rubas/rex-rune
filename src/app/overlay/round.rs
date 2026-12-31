@@ -167,10 +167,11 @@ impl Workspace {
         self.round().is_some_and(|round| round.typing)
     }
 
-    /// Whether what he types now is for the terminal in front, as it always is without Answer Stack.
-    pub(in crate::app) fn answer_stack_lets_type(&self) -> bool {
+    /// Whether what he types now is for the terminal in front or the field that has the keyboard,
+    /// as it always is without Answer Stack.
+    pub(in crate::app) fn answer_stack_lets_type(&self, text_focused: bool) -> bool {
         let round = self.round();
-        round.is_none_or(|round| round.typing && Instant::now() >= round.ready)
+        round.is_none_or(|round| (text_focused || round.typing) && Instant::now() >= round.ready)
     }
 
     /// The front pane just came, and takes no keys yet.

@@ -47,9 +47,6 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if input::pastes(ev, tx) {
-        return true;
-    }
     if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.alt {
         if !tx.key_repeat() {
             s.send_task(tx);

@@ -9,7 +9,7 @@ use rex_rune::{
 use rune::{PhysicalInput, PhysicalKeyCode as Code};
 use serde_json::{Value, json};
 
-fn overrides(ws: &mut Workspace, value: Value) {
+pub(super) fn overrides(ws: &mut Workspace, value: Value) {
     ws.settings.shortcut_file.overrides = Overrides::parse(&value);
     ws.local_keymap = actions::resolve(&ws.settings.shortcut_file.overrides);
     ws.keymap_generation += 1;
@@ -275,6 +275,144 @@ fn multi_key_paste_override_stays_in_the_focused_find_field() {
             .try_iter()
             .any(|c| matches!(c, HostCommand::Upload { .. }))
     );
+}
+
+/// The field that has the keyboard takes the paste, whichever way it was asked for. The program
+/// behind it gets neither the text nor a copied picture.
+#[test]
+fn paste_shortcuts_stay_in_every_field_over_a_terminal() {
+    type Open = fn(&mut Runtime<Workspace>);
+    type Read = fn(&Workspace) -> &str;
+    let typed: Read = |s| &s.panel.as_ref().unwrap().inputs[0].text;
+    let fields: [(&str, Open, Read); 7] = [
+        (
+            "the find bar",
+            |rt| rt.update(|s, _| s.open_search()),
+            |s| &s.active_terminal().unwrap().search.as_ref().unwrap().text,
+        ),
+        (
+            "Filter sessions",
+            |rt| {
+                rt.update(|s, _| {
+                    s.sidebar.set_open(true);
+                    s.set_sidebar_mode(rex_rune::settings::interface::SidebarMode::Focus);
+                });
+                rt.frame(1.);
+                click(rt, "focus-rail-filter");
+            },
+            |s| &s.focus_rail_filter.text,
+        ),
+        (
+            "Find a terminal",
+            |rt| rt.update(|s, _| s.find_terminals()),
+            typed,
+        ),
+        ("Commands", |rt| rt.update(|s, _| s.picker(false)), typed),
+        (
+            "Rename session",
+            |rt| {
+                rt.update(|s, _| {
+                    s.picker(true);
+                    s.start_rename(0, "s".into());
+                });
+            },
+            |s| {
+                let panel = s.panel.as_ref().unwrap();
+                &panel.rename.as_ref().unwrap().1.text
+            },
+        ),
+        (
+            "Rename tab",
+            |rt| {
+                let rename = Intent::RenameWindow("single".into());
+                rt.update(|s, tx| s.perform(rename, tx));
+            },
+            typed,
+        ),
+        (
+            "Search Settings",
+            |rt| {
+                rt.update(|s, tx| s.perform(Intent::Settings, tx));
+                rt.frame(1.);
+                click(rt, "settings-search");
+            },
+            |s| &s.settings_nav.search.text,
+        ),
+    ];
+    let ways: &[(&str, Open)] = &[
+        ("Ctrl+Shift+V", |rt| ctrl_shift(rt, 'v')),
+        ("a shortcut of his own", |rt| ctrl_shift(rt, 'j')),
+        ("two keys of his own", |rt| {
+            ctrl_shift(rt, 'y');
+            ctrl_shift(rt, 'y');
+        }),
+        // As Cmd+V is on a Mac. The field pastes by itself, and the shortcut must not do it again.
+        ("the field's own key, also a shortcut", |rt| {
+            rt.key(KeyEvent {
+                key: Key::Command('v'),
+                mods: Mods {
+                    cmd: true,
+                    ..Mods::default()
+                },
+            });
+            for _ in 0..3 {
+                rt.frame(1. / 60.);
+            }
+        }),
+        #[cfg(not(target_os = "macos"))]
+        ("Shift+Insert", |rt| {
+            rt.key(KeyEvent {
+                key: Key::Insert,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            });
+            for _ in 0..3 {
+                rt.frame(1. / 60.);
+            }
+        }),
+    ];
+    for (name, open, read) in fields {
+        let (mut ws, host) = tabbed_workspace("single");
+        let (sender, sent) = flume::unbounded();
+        super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"$ ");
+        let mut rt = runtime(ws);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        open(&mut rt);
+        // Settings reads his shortcuts again as it opens.
+        overrides(
+            &mut rt.state,
+            json!([
+                {"keys":"ctrl+shift+j","action":"pane.paste"},
+                {"keys":"ctrl+shift+y>ctrl+shift+y","action":"pane.paste"},
+                {"keys":"ctrl+v","action":"pane.paste"}
+            ]),
+        );
+        for _ in 0..3 {
+            rt.frame(1. / 60.);
+        }
+        host.try_iter().for_each(drop);
+        for (at, (way, paste)) in ways.iter().enumerate() {
+            let text = format!("rm {at};");
+            clipboard.set_text(text.as_str());
+            paste(&mut rt);
+            let field = read(&rt.state);
+            assert!(field.ends_with(&text), "{name}, {way}: {field:?}");
+            assert_eq!(field.matches(&text).count(), 1, "{name}, {way}: once");
+
+            let image = rune::ClipboardImage::from_rgba(1, 1, &[255; 4]).unwrap();
+            clipboard.set_content(rune::ClipboardContent::new("").with_image(image));
+            paste(&mut rt);
+            assert!(read(&rt.state).ends_with(&text), "{name}, {way}: a picture");
+            let uploads = |c: HostCommand| matches!(c, HostCommand::Upload { .. });
+            assert!(!host.try_iter().any(uploads), "{name}, {way}");
+            assert!(pty_input(&sent).is_empty(), "{name}, {way}: the program");
+        }
+        assert!(rt.state.last_terminal_input.is_none(), "{name}");
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
 }
 
 #[test]

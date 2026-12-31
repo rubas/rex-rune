@@ -16,13 +16,13 @@ pub(super) struct Offered {
 }
 
 impl Offered {
-    pub(super) fn of(s: &Workspace) -> Self {
+    pub(super) fn of(s: &Workspace, text_focused: bool) -> Self {
         Self {
             listing: s.lists_by_state(),
             multi_server: s.multi_server_enabled(),
             in_workspace: s.slots.in_workspace(),
             answer_stack: s.panel.is_none() && s.is_answer_stack_open(),
-            pastes: s.answer_stack_lets_type(),
+            pastes: s.answer_stack_lets_type(text_focused),
             voice_note: s.chooses_project() || s.records() || s.voice.recording(),
             voice_task: s.panel.is_none() || s.composes_task(),
             composes: s.composes_task(),
@@ -62,7 +62,7 @@ impl Offered {
             {
                 return false;
             }
-            // The reply takes its own paste, and one that comes too early is no pane's.
+            // One that comes too early is neither the reply's nor a pane's.
             "pane.paste" if !self.pastes => return false,
             _ => {}
         }

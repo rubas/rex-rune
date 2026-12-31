@@ -824,6 +824,29 @@ fn the_primary_selection_is_set_by_selecting_and_pasted_by_a_middle_click() {
 }
 
 #[test]
+fn a_middle_click_on_the_find_bar_reaches_no_program_behind_it() {
+    let mut pane = Pane::new(b"alpha beta gamma", |ws| {
+        ws.settings.terminal.primary_selection = true;
+    });
+    pane.rt.update(|s, _| s.open_search());
+    settle(&mut pane.rt);
+    let [x, y, w, h] = rect(&pane.rt, "search:block:a");
+    // From the icon before the field to the button behind it.
+    for at in [1., w * 0.05, w * 0.4, w * 0.75, w - 10., w - 1.] {
+        pane.rt
+            .button_down(x + at, y + h / 2., rune::PointerButton::Middle);
+        pane.rt.frame(1. / 60.);
+        pane.rt
+            .button_up(x + at, y + h / 2., rune::PointerButton::Middle);
+        pane.rt.frame(1. / 60.);
+        let sent = other_commands(&pane.sent);
+        assert!(!sent.iter().any(|c| c.contains("paste")), "{at}: {sent:?}");
+        assert!(focused(&pane.rt).is_some_and(|p| p.contains("search-field:block:a")));
+    }
+    std::fs::remove_file(&pane.rt.state.settings_path).ok();
+}
+
+#[test]
 fn a_middle_click_goes_to_a_program_that_tracks_the_mouse_and_nowhere_when_off() {
     // Tracking (mode 1000): the program gets the button, as before, and nothing is pasted.
     let mut pane = Pane::new(b"\x1b[?1000hmenu", |ws| {
