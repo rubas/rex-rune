@@ -536,7 +536,7 @@ struct WorkspaceTests {
         let host = server(), photo = Data([0xff, 0xd8, 0xff]), draft = workspace.composer
         workspace.handle(.inventory(online: true, tasks: [], projects: 1, api: 4), from: host)
         draft.plan = TaskPlan(host: host.id, project: "team/Studio", task: "Look")
-        draft.listings[host.id] = .ready(Catalog(projects: ["team/Studio"], agents: [.codex], codexEffort: true, voice: [.codex]))
+        draft.listings[host.id] = .ready(Catalog(projects: ["team/Studio"], agents: [.claude], codexEffort: true, voice: [.claude]))
         draft.attached = Attachments(photos: [.init(data: photo, image: UIImage())])
         workspace.startTask()
         while !workspace.isUploading { await Task.yield() }

@@ -39,10 +39,11 @@ impl Workspace {
                 self.settings.hosts[index].label
             ));
         }
-        let model = b.model(self, b.agent(self));
-        let ear = Ear::of(b.agent(self).program(), model.map_or("", |m| &m.id));
+        let agent = b.agent(self);
+        let model = b.model(self, agent);
+        let ear = Ear::of(agent.program(), model.map_or("", |m| &m.id));
         self.told(ear, spoken::LISTEN).ok_or_else(|| {
-            let name = model.map_or(choices::agent_name(b.agent(self)), |m| &m.name);
+            let name = model.map_or(choices::agent_name(agent), |m| &m.name);
             format!("{name} can’t listen to voice notes. Choose another model.")
         })
     }

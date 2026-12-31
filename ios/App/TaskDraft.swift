@@ -172,7 +172,10 @@ final class TaskDraft {
         guard !isBusy else { return }
         let empty = plan.task.isEmpty && attached.isEmpty && !plan.unconfirmed
         // What he chose counted for the last task only.
-        if empty { (plan.harness, plan.effort) = (TaskPlan().harness, TaskPlan().effort) }
+        if empty {
+            let preset = TaskPlan()
+            (plan.harness, plan.effort) = (preset.harness, preset.effort)
+        }
         if empty, let item, let server = item.server {
             plan.host = server
             plan.project = item.repository
