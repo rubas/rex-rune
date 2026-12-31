@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
@@ -52,6 +53,9 @@ struct FilePage: View {
             missing = false
             var configuration = WebPage.Configuration()
             configuration.websiteDataStore = .nonPersistent()
+            // WebKit looks up and connects to a host that the page names, even if it may not go there.
+            configuration.websiteDataStore.proxyConfigurations =
+                [ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: 9))]
             configuration.urlSchemeHandlers[URLScheme("rex-file")!] = Files(workspace: workspace, file: file) {
                 missing = true
             }
@@ -66,18 +70,22 @@ struct FilePage: View {
     }
 
     /// A page stays in its folder. A tap on a web link opens it in Safari.
-    private struct Links: WebPage.NavigationDeciding {
+    struct Links: WebPage.NavigationDeciding {
+        var open: (URL) async -> Void = { await UIApplication.shared.open($0) }
+
         func decidePolicy(for action: WebPage.NavigationAction,
                           preferences: inout WebPage.NavigationPreferences) async -> WKNavigationActionPolicy {
             guard let url = action.request.url, url.scheme != "rex-file", url.scheme != "about" else { return .allow }
-            if action.navigationType == .linkActivated, ["https", "http", "mailto"].contains(url.scheme) {
-                await UIApplication.shared.open(url)
+            // A script can click a link too, but it presses no button.
+            if action.navigationType == .linkActivated, action.buttonNumber == .primary,
+               ["https", "http", "mailto"].contains(url.scheme) {
+                await open(url)
             }
             return .cancel
         }
     }
 
-    private struct Files: URLSchemeHandler {
+    struct Files: URLSchemeHandler {
         let workspace: Workspace
         let file: RemoteFile
         let missed: () -> Void
@@ -89,7 +97,8 @@ struct FilePage: View {
                     let path = url.path(percentEncoded: false)
                     let folder = file.path.prefix(through: file.path.lastIndex(of: "/") ?? file.path.startIndex)
                     let own = path == file.path
-                    guard path.hasPrefix(folder), !path.contains("/../"),
+                    // No hidden file, such as .env, and no way out of the folder, which may be hidden itself.
+                    guard path.hasPrefix(folder), own || !path.dropFirst(folder.count - 1).contains("/."),
                           let bytes = await workspace.read(path, in: own ? nil : String(folder), of: file.item) else {
                         if own { missed() }
                         return reply.finish(throwing: URLError(.fileDoesNotExist))
@@ -106,6 +115,8 @@ struct FilePage: View {
                                        + "connect-src 'none'; form-action 'none'; "
                                        + "sandbox allow-scripts allow-forms allow-modals allow-popups"
                                        + (own ? " allow-same-origin" : ""),
+                                   // Only a file that is a script by its name runs as one.
+                                   "X-Content-Type-Options": "nosniff",
                                    "Access-Control-Allow-Origin": "*"]
                     guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                                          headerFields: headers) else { return reply.finish() }
