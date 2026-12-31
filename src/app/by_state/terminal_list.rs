@@ -1240,18 +1240,14 @@ impl Workspace {
     }
 
     /// Where the screen goes when `at` leaves its place in the list: the row below it, else
-    /// the row above. A tab with nothing else leaves that to the whole list.
+    /// the row above, else, when the tab doesn't list it, the first one.
     pub(super) fn row_after(&self, at: &Row) -> Option<Row> {
-        let now = Instant::now();
-        let beside = |rows: Vec<Row>| match rows.iter().position(|r| r == at) {
-            Some(i) => rows
-                .get(i + 1)
-                .or_else(|| rows.get(i.checked_sub(1)?))
-                .cloned(),
-            // The tab doesn't list it.
-            None => rows.first().cloned(),
-        };
-        beside(self.shown_rows(now)).or_else(|| beside(self.every_row(now)))
+        let rows = self.rows_to_go();
+        match rows.iter().position(|r| r == at) {
+            Some(i) => rows.get(i + 1).or_else(|| rows.get(i.checked_sub(1)?)),
+            None => rows.first(),
+        }
+        .cloned()
     }
 
     /// Whether nothing in a family goes on by itself, by the section of its root. A muted tab
@@ -1428,11 +1424,6 @@ impl Workspace {
         self.rows_in(self.shown_sections(now), now)
     }
 
-    /// The rows of all sections, whichever tab the list shows.
-    fn every_row(&self, now: Instant) -> Vec<Row> {
-        self.rows_in(self.sidebar_sections(now), now)
-    }
-
     fn rows_in(&self, sections: Vec<(Group, Vec<Listed>)>, now: Instant) -> Vec<Row> {
         self.arrange(sections, now)
             .iter()
@@ -1533,18 +1524,24 @@ impl Workspace {
     }
 
     /// The list's rows in By state; none otherwise. Under Activity they stay known for the
-    /// list's return. While its tab is empty, a close goes on along the whole list.
+    /// list's return.
     fn listed_rows(&self) -> Vec<Row> {
-        if !self.by_state() {
-            return Vec::new();
+        if self.by_state() {
+            self.rows_to_go()
+        } else {
+            Vec::new()
         }
+    }
+
+    /// The rows that a close passes the screen on along: those of the tab, or the whole list
+    /// when the tab has no other to go to.
+    fn rows_to_go(&self) -> Vec<Row> {
         let now = Instant::now();
         let shown = self.shown_rows(now);
-        if shown.is_empty() {
-            self.every_row(now)
-        } else {
-            shown
+        if shown.len() > 1 {
+            return shown;
         }
+        self.rows_in(self.sidebar_sections(now), now)
     }
 
     /// After a host's update. In the list by state, when the person's terminal has closed, by

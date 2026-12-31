@@ -118,11 +118,12 @@ fn each_tab_lists_its_own_and_needs_you_has_the_pinned_ones_too() {
 
     // One tab is selected, also for a screen reader.
     let tree = rt.accessibility_tree();
+    let names = names(&rt);
     let tabs: Vec<_> = (tree.nodes.iter())
         .map(|(_, n)| n)
         .filter(|n| {
             n.label()
-                .is_some_and(|l| names(&rt).iter().any(|name| name == l))
+                .is_some_and(|l| names.iter().any(|name| name == l))
         })
         .map(|n| n.is_selected() == Some(true))
         .collect();
@@ -160,6 +161,33 @@ fn the_number_keys_and_a_close_go_by_the_rows_of_the_tab() {
     let s = &rt.state;
     assert_eq!(listed(s.shown_rows(Instant::now())), [10]);
     assert_eq!(after(s, 10), [2]);
+}
+
+#[test]
+fn closing_the_only_task_of_a_tab_goes_to_its_neighbour_in_the_whole_list() {
+    let (mut ws, _rx) = morning();
+    let mut tx = rune::Tx::default();
+    ws.show_list_tab(ListTab::Ready, &mut tx);
+    let model = &mut ws.hosts[0].model;
+    close_window(model, "busy", &busy(9));
+    model.views.get_mut("busy").unwrap().active_window_id = None;
+    let row = Row {
+        host: ws.hosts[0].id,
+        session: "busy".into(),
+        window: busy(8),
+    };
+    assert_eq!(listed(ws.shown_rows(Instant::now())), [8]);
+    ws.aim_screen(Some(row));
+    let model = &mut ws.hosts[0].model;
+    close_window(model, "busy", &busy(8));
+    model.views.get_mut("busy").unwrap().active_window_id = None;
+    ws.follow_screen(&mut tx);
+    let visit = &ws.navigation.pending.as_ref().unwrap().visit;
+    assert_eq!(
+        visit.window,
+        Some(busy(1)),
+        "the last that waits, not the first pin"
+    );
 }
 
 #[test]
@@ -279,12 +307,10 @@ fn list_tabs_draw() {
         (ListTab::Ready, "laptop-ready"),
         (ListTab::All, "laptop-all"),
     ] {
-        if rt.state.list_tab().is_some() {
-            open(&mut rt, tab);
-            rt.pointer_move(900., 500.);
-            settle(&mut rt);
-            camera.snap(&mut rt, name);
-        }
+        open(&mut rt, tab);
+        rt.pointer_move(900., 500.);
+        settle(&mut rt);
+        camera.snap(&mut rt, name);
     }
     let (mut rt, _rx) = draw((2560., 1440.), 360.);
     camera.snap(&mut rt, "tall");
