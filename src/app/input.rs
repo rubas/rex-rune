@@ -240,7 +240,11 @@ fn dispatch_over(
                     // A paste shortcut the text editor passed on belongs to the focused field.
                     if spec.name == "pane.paste" && text_focused {
                         s.bindings.consumed.insert(identity, consumed);
-                        tx.request_paste();
+                        if s.composes_task() {
+                            s.paste_into_task(tx);
+                        } else {
+                            tx.request_paste();
+                        }
                         return true;
                     }
                     if spec.blocked_in_copy_mode() && (s.in_copy_mode() || switching(s)) {

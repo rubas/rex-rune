@@ -52,6 +52,7 @@ fn a_close_right_after_activity_goes_to_the_next_row_of_the_list_by_state() {
     let mut tx = rune::Tx::default();
     ws.follow_screen(&mut tx);
     ws.toggle_sidebar_activity(&mut tx);
+    ws.terminal_list.tab = crate::app::list_tabs::ListTab::All;
     let rows = ws.shown_rows(Instant::now());
     let place = rows.iter().position(|r| r.window == "front").unwrap();
     let next = rows.get(place + 1).unwrap_or(&rows[place - 1]).clone();

@@ -1,6 +1,7 @@
 //! By state. Compact tasks keep their title and project. A subthread belongs to its parent.
 use super::{
     activity_list::{Presentation, elapsed},
+    list_tabs::ListTab,
     matching,
     navigation::Visit,
     notify::NoteTarget,
@@ -31,8 +32,8 @@ const TITLE: f32 = 20.;
 const DETAIL: f32 = 2. * 15.;
 /// A row in an open section, with its title and two lines of context.
 pub const OPEN_ROW: f32 = 2. * PAD + TITLE + DETAIL;
-const EDGE: f32 = 12.;
-const RADIUS: f32 = 6.;
+pub(super) const EDGE: f32 = 12.;
+pub(super) const RADIUS: f32 = 6.;
 const JUMPS: usize = 9;
 /// Find a terminal starts with this many of the terminals last on screen. The numbers after
 /// them go to the first rows of the sections.
@@ -54,6 +55,8 @@ pub struct List {
     pub last_sessions: HashMap<String, String>,
     /// When the next terminal that stopped running leaves the list's Running section.
     pub running_hold_ends: Option<Instant>,
+    /// The tab that the list shows in a short window.
+    pub tab: ListTab,
     /// Both sidebars share the person's choice to show or fold Snoozed.
     pub snoozed_open: bool,
     /// The person's terminal while the sidebar lists terminals by state.
@@ -80,6 +83,7 @@ impl Default for List {
         Self {
             last_sessions: HashMap::new(),
             running_hold_ends: None,
+            tab: ListTab::default(),
             snoozed_open: true,
             screen_terminal: None,
             still: None,
@@ -291,7 +295,7 @@ pub enum Group {
 }
 
 impl Group {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Pinned => "Pinned",
             Self::Activity(section) => section.label(),
@@ -388,8 +392,13 @@ fn missing_pins(s: &Workspace) -> Vec<El> {
 }
 
 pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn> {
-    let mut listed = s.sidebar_sections(now);
-    let mut missing = missing_pins(s);
+    let mut listed = s.shown_sections(now);
+    let only = s.list_tab().and_then(ListTab::group);
+    let mut missing = if only.is_none_or(|group| group == Group::Pinned) {
+        missing_pins(s)
+    } else {
+        Vec::new()
+    };
     if !missing.is_empty() && listed.first().is_none_or(|(g, _)| *g != Group::Pinned) {
         listed.insert(0, (Group::Pinned, Vec::new()));
     }
@@ -425,10 +434,11 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
                 then[i].1 = if open { ROW } else { a.unfolded };
                 Ends::of(&then, room).foot_from <= i
             };
-            let mut body = col()
-                .key(section_key(a.section))
-                .instant_changes()
-                .child(group_header(a.section, open, a.count, stays));
+            let mut body = col().key(section_key(a.section)).instant_changes();
+            // The tab says it.
+            if only.is_none() {
+                body = body.child(group_header(a.section, open, a.count, stays));
+            }
             let mut current = None;
             for (i, entry) in a.entries.iter().enumerate() {
                 let listed = &a.rows[entry.index];
@@ -1225,13 +1235,14 @@ impl Workspace {
     }
 
     /// Where the screen goes when `at` leaves its place in the list: the row below it, else
-    /// the row above.
+    /// the row above, else, when the tab doesn't list it, the first one.
     pub(super) fn row_after(&self, at: &Row) -> Option<Row> {
-        let rows = self.shown_rows(Instant::now());
-        let i = rows.iter().position(|r| r == at)?;
-        rows.get(i + 1)
-            .or_else(|| rows.get(i.checked_sub(1)?))
-            .cloned()
+        let rows = self.rows_beside(at);
+        match rows.iter().position(|r| r == at) {
+            Some(i) => rows.get(i + 1).or_else(|| rows.get(i.checked_sub(1)?)),
+            None => rows.first(),
+        }
+        .cloned()
     }
 
     /// Whether nothing in a family goes on by itself, by the section of its root. A muted tab
@@ -1252,19 +1263,45 @@ impl Workspace {
     /// status on each terminal for attention, snooze and search. Snooze wins
     /// until the family wakes. Host indices disambiguate identical window ids.
     pub(super) fn sidebar_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
-        let sections = self.sorted_sections(now);
-        match self.held(now) {
+        self.sections(now, false)
+    }
+
+    /// The sections, with the pinned tabs among the others if `together`.
+    pub(super) fn sections(&self, now: Instant, together: bool) -> Vec<(Group, Vec<Listed>)> {
+        let sections = if together {
+            self.activity_sections(now)
+        } else {
+            self.sorted_sections(now)
+        };
+        match self.held(now).filter(|still| still.together == together) {
             Some(still) => still.place(self, sections),
             None => sections,
         }
     }
 
-    fn sorted_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
-        let mut sections: Vec<_> = self
-            .terminals_by_state(now)
+    /// Whether the list shows pinned tabs by their state, as its tab Needs you does.
+    pub(super) fn lists_pins_together(&self) -> bool {
+        self.list_tab() == Some(ListTab::NeedsYou)
+    }
+
+    /// The sections that the list shows: all of them, or the one of its tab.
+    fn shown_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
+        let mut sections = self.sections(now, self.lists_pins_together());
+        if let Some(only) = self.list_tab().and_then(ListTab::group) {
+            sections.retain(|(group, _)| *group == only);
+        }
+        sections
+    }
+
+    fn activity_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
+        self.terminals_by_state(now)
             .into_iter()
             .map(|(section, rows)| (Group::Activity(section), rows))
-            .collect();
+            .collect()
+    }
+
+    fn sorted_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
+        let mut sections = self.activity_sections(now);
         if !self.by_state() || self.settings.pinned_tabs.is_empty() {
             return sections;
         }
@@ -1379,7 +1416,11 @@ impl Workspace {
 
     /// The list's rows in the order it shows them; folded helpers are not among them.
     pub(super) fn shown_rows(&self, now: Instant) -> Vec<Row> {
-        self.arrange(self.sidebar_sections(now), now)
+        self.rows_in(self.shown_sections(now), now)
+    }
+
+    fn rows_in(&self, sections: Vec<(Group, Vec<Listed>)>, now: Instant) -> Vec<Row> {
+        self.arrange(sections, now)
             .iter()
             .flat_map(|a| self.rows_of(a))
             .collect()
@@ -1388,7 +1429,7 @@ impl Workspace {
     /// Compact rows keep their numbers. A selection left in an otherwise
     /// hidden section takes no number.
     pub(super) fn numbered_rows(&self, now: Instant) -> Vec<Row> {
-        self.arrange(self.sidebar_sections(now), now)
+        self.arrange(self.shown_sections(now), now)
             .iter()
             .filter(|a| compactable(a.section) || unfolded(self, a.section))
             .flat_map(|a| self.rows_of(a))
@@ -1457,8 +1498,8 @@ impl Workspace {
     /// on from there.
     pub(super) fn aim_screen(&mut self, at: Option<Row>) {
         self.terminal_list.screen_terminal = at.map(|at| ScreenTerminal {
+            rows: self.listed_rows(&at),
             at,
-            rows: self.listed_rows(),
         });
     }
 
@@ -1471,20 +1512,31 @@ impl Workspace {
 
     /// A close passes the screen on along the list's rows as they stand now.
     pub(super) fn keep_rows(&mut self) {
-        let rows = self.listed_rows();
-        if let Some(screen) = &mut self.terminal_list.screen_terminal {
-            screen.rows = rows;
+        if let Some(mut screen) = self.terminal_list.screen_terminal.take() {
+            screen.rows = self.listed_rows(&screen.at);
+            self.terminal_list.screen_terminal = Some(screen);
         }
     }
 
-    /// The list's rows in By state; none otherwise. Under Activity they stay known for the
+    /// The rows beside `at` in By state; none otherwise. Under Activity they stay known for the
     /// list's return.
-    fn listed_rows(&self) -> Vec<Row> {
+    fn listed_rows(&self, at: &Row) -> Vec<Row> {
         if self.by_state() {
-            self.shown_rows(Instant::now())
+            self.rows_beside(at)
         } else {
             Vec::new()
         }
+    }
+
+    /// The rows that a close of `at` passes the screen on along: those of the tab, or the whole
+    /// list when the tab has no other.
+    fn rows_beside(&self, at: &Row) -> Vec<Row> {
+        let now = Instant::now();
+        let shown = self.shown_rows(now);
+        if shown.iter().any(|row| row != at) {
+            return shown;
+        }
+        self.rows_in(self.sidebar_sections(now), now)
     }
 
     /// After a host's update. In the list by state, when the person's terminal has closed, by
@@ -1493,7 +1545,6 @@ impl Workspace {
     /// empty session it leaves. Sessions stay as they are: this closes nothing. Top, Sidebar and
     /// Activity only keep track, so switching to By state starts from the terminal on screen.
     pub(super) fn follow_screen(&mut self, tx: &mut Tx) {
-        let rows = self.listed_rows();
         // A navigation under way aimed the screen at its terminal.
         let aim = match &self.navigation.pending {
             Some(p) => Row::aimed(&p.visit),
@@ -1505,7 +1556,7 @@ impl Workspace {
         {
             let next = self
                 .row_closed(&last.at)
-                .then(|| last.next(&rows))
+                .then(|| last.next(&self.listed_rows(&last.at)))
                 .flatten();
             match next {
                 Some(next) if aim.as_ref() != Some(&next) => {
@@ -1532,10 +1583,14 @@ impl Workspace {
         }
         // A terminal that closed on the way there leaves the list before its host refuses the
         // navigation: the rows that last held it still say what is next to it.
-        let rows = match self.terminal_list.screen_terminal.take() {
-            Some(last) if aim.as_ref() == Some(&last.at) && !rows.contains(&last.at) => last.rows,
-            _ => rows,
-        };
-        self.terminal_list.screen_terminal = aim.map(|at| ScreenTerminal { at, rows });
+        let last = self.terminal_list.screen_terminal.take();
+        self.terminal_list.screen_terminal = aim.map(|at| {
+            let rows = self.listed_rows(&at);
+            let rows = match last {
+                Some(last) if last.at == at && !rows.contains(&at) => last.rows,
+                _ => rows,
+            };
+            ScreenTerminal { at, rows }
+        });
     }
 }

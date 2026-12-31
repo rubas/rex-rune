@@ -4,9 +4,6 @@ use super::*;
 use rex_rune::connection::projects::{Agent, Catalog, Choices, Effort, Model, Pick};
 use rune::{Key, KeyEvent};
 
-/// In the order of the menu. The first one that a server has is the preset.
-const AGENTS: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::Agy];
-
 /// What differs from the preset. It counts for one task.
 #[derive(Clone, Default)]
 pub(super) struct Choice {
@@ -45,7 +42,7 @@ fn named(catalog: &Catalog, agent: Agent) -> Option<&Choices> {
 
 /// The agents of a server that names their models.
 pub(super) fn agents(catalog: &Catalog) -> impl Iterator<Item = Agent> {
-    AGENTS
+    Agent::ALL
         .into_iter()
         .filter(|agent| named(catalog, *agent).is_some())
 }

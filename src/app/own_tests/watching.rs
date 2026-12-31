@@ -508,7 +508,7 @@ enum Doing {
     Done(&'static str, bool),
 }
 
-fn busy_morning() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
+pub(super) fn busy_morning() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     use Doing::*;
     let agents: [(&str, u64, Option<usize>, Doing); 24] = [
         (

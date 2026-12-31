@@ -9,9 +9,7 @@ use super::{
 };
 use rex_rune::connection::{
     HostCommand, HostModel,
-    projects::{
-        self, Agent, Catalog, Choices, Effort, Model, Opened, Pick, Reply, Request, Target,
-    },
+    projects::{self, Agent, Catalog, Effort, Model, Opened, Pick, Reply, Request, Target},
 };
 use rex_rune::settings::project_history::{Choice, Draft, History};
 use rex_rune::usage_log::millis;
@@ -80,8 +78,9 @@ pub struct Pending {
     step: Step,
 }
 
-/// What a start says beside its project, agent and task.
+/// What a start says beside its project and task.
 struct Options {
+    agent: Agent,
     origin: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -96,7 +95,7 @@ enum Step {
 }
 
 pub enum Launch {
-    Starting(Pending),
+    Starting(Box<Pending>),
     Opening {
         visit: Visit,
         epoch: u64,
@@ -112,7 +111,8 @@ pub struct Browser {
     default_host: Option<HostId>,
     host: Option<HostId>,
     this_server_only: bool,
-    agent: Agent,
+    /// What he chose for this one task.
+    chosen: Option<(Agent, Pick)>,
     menu: Option<Menu>,
     /// The highlighted row while a model is searched for.
     cursor: usize,
@@ -176,11 +176,20 @@ impl Browser {
             .map(Arc::as_ref)
     }
 
-    /// What this project last used with an agent.
-    fn pick(&self, s: &Workspace, agent: Agent) -> Pick {
-        self.editing
+    fn agent(&self, s: &Workspace) -> Agent {
+        let preset = |c: &Catalog| Agent::ALL.into_iter().find(|a| c.agents.contains(a));
+        self.chosen
             .as_ref()
-            .map(|target| s.project_history.pick(target, agent))
+            .map(|(agent, _)| *agent)
+            .or_else(|| preset(self.catalog(s)?))
+            .unwrap_or(Agent::ALL[0])
+    }
+
+    fn pick(&self, agent: Agent) -> Pick {
+        self.chosen
+            .as_ref()
+            .filter(|(chosen, _)| *chosen == agent)
+            .map(|(_, pick)| pick.clone())
             .unwrap_or_default()
     }
 
@@ -190,11 +199,11 @@ impl Browser {
         catalog
             .choices(agent)
             .filter(|c| c.names_models())
-            .and_then(|_| catalog.model(agent, &self.pick(s, agent)))
+            .and_then(|_| catalog.model(agent, &self.pick(agent)))
     }
 
     fn effort<'a>(&self, s: &'a Workspace, agent: Agent) -> Option<&'a Effort> {
-        self.catalog(s)?.effort(agent, &self.pick(s, agent))
+        self.catalog(s)?.effort(agent, &self.pick(agent))
     }
 
     /// The button, Return and the shortcut all check the same destination.
@@ -234,7 +243,7 @@ impl Browser {
                 Target::NoProject => format!("{label} requires a project. Choose another server."),
             });
         }
-        if !catalog.agents.contains(&self.agent) {
+        if !catalog.agents.contains(&self.agent(s)) {
             return Err(if catalog.agents.is_empty() {
                 format!("No agents installed on {label}.")
             } else {
@@ -471,7 +480,7 @@ impl Workspace {
             default_host,
             host: default_host,
             this_server_only: requested.is_some(),
-            agent: Agent::Codex,
+            chosen: None,
             menu: None,
             cursor: 0,
             fetched: None,
@@ -523,7 +532,7 @@ impl Workspace {
         // Dismissing the chooser gives up navigation, so another chooser
         // can open while the server finishes the previous request.
         if let Some(Launch::Starting(pending)) = self.project_launch.take() {
-            self.background_projects.push(pending);
+            self.background_projects.push(*pending);
         }
     }
 
@@ -544,8 +553,8 @@ impl Workspace {
             choice: Choice {
                 target,
                 endpoint: self.settings.hosts[index].endpoint.clone(),
-                agent: b.agent,
             },
+            chosen: b.chosen.clone(),
             task: task.clone(),
         });
         if b.restored != next {
@@ -596,11 +605,13 @@ impl Workspace {
             Some(c) => self.endpoint_host(&c.endpoint),
             None => b.default_host,
         });
-        let agent = choice.map_or(Agent::Codex, |c| c.agent);
         let b = self.browser_mut().unwrap();
         b.editing = target;
         b.host = host;
-        b.agent = agent;
+        // It stays with the task that he leaves. Without one, it goes along.
+        if b.restored.is_some() || draft.is_some() {
+            b.chosen = draft.as_ref().and_then(|d| d.chosen.clone());
+        }
         b.restored = draft;
         if b.restored.is_some() {
             b.selected = b.editing.clone();
@@ -821,7 +832,7 @@ impl Workspace {
                     self.project_launch = Some(Launch::Starting(pending));
                     return changed;
                 };
-                self.finish_start(pending, reply, open, tx);
+                self.finish_start(*pending, reply, open, tx);
                 true
             }
             // Keep the modal over the previous terminal until the new one owns input.
@@ -927,7 +938,7 @@ impl Workspace {
         let Some(b) = self.browser() else { return };
         let host = self.hosts[index].id;
         let epoch = self.hosts[index].model.connection_epoch;
-        let agent = b.agent;
+        let agent = b.agent(self);
         let effort = b.effort(self, agent).map(|e| e.id.clone());
         let picked = b.model(self, agent).map(|m| m.id.clone());
         // The server's own default can say more than a name, such as a context size.
@@ -940,6 +951,7 @@ impl Workspace {
         let sounds = self.task_sounds(&p.target);
         let told = self.told_of_voice(b, catalog).unwrap_or_default();
         let task = self.task_text().to_owned();
+        let chosen = b.chosen.clone();
         self.usage_log.note(
             "rex_rune.project",
             [
@@ -960,12 +972,13 @@ impl Workspace {
             choice: Choice {
                 target: p.target.clone(),
                 endpoint: self.settings.hosts[index].endpoint.clone(),
-                agent,
             },
+            chosen,
             task,
         };
         let options = Options {
             origin,
+            agent,
             model,
             effort,
             told,
@@ -990,9 +1003,10 @@ impl Workspace {
         if another {
             self.background_projects.push(pending);
             self.edit_input(1).replace_text("");
+            self.browser_mut().unwrap().chosen = None;
             tx.focus(TASK, true);
         } else {
-            self.project_launch = Some(Launch::Starting(pending));
+            self.project_launch = Some(Launch::Starting(Box::new(pending)));
             self.browser_mut().unwrap().sent = Some(Instant::now());
         }
         self.panel.as_mut().unwrap().error = None;
@@ -1035,7 +1049,7 @@ impl Options {
         Request::Start {
             target: draft.choice.target.clone(),
             origin: self.origin.clone(),
-            agent: draft.choice.agent,
+            agent: self.agent,
             model: self.model.clone(),
             effort: self.effort.clone(),
             task,

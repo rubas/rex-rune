@@ -1,7 +1,7 @@
 //! A new task without a project. He speaks it, types it or both over the dimmed window, and the
 //! command of `drop.json` ([`rex_rune::drops`]) works out where it goes and starts the agents. He
-//! can choose the server, the agent, its model and the effort himself ([`choice`]). The microphone
-//! in the bottom right corner opens it too.
+//! can choose the server, the agent, its model and the effort himself ([`choice`]) and add pictures
+//! ([`images`]). The microphone in the bottom right corner opens it too.
 use super::{
     activity::tab_facts,
     overlay::look,
@@ -23,8 +23,10 @@ use std::{
 };
 
 mod choice;
+mod images;
 mod view;
 use choice::{Choice, Menu};
+use images::Image;
 pub(super) use view::view;
 
 pub(super) const ACTION: &str = "client.voice_task";
@@ -48,13 +50,15 @@ pub struct VoiceTask {
     composer: Option<Composer>,
     /// Sent, but the recorder still has to hand over the sound.
     sending: Vec<(u64, Draft)>,
-    /// What he typed for a recording that got lost. The next one starts with it.
+    /// What he typed and pasted for a recording that got lost. The next one starts with it.
     unsent: Option<Draft>,
     sorting: Option<Sorting>,
     /// The folders that the command didn't take, and the notice about them.
     kept: Option<(Vec<PathBuf>, u64)>,
     /// Counts recordings, so what a cancelled one still brings is ignored.
     last: u64,
+    /// Counts pastes and drops, for the same reason.
+    reads: u64,
     /// Whether a search field is in the corner in this frame.
     pub(super) searched: Cell<bool>,
 }
@@ -64,6 +68,11 @@ struct Composer {
     listens: Option<Listens>,
     /// Goes along with the text.
     recording: Option<Recording>,
+    images: Vec<Image>,
+    /// Pastes and files that aren't there yet.
+    reads: Vec<u64>,
+    /// Goes out once they are.
+    sends: bool,
     choice: Choice,
     menu: Option<Menu>,
     /// The highlighted row of the open menu.
@@ -88,6 +97,7 @@ struct Recording {
 #[derive(Default)]
 struct Draft {
     text: String,
+    images: Vec<Image>,
     choice: Choice,
 }
 
@@ -167,7 +177,7 @@ impl Workspace {
     /// while there is nothing to send.
     pub(super) fn new_task(&mut self, tx: &mut Tx) {
         if let Some(c) = &self.voice_task.composer {
-            if c.speaks() || c.recording.is_some() || !self.typed_task().is_empty() {
+            if self.has_task(c) {
                 self.take_task_row();
                 self.send_task(tx);
             } else {
@@ -188,10 +198,15 @@ impl Workspace {
             return;
         }
         self.resend_tasks();
-        let Draft { text, choice } = self.voice_task.unsent.take().unwrap_or_default();
+        let Draft {
+            text,
+            images,
+            choice,
+        } = self.voice_task.unsent.take().unwrap_or_default();
         self.open_panel(PanelKind::NewTask, NAME, &[("Task", "", &text)]);
         self.read_projects(true);
         self.voice_task.composer = Some(Composer {
+            images,
             choice,
             from: tx.focused().map(str::to_owned),
             ..Composer::default()
@@ -212,6 +227,15 @@ impl Workspace {
         panel.map_or("", |panel| panel.inputs[0].text.trim())
     }
 
+    /// Whether there is more than silence to send.
+    fn has_task(&self, c: &Composer) -> bool {
+        c.speaks()
+            || c.recording.is_some()
+            || !c.images.is_empty()
+            || !c.reads.is_empty()
+            || !self.typed_task().is_empty()
+    }
+
     /// Another recording replaces the one before once he is heard in it.
     fn listen_to_task(&mut self) {
         if let Some(panel) = &mut self.panel {
@@ -224,6 +248,7 @@ impl Workspace {
             move |s| s.voice_task.hears(id),
         );
         if let Some(c) = &mut self.voice_task.composer {
+            c.sends = false;
             c.listens = recorder.map(|recorder| Listens {
                 id,
                 level: Level::start().fills_from_left(),
@@ -248,16 +273,24 @@ impl Workspace {
         let Some(c) = &mut self.voice_task.composer else {
             return;
         };
+        if !c.reads.is_empty() {
+            c.sends = true;
+            // He is done speaking.
+            self.typed_into_task();
+            return;
+        }
         // On its own a recording goes out even if he was hardly heard.
-        if c.speaks() || text.is_empty() && c.recording.is_none() {
+        let alone = text.is_empty() && c.images.is_empty();
+        if c.speaks() || alone && c.recording.is_none() {
             c.keep();
         }
         let recording = c.recording.take();
-        if text.is_empty() && recording.is_none() {
+        if alone && recording.is_none() {
             return;
         }
         let draft = Draft {
             text,
+            images: std::mem::take(&mut c.images),
             choice: std::mem::take(&mut c.choice),
         };
         self.close_task(tx);
@@ -279,7 +312,8 @@ impl Workspace {
                 return;
             }
             self.lost_recording();
-            self.voice_task.unsent = Some(draft).filter(|draft| !draft.text.is_empty());
+            self.voice_task.unsent =
+                Some(draft).filter(|draft| !draft.text.is_empty() || !draft.images.is_empty());
             return;
         }
         let Some(c) = &mut self.voice_task.composer else {
@@ -292,13 +326,18 @@ impl Workspace {
         } else if c.listens.take_if(|l| l.id == id).is_some()
             || c.recording.take_if(|r| r.id == id).is_some()
         {
+            c.sends = false;
             self.say_in_dialog(voice_level::lost(None));
         }
     }
 
     fn save_task(&mut self, draft: Draft, sound: Option<Vec<u8>>) {
         let task = self.task_of(&draft);
-        match drops::save(&self.drops, &task, sound.as_deref()) {
+        let files = drops::Files {
+            sound: sound.as_deref(),
+            images: draft.images.iter().map(Image::file).collect(),
+        };
+        match drops::save(&self.drops, &task, &files) {
             Ok(folder) => self.give_task(folder),
             Err(error) => {
                 self.notify(format!("Couldn’t save your task. {error}"));
