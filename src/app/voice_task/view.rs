@@ -1,5 +1,7 @@
-//! The card over the dimmed window: the text, the recording below it, then where it runs and Send.
+//! The card over the dimmed window: the text, the pictures and the recording below it, then where it
+//! runs and Send.
 use super::choice::{Offer, agents};
+use super::images::{EXTENSIONS, HEIGHT};
 use super::*;
 use crate::app::{
     input, machine_icons,
@@ -47,7 +49,10 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if input::pastes(ev, tx) {
+    if input::any_paste(ev, tx) {
+        if !tx.key_repeat() {
+            s.paste_into_task(tx);
+        }
         return true;
     }
     if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.alt {
@@ -104,6 +109,43 @@ fn figures(length: Duration) -> El {
     text(voice_level::clock(length)).font_features([look::TABULAR])
 }
 
+fn image(image: &Image) -> El {
+    let (id, width) = (image.id, image.width());
+    let remove = control(
+        format!("task-image-remove:{id}"),
+        "Remove picture",
+        move |s, _| s.remove_task_image(id),
+    )
+    .tab_index(-1)
+    .absolute(width - 24., 4.)
+    .size(20., 20.)
+    .center()
+    .radius(10.)
+    .fill(rgb(popover()))
+    .hover(rgb(mix(ink(), popover(), 0.15)))
+    .help("Remove picture")
+    .child(glyph(&look::REMOVE, 11., rgb(ink())));
+    el().key(format!("task-image:{id}"))
+        .role("img")
+        .label("Picture")
+        .size(width, HEIGHT)
+        .radius(10.)
+        .border(1., border_strong())
+        .pixels(&image.small)
+        .child(remove)
+}
+
+fn images(c: &Composer) -> Option<El> {
+    let images = row().key("task-images").flex_wrap().gap(8.);
+    (!c.images.is_empty()).then(|| {
+        images
+            .px(INSET)
+            .pt(4.)
+            .pb(8.)
+            .children(c.images.iter().map(image))
+    })
+}
+
 /// The recording that goes along.
 fn kept(recording: &Recording) -> El {
     let remove = control("task-remove", "Remove recording", |s, _| {
@@ -134,6 +176,19 @@ fn kept(recording: &Recording) -> El {
         .child(remove)
 }
 
+fn error(s: &Workspace) -> Option<El> {
+    let error = s.panel.as_ref()?.error.as_ref()?;
+    let error = text(error.clone())
+        .key("task-error")
+        .role("alert")
+        .font(medium(13.).lh(18.))
+        .color(rgb(danger()))
+        .wrap()
+        .shrink()
+        .min_w(0.);
+    Some(error)
+}
+
 fn recording(s: &Workspace, c: &Composer) -> El {
     let line = row()
         .key("task-recording")
@@ -157,19 +212,8 @@ fn recording(s: &Workspace, c: &Composer) -> El {
         .ml(-12.)
         .help("Record")
         .child(glyph(&look::MIC, 17., soft()));
-    let error = s.panel.as_ref().and_then(|panel| panel.error.as_ref());
-    let error = error.map(|error| {
-        text(error.clone())
-            .key("task-error")
-            .role("alert")
-            .font(medium(13.).lh(18.))
-            .color(rgb(danger()))
-            .wrap()
-            .shrink()
-            .min_w(0.)
-    });
     let kept = c.recording.as_ref().map(kept);
-    line.child(again).children(kept).children(error)
+    line.child(again).children(kept).children(error(s))
 }
 
 /// A button that opens the menu below it.
@@ -244,7 +288,7 @@ fn agent_chip(c: &Composer, offer: &Offer) -> El {
 }
 
 fn send(s: &Workspace, c: &Composer) -> El {
-    let ready = c.listens.is_some() || c.recording.is_some() || !s.typed_task().is_empty();
+    let ready = c.listens.is_some() || s.has_task(c);
     let keys = s.shortcut_help("Enter", ACTION).replace(" · ", " or ");
     let send = control("task-send", "Send", |s, tx| s.send_task(tx))
         .tab_index(-1)
@@ -424,7 +468,9 @@ pub fn view(s: &Workspace, [width, height]: [f32; 2]) -> El {
         .child(el().grow(1.))
         .child(send(s, c));
     // A bit above the middle, but the higher of the menus has to fit below.
-    let card = 20. + 2. * LINE + 8. + RECORDING + 8. + 10. + SIZE + EDGE;
+    let images = images(c);
+    let shown = images.as_ref().map_or(0., |_| 4. + HEIGHT + 8.);
+    let card = 20. + 2. * LINE + 8. + shown + RECORDING + 8. + 10. + SIZE + EDGE;
     let top = (height - card - MENU - ROWS * ROW - 16.)
         .min(height * 0.17)
         .max(16.);
@@ -442,7 +488,17 @@ pub fn view(s: &Workspace, [width, height]: [f32; 2]) -> El {
         .transition(pop_in())
         .preserve_focus_on_press(true)
         .on_press(close_menu)
+        .on_drop_files(|s: &mut Workspace, files, _| s.drop_on_task(files))
+        .accepts_extensions(&EXTENSIONS)
         .child(field(s, c, height))
+        .children(images)
+        // The wave of a recording leaves no room for it.
+        .children(
+            c.listens
+                .as_ref()
+                .and(error(s))
+                .map(|e| row().px(INSET).child(e)),
+        )
         .child(recording(s, c))
         .child(line().mt(8.))
         .child(buttons);
