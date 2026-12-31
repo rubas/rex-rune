@@ -762,6 +762,38 @@ fn enter_right_after_a_paste_waits_for_the_picture_which_needs_no_words() {
 }
 
 #[test]
+fn enter_sends_nothing_when_the_picture_that_it_waits_for_fails() {
+    let mut d = Desk::new();
+    d.copies(rune::ClipboardContent::new("").with_type("image/png", b"no picture"));
+    d.shortcut();
+    d.types("Fix it");
+    d.rt.update(|s, tx| {
+        s.paste_into_task(tx);
+        s.new_task(tx);
+    });
+    d.until(|s| s.panel.as_ref().is_some_and(|p| p.error.is_some()));
+    assert!(d.has("dialog") && d.drops().is_empty());
+    d.key(Key::Enter);
+    assert_eq!(d.sent().0["text"], "Fix it");
+}
+
+#[test]
+fn enter_ends_the_recording_while_a_picture_is_read() {
+    let mut d = Desk::new();
+    d.copies(rune::ClipboardContent::new("").with_image(picture(3000, 2000)));
+    d.shortcut();
+    d.speaks();
+    d.rt.update(|s, tx| {
+        s.paste_into_task(tx);
+        s.new_task(tx);
+        assert!(s.voice_task.level().is_none(), "he is done");
+    });
+    settle(&mut d.rt);
+    assert!(d.sent().1);
+    assert_eq!(d.sent_pictures().len(), 1);
+}
+
+#[test]
 fn copied_text_still_goes_into_the_field() {
     let mut d = Desk::new();
     let both = rune::ClipboardContent::new("Fix it").with_image(picture(8, 8));

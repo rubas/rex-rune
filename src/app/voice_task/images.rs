@@ -3,7 +3,6 @@ use super::*;
 use crate::app::{question_card::picture, upload::preferred_image_mime};
 use rune::{ClipboardContent, Pixels};
 
-pub(super) const EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 /// How high they are in the card, and how narrow and wide they can be.
 pub(super) const HEIGHT: f32 = 64.;
 const WIDTHS: [f32; 2] = [44., 144.];
@@ -39,9 +38,10 @@ impl Image {
     }
 }
 
-fn is_image(path: &Path) -> bool {
+pub(super) fn is_image(path: &Path) -> bool {
     let extension = path.extension().and_then(|e| e.to_str());
-    extension.is_some_and(|e| EXTENSIONS.iter().any(|known| e.eq_ignore_ascii_case(known)))
+    let known = ["png", "jpg", "jpeg", "webp"];
+    extension.is_some_and(|e| known.iter().any(|known| e.eq_ignore_ascii_case(known)))
 }
 
 impl Workspace {
@@ -62,7 +62,7 @@ impl Workspace {
     }
 
     /// Copied picture files go along, else text goes into the field, else a picture goes along.
-    pub(super) fn paste_into_task(&mut self, tx: &mut Tx) {
+    pub(in crate::app) fn paste_into_task(&mut self, tx: &mut Tx) {
         let Some(read) = self.task_reads() else {
             return;
         };
@@ -74,9 +74,10 @@ impl Workspace {
     }
 
     fn task_pasted(&mut self, read: u64, content: &ClipboardContent, tx: &mut Tx) {
-        let files: Vec<_> = content.files().iter().filter(|f| is_image(f)).collect();
+        let files = content.files().iter().filter(|f| is_image(f));
+        let files: Vec<_> = files.cloned().collect();
+        let types = content.offered_types();
         if !files.is_empty() {
-            let files = files.into_iter().cloned().collect();
             self.read_task_files(read, files);
         } else if !content.text().is_empty() {
             self.edit_input(0).paste(content.text());
@@ -85,10 +86,13 @@ impl Workspace {
         } else if let Some(image) = content.image() {
             let png = image.png().to_vec();
             self.add_task_images(read, move || vec![Some(png)]);
-        } else if let Some((mime, _)) = preferred_image_mime(content.offered_types()) {
+        } else if let Some((mime, _)) = preferred_image_mime(types) {
             tx.read_clipboard_format(mime.to_owned(), move |s: &mut Workspace, bytes, _| {
                 s.add_task_images(read, move || vec![bytes]);
             });
+        } else if types.iter().any(|mime| mime == "image/png") {
+            // Rune refused it.
+            self.add_task_images(read, || vec![None]);
         } else {
             self.task_has_read(read, tx);
         }
@@ -125,6 +129,8 @@ impl Workspace {
                 let failed = images.iter().any(Option::is_none);
                 if let Some(c) = &mut s.voice_task.composer {
                     c.images.extend(images.into_iter().flatten());
+                    // A small one can overtake a large one that he added before.
+                    c.images.sort_by_key(|image| image.id);
                     // He has to see that one is missing.
                     c.sends &= !failed;
                 }

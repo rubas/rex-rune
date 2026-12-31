@@ -1,7 +1,7 @@
 //! The card over the dimmed window: the text, the pictures and the recording below it, then where it
 //! runs and Send.
 use super::choice::{Offer, agents};
-use super::images::{EXTENSIONS, HEIGHT};
+use super::images::{HEIGHT, is_image};
 use super::*;
 use crate::app::{
     input, machine_icons,
@@ -489,7 +489,7 @@ pub fn view(s: &Workspace, [width, height]: [f32; 2]) -> El {
         .preserve_focus_on_press(true)
         .on_press(close_menu)
         .on_drop_files(|s: &mut Workspace, files, _| s.drop_on_task(files))
-        .accepts_extensions(&EXTENSIONS)
+        .accepts_files(is_image)
         .child(field(s, c, height))
         .children(images)
         // The wave of a recording leaves no room for it.

@@ -274,6 +274,8 @@ impl Workspace {
         };
         if !c.reads.is_empty() {
             c.sends = true;
+            // He is done speaking.
+            self.typed_into_task();
             return;
         }
         // On its own a recording goes out even if he was hardly heard.
@@ -323,6 +325,7 @@ impl Workspace {
         } else if c.listens.take_if(|l| l.id == id).is_some()
             || c.recording.take_if(|r| r.id == id).is_some()
         {
+            c.sends = false;
             self.say_in_dialog(voice_level::lost(None));
         }
     }
