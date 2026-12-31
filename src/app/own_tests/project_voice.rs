@@ -159,7 +159,7 @@ fn notes(rt: &Runtime<Workspace>) -> usize {
 #[test]
 fn a_spoken_task_goes_to_the_agent_as_the_recording_itself() {
     let (mut rt, rx) = speaking(None);
-    press(&mut rt, Key::Tab);
+    choose_model(&mut rt, "6.3 astra");
     space(&mut rt);
     assert!(rt.state.records());
     let prepared = rx[1].try_iter().any(|c| match c {

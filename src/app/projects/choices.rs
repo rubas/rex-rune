@@ -34,51 +34,35 @@ pub(in crate::app) fn agent_icon(agent: Agent, size: f32) -> El {
     )
 }
 
-fn choose_agent(s: &mut Workspace, agent: Agent) {
+fn choose(s: &mut Workspace, agent: Agent, edit: impl FnOnce(&mut Pick)) {
     let Some(b) = s.browser_mut() else { return };
+    let mut pick = b.pick(agent);
+    edit(&mut pick);
+    b.chosen = Some((agent, pick));
     b.selected = b.editing.clone();
-    b.agent = agent;
     b.menu = None;
     s.panel.as_mut().unwrap().error = None;
 }
 
-// Choosing the default forgets the choice, so the project follows the server's default.
-fn choose(s: &mut Workspace, agent: Agent, edit: impl Fn(&mut Pick, &Choices)) {
-    let Some(b) = s.browser() else { return };
-    let (Some(target), Some(choices)) = (
-        b.editing.clone(),
-        b.catalog(s).and_then(|c| c.choices(agent)),
-    ) else {
-        return;
-    };
-    let old = b.pick(s, agent);
-    let mut pick = old.clone();
-    edit(&mut pick, choices);
-    if pick != old {
-        s.update_history(|h| h.set_pick(&target, agent, &pick));
-    }
-    choose_agent(s, agent);
+fn choose_agent(s: &mut Workspace, agent: Agent) {
+    choose(s, agent, |_| {});
 }
 
 fn choose_model(s: &mut Workspace, agent: Agent, id: &str) {
-    choose(s, agent, |pick, c| {
-        pick.model = (id != c.model).then(|| id.to_owned())
-    });
+    choose(s, agent, |pick| pick.model = Some(id.to_owned()));
 }
 
 fn choose_effort(s: &mut Workspace, id: &str) {
-    let Some(agent) = s.browser().map(|b| b.agent) else {
+    let Some(agent) = s.browser().map(|b| b.agent(s)) else {
         return;
     };
-    choose(s, agent, |pick, c| {
-        pick.effort = (id != c.effort).then(|| id.to_owned())
-    });
+    choose(s, agent, |pick| pick.effort = Some(id.to_owned()));
 }
 
 fn efforts(s: &Workspace, b: &Browser) -> Vec<Effort> {
-    let pick = b.pick(s, b.agent);
+    let agent = b.agent(s);
     b.catalog(s)
-        .map(|c| c.efforts(b.agent, &pick).cloned().collect())
+        .map(|c| c.efforts(agent, &b.pick(agent)).cloned().collect())
         .unwrap_or_default()
 }
 
@@ -121,7 +105,7 @@ fn chord(letter: char, mac: char, shift: bool) -> Chord {
 pub(super) fn shortcut(s: &mut Workspace, pressed: Input, reverse: bool) -> bool {
     let Some(b) = s.browser() else { return false };
     let is = |letter, mac| bindings::matches(&chord(letter, mac, reverse), pressed);
-    let agent = b.agent;
+    let agent = b.agent(s);
     if is('s', 's') {
         // Cycling never reconnects a server or retries a failed read.
         let hosts: Vec<_> = s
@@ -167,7 +151,9 @@ impl Menu {
 
     /// The control before or after it, or the task.
     fn neighbour(self, s: &Workspace, back: bool) -> &'static str {
-        let effort = s.browser().is_some_and(|b| b.effort(s, b.agent).is_some());
+        let effort = s
+            .browser()
+            .is_some_and(|b| b.effort(s, b.agent(s)).is_some());
         match (self, back) {
             (Menu::Host, false) | (Menu::Effort, true) => "project-model",
             (Menu::Model, false) if effort => "project-effort",
@@ -187,7 +173,7 @@ fn toggle(s: &mut Workspace, menu: Menu, tx: &mut Tx) {
     let current = match menu {
         Menu::Host => b.host.map(|id| format!("project-server:{}", id.0)),
         Menu::Effort => b
-            .effort(s, b.agent)
+            .effort(s, b.agent(s))
             .map(|e| format!("project-level:{}", e.id)),
         Menu::Model => {
             let row = current_row(s, b);
@@ -227,8 +213,9 @@ pub(super) fn controls(
         let icon = machine_icons::icon(h.icon.as_deref());
         glyph(icon, 16., rgb(muted_on_popover()))
     });
-    let agent = agent_name(b.agent);
-    let model = b.model(s, b.agent).map_or(agent, |m| m.name.as_str());
+    let runs = b.agent(s);
+    let agent = agent_name(runs);
+    let model = b.model(s, runs).map_or(agent, |m| m.name.as_str());
     let [gap, server, effort, size] = if compact {
         [6., 108., 88., 12.]
     } else {
@@ -255,7 +242,7 @@ pub(super) fn controls(
             rgb(muted_on_popover()),
         ))
     };
-    let icon = agent_icon(b.agent, if compact { 16. } else { 20. });
+    let icon = agent_icon(runs, if compact { 16. } else { 20. });
     row()
         .key("project-controls")
         .center_y()
@@ -268,7 +255,7 @@ pub(super) fn controls(
                 .min_w(0.),
         )
         .children(
-            b.effort(s, b.agent)
+            b.effort(s, runs)
                 .map(|e| button(Menu::Effort, "Effort", &e.name, None).w(effort)),
         )
         .children(microphone)
@@ -370,8 +357,8 @@ fn surface(menu: Menu) -> El {
 }
 
 fn effort_options(s: &Workspace, b: &Browser, height: f32) -> Vec<El> {
-    let current = b.effort(s, b.agent);
-    let default = b.catalog(s).and_then(|c| c.choices(b.agent));
+    let current = b.effort(s, b.agent(s));
+    let default = b.catalog(s).and_then(|c| c.choices(b.agent(s)));
     efforts(s, b)
         .iter()
         .map(|e| {
@@ -469,7 +456,7 @@ fn rows<'a>(s: &'a Workspace, b: &Browser, query: &str) -> Vec<Offer<'a>> {
 
 /// Where the current model is among all of them.
 fn current_row(s: &Workspace, b: &Browser) -> usize {
-    let current = (b.agent, b.model(s, b.agent));
+    let current = (b.agent(s), b.model(s, b.agent(s)));
     let rows = rows(s, b, "");
     rows.iter().position(|r| *r == current).unwrap_or(0)
 }
@@ -512,7 +499,7 @@ fn finder_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         Key::Up | Key::Down => cycle(&rows, rows.get(b.cursor), back),
-        // Nothing to move the caret over, so they go to the model last used with another agent.
+        // Nothing to move the caret over, so they go to the model that another agent would run.
         Key::Left | Key::Right
             if s.panel
                 .as_ref()
@@ -663,7 +650,9 @@ fn model_row(s: &Workspace, b: &Browser, i: usize, (agent, model): Offer) -> El 
     .children(model.is_none().then(|| agent_icon(agent, 20.)))
     .child(value(label).grow(1.))
     .children(default.then(|| caption("Default")))
-    .child(check((agent, model) == (b.agent, b.model(s, b.agent))));
+    .child(check(
+        (agent, model) == (b.agent(s), b.model(s, b.agent(s))),
+    ));
     if i == b.cursor {
         item.fill(fill).border(1., line)
     } else {
