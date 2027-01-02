@@ -472,7 +472,6 @@ final class Workspace {
     }
 
     func handle(_ event: Event, from server: Server) {
-        func identity(_ block: String) -> String { Terminal.identity(block, on: server) }
         switch event {
         case .file(let id, let bytes):
             reads.removeValue(forKey: id)?.reply.resume(returning: bytes)
@@ -570,7 +569,7 @@ final class Workspace {
         case .paused:
             if selected?.server == server.id { retire() }
         case .result(let block, let accepted, let changed, let ticket):
-            let id = identity(block)
+            let id = Terminal.identity(block, on: server)
             guard let request = pending[id], request.ticket == ticket else {
                 // A key, which doesn't wait for its answer.
                 if !accepted, ticket == nil { error = "Check the terminal before sending again." }
@@ -675,11 +674,12 @@ final class Workspace {
     /// Beside the list, shows the first question, unless he already chose a task. The folded phone
     /// stays on the list until he picks one.
     private func arrive() {
+        guard selection == nil else { return }
         // A question from before the connection may have its answer by now.
         let first = asking.first { item in
             isSample || item.server.flatMap { known[$0] }?.ids.contains(item.id) == true
         }
-        if selection == nil, let first { open(first) }
+        if let first { open(first) }
     }
 
     /// He has read a result once its terminal was on the screen.
