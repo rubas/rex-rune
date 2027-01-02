@@ -41,12 +41,13 @@ final class Line {
     }
 
     private(set) var link: Connection? {
-        didSet { if let oldValue { copy = oldValue.copy } }
+        didSet { if let oldValue { last = oldValue.copy } }
     }
     /// Whether the server answers when we ask if it's still there.
     var answers = false
-    /// What the last connection left, so that the next one brings only what we missed.
-    private var copy = Copy()
+    /// What the server said so far, so that the next connection brings only what we missed.
+    var copy: Copy { link?.copy ?? last }
+    private var last: Copy
     private let dial: @Sendable (Copy) async throws -> Connection
     private let tell: (Change) -> Void
     private var silence = Silence()
@@ -58,7 +59,8 @@ final class Line {
     private var reading: Task<Void, Never>?
     private var watching: Task<Void, Never>?
 
-    init(dial: @escaping @Sendable (Copy) async throws -> Connection, tell: @escaping (Change) -> Void) {
+    init(copy: Copy = Copy(), dial: @escaping @Sendable (Copy) async throws -> Connection, tell: @escaping (Change) -> Void) {
+        last = copy
         self.dial = dial
         self.tell = tell
     }
@@ -134,7 +136,7 @@ final class Line {
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: Self.pause(after: failures))
-                    let next = try await dial(link?.copy ?? copy)
+                    let next = try await dial(copy)
                     guard !Task.isCancelled else { return next.disconnect() }
                     return take(next)
                 } catch {

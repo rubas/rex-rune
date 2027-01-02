@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             return workspace
         }
         #endif
-        return Workspace(draftDirectory: URL.applicationSupportDirectory.appending(path: "NewTask"))
+        return Workspace(directory: URL.applicationSupportDirectory.appending(path: "NewTask"))
     }()
 
     func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {

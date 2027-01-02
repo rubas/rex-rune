@@ -702,6 +702,67 @@ struct WorkspaceTests {
     }
     #endif
 
+    @Test func theLastListIsThereAtLaunch() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let host = server(), gone = server()
+        defaults.set(try JSONEncoder().encode([host]), forKey: "servers")
+        let list = PrivateFile(url: folder.appending(path: "list.json"))
+        var copy = Copy()
+        _ = try copy.take(Data("""
+        {"n":1,"online":true,"complete":true,"order":["a","b"],"tasks":[
+        {"id":"b","project":"P","title":"b","topic":"","state":"ready","tag":"tag-bbbb"},
+        {"id":"a","project":"P","title":"a","topic":"","state":"waiting","tag":"tag-aaaa",
+        "question":{"record":"ask","text":"Ship it?","choices":["Yes"]}}]}
+        """.utf8))
+        try list.write([host.id: copy, gone.id: copy])
+
+        let workspace = Workspace(defaults: defaults, directory: folder)
+        #expect(workspace.terminals.map(\.title) == ["a", "b"], "without the server that he removed")
+        workspace.wide = true
+        #expect(workspace.selection == nil, "the question may have its answer by now")
+        workspace.resume()
+        #expect(workspace.status[host.id] == .reconnecting)
+        workspace.hear(.opened, from: host)
+        workspace.handle(.inventory(online: true, tasks: [], complete: false, api: 7), from: host)
+        #expect(workspace.terminals.count == 2, "the bridge still looks for the tasks")
+
+        // He leaves before the list is here.
+        workspace.rest()
+        let kept: [UUID: Copy] = try #require(try list.read())
+        #expect(kept.keys.map(\.self) == [host.id] && kept[host.id]?.tags == "tag-aaaatag-bbbb")
+
+        workspace.handle(.inventory(online: true, tasks: [task("b"), asking("c")], api: 7), from: host)
+        #expect(workspace.terminals.map(\.title) == ["b", "c"])
+        #expect(workspace.selected?.title == "c")
+        workspace.remove(host)
+        workspace.resume()
+        workspace.rest()
+        let rest: [UUID: Copy] = try #require(try list.read())
+        #expect(rest.isEmpty, "the tasks go with their server")
+    }
+
+    @Test func aPhoneThatWasLockedShowsTheListOnceHeOpensTheApp() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let host = server()
+        defaults.set(try JSONEncoder().encode([host]), forKey: "servers")
+        let list = PrivateFile(url: folder.appending(path: "list.json"))
+        try list.write("locked")
+        let workspace = Workspace(defaults: defaults, directory: folder)
+        workspace.rest()
+        #expect(workspace.terminals.isEmpty)
+        #expect(try list.read() == "locked", "nothing to keep yet")
+        var copy = Copy()
+        _ = try copy.take(Data(#"{"n":1,"online":true,"complete":true,"order":["a"],"tasks":[{"id":"a","project":"P","title":"a","topic":"","state":"ready"}]}"#.utf8))
+        try list.write([host.id: copy])
+        workspace.resume()
+        #expect(workspace.terminals.map(\.title) == ["a"])
+        workspace.remove(host)
+    }
+
     @Test func removeOfflineServer() {
         let workspace = makeWorkspace()
         let host = server()

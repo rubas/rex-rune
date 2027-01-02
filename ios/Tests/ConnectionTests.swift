@@ -74,6 +74,8 @@ struct ConnectionTests {
         _ = try take(&copy, "\"n\":1,", [("a", "AAAA"), ("b", "BBBB")], order: "[\"b\",\"a\"]")
         #expect(copy.tags == "tag-BBBBtag-AAAA")
         #expect(try take(&copy, "", [], order: "null") == [], "the bridge is there and still looks for the tasks")
+        copy = try JSONDecoder().decode(Copy.self, from: JSONEncoder().encode(copy))
+        #expect(copy.tags == "tag-BBBBtag-AAAA", "also after the app starts again")
         #expect(try take(&copy, "\"n\":1,", [("a", "A2A2")], order: "null") == ["BBBB", "A2A2"])
         #expect(copy.tags == "tag-BBBBtag-A2A2")
     }
