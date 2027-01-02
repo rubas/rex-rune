@@ -96,7 +96,7 @@ The following actions have no default key binding:
 | --- | --- | --- |
 | `client.tab.next_waiting` | None | Choose Next waiting agent in Commands to focus the next waiting pane across connected hosts. It wraps in By state order. |
 | `client.tab.goto` | `{"index": integer >= 1}` | Focus the 1-based tab in the current session |
-| `client.tab.close` | None | Confirm closing the current tab |
+| `client.tab.close` | Optional `{"confirm": boolean}` | Close the current tab, following "Ask before closing" in Settings → Interface, where the dialog opens on "Keep running". With `{"confirm": true}`, it always asks even when the setting is Never and opens on "Close and end programs", so Enter closes the tab and Escape keeps it. |
 | `client.tab.rename` | None | Open the current tab's rename dialog |
 | `client.tab.mute` | Optional `{"window_id": string, "session_id": string, "muted": boolean}` | Mute or unmute a tab on this client. Local calls default to toggling the current tab; `session_id` requires `window_id`. Remote calls require explicit `window_id` and `muted` |
 | `client.tab.close_others` | None | Confirm closing every other tab of the current session |

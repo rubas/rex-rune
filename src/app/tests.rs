@@ -2078,6 +2078,67 @@ fn keyboard_close_keeps_the_safe_answer_and_never_types_into_the_terminal() {
     );
 }
 
+/// Ctrl W bound with `{"confirm": true}` asks even under Never, Enter closes the tab and Escape
+/// keeps it. Run individually with REX_TEST_SNAP_DIR to also draw the question.
+#[test]
+fn a_close_shortcut_with_confirm_asks_and_enter_closes() {
+    use pane_verb_tests::{Camera, studio};
+    use rex_rune::settings::interface::CloseConfirm;
+
+    let mut camera = Camera::new();
+    let _families = camera
+        .as_ref()
+        .map(|_| rune::text::with_families("Inter", "IBM Plex Mono"));
+    let (mut ws, host) = tabbed_workspace("split");
+    ws.settings.interface.close_confirm = CloseConfirm::Never;
+    let mut rt = studio(ws, (1000., 700.), Env::new(true, 1.), camera.is_some());
+    let ask = |rt: &mut Runtime<Workspace>| {
+        rt.update(|s, tx| {
+            let args = serde_json::json!({"confirm": true});
+            assert!(super::actions::run(s, "client.tab.close", &args, tx));
+        });
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+        }
+        let path = focused(rt).expect("a focused control");
+        assert!(path.ends_with("confirm-close"), "focus starts on {path}");
+    };
+
+    ask(&mut rt);
+    if let Some(camera) = &mut camera {
+        camera.snap(&mut rt, "close-tab-enter-closes");
+    }
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.panel.is_none());
+    assert!(requests(&host).is_empty(), "Escape keeps the tab");
+
+    ask(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.panel.is_none());
+    let sent = requests(&host);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "session.close_window");
+    assert_eq!(sent[0].2["window_id"], "split");
+}
+
+#[test]
+fn a_hosts_close_with_confirm_still_opens_on_keep_running() {
+    let (mut ws, _host) = tabbed_workspace("split");
+    ws.remote_dispatch = Some(ws.hosts[0].id);
+    let args = serde_json::json!({"confirm": true});
+    let mut tx = rune::Tx::default();
+    assert!(super::actions::run(
+        &mut ws,
+        "client.tab.close",
+        &args,
+        &mut tx
+    ));
+    ws.remote_dispatch = None;
+    let rt = runtime(ws);
+    let path = focused(&rt).expect("a focused control");
+    assert!(path.ends_with("cancel-close"), "focus starts on {path}");
+}
+
 #[test]
 fn close_confirmation_opens_on_keep_running_and_return_keeps_it_running() {
     let mut ws = workspace();

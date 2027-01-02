@@ -631,6 +631,8 @@ pub struct Panel {
     pub resume_row: bool,
     /// The tab a tab menu, its rename form or its close confirmations act on.
     pub tab: Option<TabTarget>,
+    /// A close confirmation that opens on its close button, so Enter closes.
+    pub enter_closes: bool,
     pub back: Option<Box<Panel>>,
     /// For `Form::RenameWindow` while the sidebar lists terminals by state: whether Save
     /// highlights the tab there.
@@ -714,6 +716,7 @@ impl Panel {
             layer_invalid: false,
             resume_row: false,
             tab: None,
+            enter_closes: false,
             back: None,
             highlight: false,
             tab_name: String::new(),

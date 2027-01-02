@@ -3724,6 +3724,18 @@ impl Workspace {
         self.force_close_confirmation = previous;
     }
 
+    /// `client.tab.close` with `{"confirm": true}`: asks whatever **Ask before closing** says,
+    /// and Enter closes the tab. A host's action keeps **Keep running** as the answer to Enter,
+    /// because its question can appear while the person is typing.
+    pub(super) fn ask_to_close_tab(&mut self, id: String, tx: &mut Tx) {
+        self.with_close_confirmation(|s| s.perform(Intent::CloseWindow(id), tx));
+        if self.remote_dispatch.is_none()
+            && let Some(panel) = &mut self.panel
+        {
+            panel.enter_closes = true;
+        }
+    }
+
     /// Ctrl Shift W: closes the focused pane of a split tab, or the tab when it has one pane.
     pub fn close_focused(&mut self, tx: &mut Tx) {
         // Missing focus during a split change must never mean "close the tab".
