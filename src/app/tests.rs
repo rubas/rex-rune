@@ -1390,7 +1390,7 @@ fn never_skips_only_captured_keyboard_closes() {
     }
 }
 
-fn queue_close_action(ws: &mut Workspace, action: &str) {
+fn queue_close_action(ws: &mut Workspace, action: &str, args: Option<serde_json::Value>) {
     let mut next = ws.model().clone();
     next.client_actions
         .push(rex_rune::connection::actions::Queued {
@@ -1399,7 +1399,7 @@ fn queue_close_action(ws: &mut Workspace, action: &str) {
             generation: ws.keymap_generation,
             action: rexrs::api::client::ClientAction {
                 action: action.into(),
-                args: None,
+                args,
             },
         });
     let index = ws.active;
@@ -1436,7 +1436,7 @@ fn returned_closes_still_ask_under_never() {
     ] {
         let (mut ws, rx) = tabbed_workspace("split");
         ws.settings.interface.close_confirm = CloseConfirm::Never;
-        queue_close_action(&mut ws, action);
+        queue_close_action(&mut ws, action, None);
         assert!(
             matches!(
                 &ws.panel.as_ref().unwrap().kind,
@@ -2097,15 +2097,16 @@ fn a_close_shortcut_with_confirm_asks_and_enter_closes() {
             let args = serde_json::json!({"confirm": true});
             assert!(super::actions::run(s, "client.tab.close", &args, tx));
         });
-        for _ in 0..60 {
-            rt.frame(1. / 60.);
-        }
+        rt.frame(1. / 60.);
         let path = focused(rt).expect("a focused control");
         assert!(path.ends_with("confirm-close"), "focus starts on {path}");
     };
 
     ask(&mut rt);
     if let Some(camera) = &mut camera {
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+        }
         camera.snap(&mut rt, "close-tab-enter-closes");
     }
     press(&mut rt, Key::Escape);
@@ -2124,16 +2125,8 @@ fn a_close_shortcut_with_confirm_asks_and_enter_closes() {
 #[test]
 fn a_hosts_close_with_confirm_still_opens_on_keep_running() {
     let (mut ws, _host) = tabbed_workspace("split");
-    ws.remote_dispatch = Some(ws.hosts[0].id);
     let args = serde_json::json!({"confirm": true});
-    let mut tx = rune::Tx::default();
-    assert!(super::actions::run(
-        &mut ws,
-        "client.tab.close",
-        &args,
-        &mut tx
-    ));
-    ws.remote_dispatch = None;
+    queue_close_action(&mut ws, "client.tab.close", Some(args));
     let rt = runtime(ws);
     let path = focused(&rt).expect("a focused control");
     assert!(path.ends_with("cancel-close"), "focus starts on {path}");
