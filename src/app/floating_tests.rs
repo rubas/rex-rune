@@ -623,7 +623,7 @@ fn closing_a_layer_names_every_pane_and_sends_one_close_only_on_confirm() {
 fn a_returned_layer_close_still_asks_under_never() {
     let (mut ws, rx) = tiled_and_floating("block:f");
     ws.settings.interface.close_confirm = rex_rune::settings::interface::CloseConfirm::Never;
-    queue_close_action(&mut ws, "pane.close_layer");
+    queue_close_action(&mut ws, "pane.close_layer", None);
     assert!(matches!(
         &ws.panel.as_ref().unwrap().kind,
         PanelKind::Confirm { method, payload, .. }

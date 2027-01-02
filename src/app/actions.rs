@@ -809,6 +809,13 @@ impl Spec {
                 "additionalProperties": false
             }));
         }
+        if matches!(self.handler, Handler::CloseTab) {
+            return Some(json!({
+                "type": "object",
+                "properties": {"confirm": {"type": "boolean"}},
+                "additionalProperties": false
+            }));
+        }
         if matches!(self.handler, Handler::SelectSession) {
             return Some(
                 json!({"type":"object","properties":{"session_id":{"type":"string","minLength":1},"window_id":{"type":"string","minLength":1}},"required":["session_id"],"additionalProperties":false}),
@@ -886,6 +893,9 @@ impl Spec {
                         && args["cwd"].as_str().is_some_and(|cwd| {
                             rex_rune::settings::terminal::sanitize_new_tab_cwd(cwd).is_some()
                         })
+            }
+            Handler::CloseTab => {
+                object.is_empty() || object.len() == 1 && args["confirm"].is_boolean()
             }
             Handler::SelectSession => {
                 object.keys().all(|k| k == "session_id" || k == "window_id")
@@ -1148,16 +1158,18 @@ fn run_quietly(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool
                 s.perform(Intent::Tab(id), tx);
             }
         }
-        Handler::CloseTab | Handler::RenameTab => {
+        Handler::CloseTab => {
             if let Some(id) = s.model().window().and_then(|w| w.window_id.clone()) {
-                s.perform(
-                    if matches!(spec.handler, Handler::CloseTab) {
-                        Intent::CloseWindow(id)
-                    } else {
-                        Intent::RenameWindow(id)
-                    },
-                    tx,
-                );
+                if args["confirm"] == true {
+                    s.ask_to_close_tab(id, tx);
+                } else {
+                    s.perform(Intent::CloseWindow(id), tx);
+                }
+            }
+        }
+        Handler::RenameTab => {
+            if let Some(id) = s.model().window().and_then(|w| w.window_id.clone()) {
+                s.perform(Intent::RenameWindow(id), tx);
             }
         }
         Handler::RenameSession => s.perform(Intent::RenameSession, tx),
@@ -1639,6 +1651,11 @@ mod tests {
         assert!(!new_tab.accepts(&json!({"cwd": "/srv/\napp"})));
         assert!(!new_tab.accepts(&json!({"cwd": 42})));
         assert!(!new_tab.accepts(&json!({"typo": true})));
+        let close_tab = find("client.tab.close").unwrap();
+        assert!(close_tab.accepts(&Value::Null));
+        assert!(close_tab.accepts(&json!({"confirm": true})));
+        assert!(!close_tab.accepts(&json!({"confirm": "yes"})));
+        assert!(!close_tab.accepts(&json!({"typo": true})));
         assert!(find("client.nothing").is_none());
     }
 }

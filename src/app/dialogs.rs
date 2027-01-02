@@ -414,18 +414,19 @@ fn form(s: &Workspace, form: &Form) -> El {
     )
 }
 
-fn confirm(panel_title: &str, description: &str, blocked: Option<&str>) -> El {
+fn confirm(panel_title: &str, description: &str, blocked: Option<&str>, enter_closes: bool) -> El {
     confirmation(
         panel_title,
         description,
         "Keep running",
         "Close and end programs",
         blocked,
+        enter_closes,
     )
 }
 
 fn confirm_with(panel_title: &str, description: &str, keep: &str, danger: &str) -> El {
-    confirmation(panel_title, description, keep, danger, None)
+    confirmation(panel_title, description, keep, danger, None, false)
 }
 
 fn confirmation(
@@ -434,6 +435,7 @@ fn confirmation(
     keep: &str,
     danger: &str,
     blocked: Option<&str>,
+    enter_closes: bool,
 ) -> El {
     let body = col().gap(12.).child(title(panel_title)).child(
         text(description.to_owned())
@@ -458,22 +460,21 @@ fn confirmation(
         }
     })
     .tab_index(2);
-    body.child(
-        row()
-            .gap(8.)
-            .justify_end()
-            .child(
-                safe_default(pill("cancel-close", keep, Pill::Neutral, 32., |s, tx| {
-                    s.cancel_panel(tx)
-                }))
-                .tab_index(1),
-            )
-            .child(if disabled {
-                close.disabled(true).opacity(0.5)
-            } else {
-                close
-            }),
-    )
+    let keep = pill("cancel-close", keep, Pill::Neutral, 32., |s, tx| {
+        s.cancel_panel(tx)
+    })
+    .tab_index(1);
+    let (keep, close) = if enter_closes {
+        // Keeps its danger tint, unlike `safe_default`.
+        (keep, close.default_button().autofocus().focus_ring_always())
+    } else {
+        (safe_default(keep), close)
+    };
+    body.child(row().gap(8.).justify_end().child(keep).child(if disabled {
+        close.disabled(true).opacity(0.5)
+    } else {
+        close
+    }))
 }
 
 fn confirm_link(heading: &str, target: &rex_rune::links::Target, height: f32) -> El {
@@ -607,6 +608,7 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
             &panel.title,
             description,
             panel.layer.as_ref().and(panel.error.as_deref()),
+            panel.enter_closes,
         ),
         PanelKind::Settings => return Some(super::settings_view::settings(s, viewport)),
         PanelKind::RemoveHost(host) => {

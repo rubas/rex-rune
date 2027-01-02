@@ -106,7 +106,7 @@ to one needs the owner's decision, not a feature request.
 | K8 | A download is never overwritten, never run and never made executable by the client, and another client cannot start one. | Files arriving from remote machines. | They ask before opening files that could run code. | Firm |
 | K9 | Only signed releases update the app. Package-managed and source builds never self-update. The root helper takes a version and nothing else. | The update path, including root. | Signed updates. | Firm |
 | K10 | The cell grid stays exact: no kerning, ligatures only where they fit the grid, and text rendering never tweens. | Alignment of full-screen programs, and the colour bleed fixed in [#242](https://github.com/shuv1337/rex-rune/issues/242). | No official client has a kerning setting. | Firm |
-| K11 | Destructive actions name their target and default to **Keep running**, within the mode chosen under **Ask before closing**. | Running programs. | Similar confirmations. | Firm |
+| K11 | Destructive actions name their target and default to **Keep running**, within the mode chosen under **Ask before closing**. Only a shortcut that the person gave `{"confirm": true}` opens on the close button. | Running programs. | Similar confirmations. | Firm |
 | K12 | Links open on Ctrl+click, never on a plain click, and the tooltip shows the real target. | Selection, and misleading link text. | Windows uses Ctrl+click too. | Firm |
 | K13 | The README documents only what is implemented and checked. No illustrative state is shown as real. | Trust in what the project says. | Not applicable. | Firm |
 

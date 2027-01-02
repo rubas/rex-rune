@@ -265,7 +265,7 @@ fn returned_actions_and_unclear_keyboard_targets_still_ask() {
         "client.tab.close_others",
     ] {
         let (mut ws, rx) = idle(CloseConfirm::IfProgram);
-        queue_close_action(&mut ws, action);
+        queue_close_action(&mut ws, action, None);
         assert!(
             matches!(&ws.panel.as_ref().unwrap().kind, PanelKind::Confirm { .. }),
             "{action}"
