@@ -12,7 +12,7 @@ nonisolated struct Server: Codable, Hashable, Identifiable, Sendable {
     let hostKey: String
 }
 
-nonisolated struct Entry: Decodable, Sendable {
+nonisolated struct Entry: Codable, Sendable {
     let id, project, title, topic: String
     let state: Terminal.State
     let parent: String?
@@ -121,10 +121,15 @@ nonisolated enum Event: Decodable, Sendable {
 
 /// What the bridge sends, put together with what the phone has already. A bridge from before that
 /// sends everything each time, without a number.
-nonisolated struct Copy: Sendable {
+nonisolated struct Copy: Codable, Sendable {
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private var rows: [[Run]] = []
+
+    /// What outlives the app. The rows belong to one connection.
+    private enum CodingKeys: CodingKey { case entries, order }
+
+    var tasks: [Entry] { order.compactMap { entries[$0] } }
 
     private struct Message: Decodable {
         let event: Event
@@ -160,7 +165,7 @@ nonisolated struct Copy: Sendable {
                 let ids = Set(order)
                 entries = entries.filter { ids.contains($0.key) }
             }
-            let tasks = order.compactMap { entries[$0] }
+            let tasks = self.tasks
             guard tasks.count == order.count else { throw ConnectionError.invalidResponse }
             event = .inventory(online: online, tasks: tasks, complete: complete, projects: projects, api: api,
                                drops: drops)

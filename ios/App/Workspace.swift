@@ -36,6 +36,22 @@ struct Terminal: Identifiable, Hashable {
     nonisolated enum State: String, Codable {
         case waiting, ready, running
     }
+
+    static func identity(_ block: String, on server: Server) -> String { server.id.uuidString + "/" + block }
+}
+
+extension Terminal {
+    init(_ entry: Entry, on server: Server) {
+        self.init(id: Self.identity(entry.id, on: server), server: server.id, block: entry.id,
+                  session: entry.session, window: entry.window, repository: entry.repository,
+                  host: server.address, project: entry.project, title: entry.title,
+                  topic: entry.topic, state: entry.state, parent: entry.parent.map { Self.identity($0, on: server) },
+                  question: entry.question, watching: entry.watching == true,
+                  since: entry.since.flatMap { try? Date($0, strategy: .iso8601) },
+                  agent: entry.agent == true, voice: entry.voice == true, works: entry.works == true,
+                  paused: entry.paused == true, result: entry.result,
+                  left: entry.left, spoken: entry.spoken == true, phone: entry.phone == true)
+    }
 }
 
 enum Group: String, CaseIterable {
@@ -162,6 +178,9 @@ final class Workspace {
     @ObservationIgnored private var stay = UIBackgroundTaskIdentifier.invalid
     @ObservationIgnored private var awaiting: Set<UUID> = []
     @ObservationIgnored private let defaults: UserDefaults
+    /// What each server said before the app last went away, so that the list is there at the next launch.
+    @ObservationIgnored private let store: PrivateFile?
+    @ObservationIgnored private var kept: [UUID: Copy]?
 
     enum Status: String {
         case connecting = "Connecting"
@@ -187,8 +206,9 @@ final class Workspace {
     /// He may have changed his mind after that, or typed it on the desktop.
     private static let patience = Duration.seconds(5 * 60)
 
-    init(defaults: UserDefaults = .standard, draftDirectory: URL? = nil) {
-        composer = TaskDraft(directory: draftDirectory)
+    init(defaults: UserDefaults = .standard, directory: URL? = nil) {
+        composer = TaskDraft(directory: directory)
+        store = directory.map { PrivateFile(url: $0.appending(path: "list.json")) }
         self.defaults = defaults
         self.pins = Set(defaults.stringArray(forKey: "pins") ?? [])
         followed = defaults.stringArray(forKey: "followed") ?? []
@@ -206,6 +226,17 @@ final class Workspace {
         }
         updateHosts()
         forgetRemovedHost()
+        recall()
+    }
+
+    /// Shows the list of the last time until the servers answer. A prewarmed process may first look while the phone is
+    /// locked, so the app looks again once it is in front.
+    private func recall() {
+        guard kept == nil, lines.isEmpty, let store, let copies: [UUID: Copy] = try? store.read() else { return }
+        kept = copies
+        listed = servers.flatMap { server in
+            (copies[server.id]?.tasks ?? []).map { Terminal($0, on: server) }
+        }
     }
 
     private func updateHosts() {
@@ -250,6 +281,8 @@ final class Workspace {
     /// He put the phone away. The connections stay for a moment, because he often comes right back.
     func rest() {
         guard !isSample, resting == nil else { return }
+        // Without a line for each server the app hasn't connected yet, and the last list stays.
+        if lines.count == servers.count { try? store?.write(lines.mapValues(\.copy)) }
         // The desktop gets the size of the terminal back at once.
         for id in lines.keys { show(nil, on: id) }
         stay = UIApplication.shared.beginBackgroundTask { [weak self] in self?.sleep() }
@@ -327,6 +360,7 @@ final class Workspace {
             composer.restore()
             forgetRemovedHost()
         }
+        recall()
         connect()
         guard let resting else { return }
         resting.cancel()
@@ -347,7 +381,7 @@ final class Workspace {
             }
             for server in new {
                 let command = Self.command(for: server)
-                lines[server.id] = Line { copy in
+                lines[server.id] = Line(copy: kept?[server.id] ?? Copy()) { copy in
                     // Without tags we can't say what we have, so the bridge starts from nothing.
                     let tags = copy.tags
                     return try await Connection.connect(to: server, identity: key,
@@ -438,7 +472,6 @@ final class Workspace {
     }
 
     func handle(_ event: Event, from server: Server) {
-        func identity(_ block: String) -> String { server.id.uuidString + "/" + block }
         switch event {
         case .file(let id, let bytes):
             reads.removeValue(forKey: id)?.reply.resume(returning: bytes)
@@ -465,17 +498,10 @@ final class Workspace {
             status[server.id] = .online
             if selectedServerChanged { loadProjects() }
             var list = tasks.map { entry in
-                Terminal(id: identity(entry.id), server: server.id, block: entry.id,
-                         session: entry.session, window: entry.window, repository: entry.repository,
-                         host: server.address, project: entry.project, title: entry.title,
-                         topic: entry.topic, state: entry.state, parent: entry.parent.map(identity),
-                         question: entry.question, watching: entry.watching == true,
-                         since: entry.since.flatMap { try? Date($0, strategy: .iso8601) },
-                         agent: entry.agent == true, voice: entry.voice == true, works: entry.works == true,
-                         paused: entry.paused == true,
-                         // An older bridge doesn't tell a result from an idle shell.
-                         result: entry.result ?? (version < 5 && entry.state == .ready ? entry.since ?? "" : nil),
-                         left: entry.left, spoken: entry.spoken == true, phone: entry.phone == true)
+                var item = Terminal(entry, on: server)
+                // An older bridge doesn't tell a result from an idle shell.
+                if version < 5, entry.state == .ready, item.result == nil { item.result = entry.since ?? "" }
+                return item
             }
             // An agent that a message woke, and that waits again without news, still has its result.
             for index in list.indices where version >= 5 && list[index].state != .ready {
@@ -543,7 +569,7 @@ final class Workspace {
         case .paused:
             if selected?.server == server.id { retire() }
         case .result(let block, let accepted, let changed, let ticket):
-            let id = identity(block)
+            let id = Terminal.identity(block, on: server)
             guard let request = pending[id], request.ticket == ticket else {
                 // A key, which doesn't wait for its answer.
                 if !accepted, ticket == nil { error = "Check the terminal before sending again." }
@@ -648,7 +674,12 @@ final class Workspace {
     /// Beside the list, shows the first question, unless he already chose a task. The folded phone
     /// stays on the list until he picks one.
     private func arrive() {
-        if selection == nil, let first = asking.first { open(first) }
+        guard selection == nil else { return }
+        // A question from before the connection may have its answer by now.
+        let first = asking.first { item in
+            isSample || item.server.flatMap { known[$0] }?.ids.contains(item.id) == true
+        }
+        if let first { open(first) }
     }
 
     /// He has read a result once its terminal was on the screen.

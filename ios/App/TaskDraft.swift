@@ -97,12 +97,12 @@ final class TaskDraft {
     /// His photos and voice note are on their way, and the task starts once they are there.
     var uploading: Task<Void, Never>?
     var isBusy: Bool { uploading != nil || starting != nil }
-    private let file: URL?
+    private let file: PrivateFile?
     private var saved = TaskPlan()
     private(set) var unreadable = true
 
     init(directory: URL?) {
-        file = directory?.appending(path: "task.json")
+        file = directory.map { PrivateFile(url: $0.appending(path: "task.json")) }
         restore()
     }
 
@@ -112,10 +112,9 @@ final class TaskDraft {
         unreadable = false
         guard let file else { return }
         do {
-            plan = try JSONDecoder().decode(TaskPlan.self, from: Data(contentsOf: file))
+            guard let kept: TaskPlan = try file.read() else { return }
+            plan = kept
             saved = plan
-        } catch CocoaError.fileReadNoSuchFile {
-            return
         } catch {
             unreadable = true
         }
@@ -143,12 +142,7 @@ final class TaskDraft {
     func save() {
         guard let file, !unreadable, saved != plan || savingFailed else { return }
         do {
-            var directory = file.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try directory.setResourceValues(values)
-            try JSONEncoder().encode(plan).write(to: file, options: [.atomic, .completeFileProtection])
+            try file.write(plan)
             saved = plan
             savingFailed = false
         } catch {

@@ -255,6 +255,16 @@ Images, mouse reporting and a raw keystroke mode are outside this version.
 Older bridges still work for text replies. They show no questions, photos,
 recordings or links and do not resize the terminal.
 
+When the app starts fresh, such as after an update or after iOS ends it, the
+last task list appears at once with a small "1 reconnecting" at the bottom
+until the servers update it by sending only the tasks that changed. You can't
+answer a question until its server is back because its agent may already have
+an answer. On an unfolded iPhone Duo or an iPad, the first open question opens
+beside the list only once its server has answered. Each time you leave the app,
+the phone saves the list in a file protected while locked and excluded from
+backup, which also drops the tasks of any server you removed. That file holds
+what the task list shows, never the contents of a terminal.
+
 When the connection drops or goes quiet for 15 seconds, the app reconnects on
 its own and keeps trying every few seconds. It also checks right away when the
 phone switches networks. It stops only if the server's host key changed or the
